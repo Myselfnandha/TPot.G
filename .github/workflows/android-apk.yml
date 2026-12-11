@@ -115,7 +115,7 @@ jobs:
           workspaces: android/tg_core_rust
 
       - name: Install cargo-ndk
-        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2
+        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2
         with:
           tool: cargo-ndk
 
