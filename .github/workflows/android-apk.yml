@@ -34,6 +34,7 @@ jobs:
   build-matrix:
     name: Resolve ABI Matrix
     runs-on: ubuntu-latest
+    if: github.actor != 'dependabot[bot]'
     outputs:
       rust_matrix: ${{ steps.set-matrix.outputs.rust_matrix }}
       apk_matrix: ${{ steps.set-matrix.outputs.apk_matrix }}
