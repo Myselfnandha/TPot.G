@@ -1,0 +1,1019 @@
+use bytes::Bytes;
+use grammers_client::Client;
+use grammers_session::types::PeerId;
+use grammers_session::Session;
+use grammers_tl_types as tl;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use tokio::sync::{watch, Mutex, RwLock, Semaphore};
+
+use crate::cache::{DiskLruCache, PageKey, RamRingCache, CHUNK_PAGE_SIZE};
+use crate::safety::{extract_flood_wait_secs, AntiBanPacer};
+use crate::session::{MultiAccountPool, MAX_SLOTS};
+
+#[derive(Clone, Debug)]
+pub struct MediaStreamMeta {
+    pub chat_id: i64,
+    pub message_id: i32,
+    pub dc_id: i32,
+    pub doc_id: i64,
+    pub access_hash: i64,
+    pub file_reference: Vec<u8>,
+    pub size_bytes: u64,
+    pub mime_type: String,
+    pub filename: String,
+    pub is_photo: bool,
+    pub photo_thumb_size: String,
+}
+
+pub type DcAuthKey = (usize, i32);
+type AccountSemaphoreMap = HashMap<usize, Arc<Semaphore>>;
+type RefreshLockMap = HashMap<(i64, i32), Arc<Mutex<()>>>;
+type PageFetchWatch = watch::Receiver<Option<Result<Bytes, String>>>;
+
+#[derive(Clone, Debug)]
+enum DcAuthState {
+    Authing {
+        rx: watch::Receiver<Option<Result<(), String>>>,
+    },
+    Authed,
+    Failed {
+        reason: String,
+        backoff_until: std::time::Instant,
+        failures: u32,
+    },
+}
+
+pub struct StreamEngine {
+    pub ram_cache: Arc<RamRingCache>,
+    pub disk_cache: Arc<DiskLruCache>,
+    pub pacer: Arc<AntiBanPacer>,
+    dc_auth_states: Arc<RwLock<HashMap<DcAuthKey, DcAuthState>>>,
+    media_meta: RwLock<HashMap<(i64, i32), MediaStreamMeta>>,
+    refresh_locks: RwLock<RefreshLockMap>,
+    in_flight: Mutex<HashMap<PageKey, PageFetchWatch>>,
+    bulk_semaphore: Arc<Semaphore>,
+    per_account_limit: usize,
+    account_semaphores: RwLock<AccountSemaphoreMap>,
+    express_semaphores: RwLock<AccountSemaphoreMap>,
+    prefetch_semaphore: Arc<Semaphore>,
+    slot_rr: AtomicUsize,
+}
+
+impl StreamEngine {
+    pub fn new(
+        ram_cache: Arc<RamRingCache>,
+        disk_cache: Arc<DiskLruCache>,
+        pacer: Arc<AntiBanPacer>,
+    ) -> Self {
+        Self::with_limits(ram_cache, disk_cache, pacer, 16, 12)
+    }
+
+    pub fn with_limits(
+        ram_cache: Arc<RamRingCache>,
+        disk_cache: Arc<DiskLruCache>,
+        pacer: Arc<AntiBanPacer>,
+        max_bulk_connections: usize,
+        per_account_limit: usize,
+    ) -> Self {
+        Self {
+            ram_cache,
+            disk_cache,
+            pacer,
+            dc_auth_states: Arc::new(RwLock::new(HashMap::new())),
+            media_meta: RwLock::new(HashMap::new()),
+            refresh_locks: RwLock::new(HashMap::new()),
+            in_flight: Mutex::new(HashMap::new()),
+            bulk_semaphore: Arc::new(Semaphore::new(max_bulk_connections.max(1))),
+            per_account_limit: per_account_limit.max(1),
+            account_semaphores: RwLock::new(HashMap::new()),
+            express_semaphores: RwLock::new(HashMap::new()),
+            prefetch_semaphore: Arc::new(Semaphore::new(4)),
+            slot_rr: AtomicUsize::new(0),
+        }
+    }
+
+    pub async fn put_media_meta(&self, meta: MediaStreamMeta) {
+        let mut map = self.media_meta.write().await;
+        if map.len() > 1024 {
+            map.clear();
+        }
+        map.insert((meta.chat_id, meta.message_id), meta);
+    }
+
+    pub async fn get_media_meta(&self, chat_id: i64, message_id: i32) -> Option<MediaStreamMeta> {
+        self.media_meta
+            .read()
+            .await
+            .get(&(chat_id, message_id))
+            .cloned()
+    }
+
+    pub async fn clear_authed_dcs_for_slot(&self, slot: usize) {
+        let mut st = self.dc_auth_states.write().await;
+        st.retain(|(s, _), _| *s != slot);
+    }
+
+    pub async fn clear_authed_dc(&self, slot: usize, dc_id: i32) {
+        let mut st = self.dc_auth_states.write().await;
+        st.remove(&(slot, dc_id));
+    }
+
+    pub async fn is_dc_authed(&self, slot: usize, dc_id: i32) -> bool {
+        let map = self.dc_auth_states.read().await;
+        matches!(map.get(&(slot, dc_id)), Some(DcAuthState::Authed))
+    }
+
+    pub async fn cleanup_account_semaphores(&self, slot: Option<usize>) {
+        let mut bulk = self.account_semaphores.write().await;
+        let mut exp = self.express_semaphores.write().await;
+        match slot {
+            Some(s) => {
+                bulk.remove(&s);
+                exp.remove(&s);
+            }
+            None => {
+                bulk.clear();
+                exp.clear();
+            }
+        }
+    }
+
+    async fn get_lane_semaphore(
+        sem_map: &RwLock<AccountSemaphoreMap>,
+        slot: usize,
+        limit: usize,
+    ) -> Arc<Semaphore> {
+        {
+            let map = sem_map.read().await;
+            if let Some(sem) = map.get(&slot) {
+                return Arc::clone(sem);
+            }
+        }
+        let mut map = sem_map.write().await;
+        Arc::clone(
+            map.entry(slot)
+                .or_insert_with(|| Arc::new(Semaphore::new(limit))),
+        )
+    }
+
+    async fn get_account_semaphore(&self, slot: usize, is_express: bool) -> Arc<Semaphore> {
+        if is_express {
+            Self::get_lane_semaphore(
+                &self.express_semaphores,
+                slot,
+                self.per_account_limit.max(16),
+            )
+            .await
+        } else {
+            Self::get_lane_semaphore(&self.account_semaphores, slot, self.per_account_limit).await
+        }
+    }
+
+    async fn get_refresh_lock(&self, key: (i64, i32)) -> Arc<Mutex<()>> {
+        {
+            let map = self.refresh_locks.read().await;
+            if let Some(lock) = map.get(&key) {
+                return Arc::clone(lock);
+            }
+        }
+        let mut map = self.refresh_locks.write().await;
+        if map.len() > 256 {
+            map.clear();
+        }
+        Arc::clone(map.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
+    }
+
+    async fn copy_auth_to_dc_inner(
+        client: &Client,
+        dc_id: i32,
+        slot: usize,
+        pacer: &AntiBanPacer,
+    ) -> Result<(), String> {
+        for attempt in 0..2 {
+            let exp = tl::functions::auth::ExportAuthorization { dc_id };
+            let res =
+                match tokio::time::timeout(std::time::Duration::from_secs(12), client.invoke(&exp))
+                    .await
+                {
+                    Ok(Ok(r)) => r,
+                    Ok(Err(e)) => {
+                        let err_str = format!("{e:?}");
+                        if err_str.contains("DC_ID_INVALID") {
+                            return Ok(());
+                        }
+                        if let Some(secs) = extract_flood_wait_secs(&err_str) {
+                            pacer.report_flood_wait(slot, secs).await;
+                            return Err(format!("FLOOD_WAIT_{secs}: {err_str}"));
+                        }
+                        return Err(format!("ExportAuthorization error: {err_str}"));
+                    }
+                    Err(_) => return Err("ExportAuthorization timed out".to_string()),
+                };
+
+            match res {
+                tl::enums::auth::ExportedAuthorization::Authorization(auth) => {
+                    let imp = tl::functions::auth::ImportAuthorization {
+                        id: auth.id,
+                        bytes: auth.bytes,
+                    };
+                    match tokio::time::timeout(
+                        std::time::Duration::from_secs(12),
+                        client.invoke_in_dc(dc_id, &imp),
+                    )
+                    .await
+                    {
+                        Ok(Ok(_)) => return Ok(()),
+                        Ok(Err(e)) => {
+                            let err_str = format!("{e:?}");
+                            if err_str.contains("DC_ID_INVALID") {
+                                return Ok(());
+                            }
+                            if let Some(secs) = extract_flood_wait_secs(&err_str) {
+                                pacer.report_flood_wait(slot, secs).await;
+                                return Err(format!("FLOOD_WAIT_{secs}: {err_str}"));
+                            }
+                            if err_str.contains("AUTH_BYTES_INVALID") && attempt == 0 {
+                                tokio::time::sleep(std::time::Duration::from_millis(75)).await;
+                                continue;
+                            }
+                            return Err(format!("ImportAuthorization error: {err_str}"));
+                        }
+                        Err(_) => return Err("ImportAuthorization timed out".to_string()),
+                    }
+                }
+            }
+        }
+        Err("ImportAuthorization failed after retry".to_string())
+    }
+
+    async fn ensure_dc_authed(
+        &self,
+        client: &Client,
+        slot: usize,
+        dc_id: i32,
+        home_dc: i32,
+    ) -> Result<(), String> {
+        if dc_id == home_dc {
+            return Ok(());
+        }
+        let c = client.clone();
+        let pacer = Arc::clone(&self.pacer);
+        self.ensure_dc_authed_with(slot, dc_id, move || async move {
+            Self::copy_auth_to_dc_inner(&c, dc_id, slot, &pacer).await
+        })
+        .await
+    }
+
+    pub async fn ensure_dc_authed_with<F, Fut>(
+        &self,
+        slot: usize,
+        dc_id: i32,
+        handshake_fn: F,
+    ) -> Result<(), String>
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<(), String>> + Send + 'static,
+    {
+        let key: DcAuthKey = (slot, dc_id);
+
+        // Fast read path
+        let maybe_rx = {
+            let map = self.dc_auth_states.read().await;
+            match map.get(&key) {
+                Some(DcAuthState::Authed) => return Ok(()),
+                Some(DcAuthState::Authing { rx }) => Some(rx.clone()),
+                Some(DcAuthState::Failed {
+                    reason,
+                    backoff_until,
+                    ..
+                }) if std::time::Instant::now() < *backoff_until => {
+                    return Err(format!("DC {dc_id} auth in backoff ({reason})"));
+                }
+                _ => None,
+            }
+        };
+        if let Some(mut rx) = maybe_rx {
+            let _ = rx.wait_for(|v| v.is_some()).await;
+            let res = rx
+                .borrow()
+                .as_ref()
+                .cloned()
+                .unwrap_or_else(|| Err(format!("DC {dc_id} auth channel closed")));
+            return res;
+        }
+
+        // Write lock singleflight transition
+        let mut rx = {
+            let mut map = self.dc_auth_states.write().await;
+            let prev_failures = match map.get(&key) {
+                Some(DcAuthState::Authed) => return Ok(()),
+                Some(DcAuthState::Authing { rx }) => {
+                    let mut rx_c = rx.clone();
+                    drop(map);
+                    let _ = rx_c.wait_for(|v| v.is_some()).await;
+                    let res = rx_c
+                        .borrow()
+                        .as_ref()
+                        .cloned()
+                        .unwrap_or_else(|| Err(format!("DC {dc_id} auth channel closed")));
+                    return res;
+                }
+                Some(DcAuthState::Failed {
+                    reason,
+                    backoff_until,
+                    failures,
+                }) => {
+                    if std::time::Instant::now() < *backoff_until {
+                        return Err(format!("DC {dc_id} auth in backoff ({reason})"));
+                    }
+                    *failures
+                }
+                _ => 0,
+            };
+
+            let (tx, rx) = watch::channel(None);
+            map.insert(key, DcAuthState::Authing { rx: rx.clone() });
+
+            let states_ref = Arc::clone(&self.dc_auth_states);
+            tokio::spawn(async move {
+                let res = handshake_fn().await;
+                match &res {
+                    Ok(()) => {
+                        let mut st = states_ref.write().await;
+                        st.insert(key, DcAuthState::Authed);
+                    }
+                    Err(err) => {
+                        let backoff = if let Some(fw_secs) = extract_flood_wait_secs(err) {
+                            std::time::Duration::from_secs(fw_secs.max(1))
+                        } else {
+                            let next_f = prev_failures.saturating_add(1);
+                            let secs = (1u64 << next_f.saturating_sub(1).min(5)).min(30);
+                            std::time::Duration::from_secs(secs)
+                        };
+                        let next_failures = prev_failures.saturating_add(1);
+                        let mut st = states_ref.write().await;
+                        st.insert(
+                            key,
+                            DcAuthState::Failed {
+                                reason: err.clone(),
+                                backoff_until: std::time::Instant::now() + backoff,
+                                failures: next_failures,
+                            },
+                        );
+                    }
+                }
+                let _ = tx.send(Some(res));
+            });
+
+            rx
+        };
+
+        let _ = rx.wait_for(|v| v.is_some()).await;
+        let res = rx
+            .borrow()
+            .as_ref()
+            .cloned()
+            .unwrap_or_else(|| Err(format!("DC {dc_id} auth channel closed")));
+        res
+    }
+
+    pub async fn fetch_page(
+        self: &Arc<Self>,
+        pool: &Arc<MultiAccountPool>,
+        meta: &MediaStreamMeta,
+        page_offset: i64,
+        is_express: bool,
+    ) -> Result<Bytes, String> {
+        let key = PageKey {
+            dc_id: meta.dc_id,
+            doc_id: meta.doc_id,
+            offset: page_offset,
+        };
+
+        if let Some(bytes) = self.ram_cache.get(&key) {
+            self.pacer.record_delivered_bytes(bytes.len());
+            return Ok(bytes);
+        }
+
+        if let Some(bytes) = self
+            .disk_cache
+            .get_chunk(meta.dc_id, meta.doc_id, page_offset)
+        {
+            self.ram_cache.insert(key, bytes.clone());
+            self.pacer.record_delivered_bytes(bytes.len());
+            return Ok(bytes);
+        }
+
+        // Single-flight deduplication for concurrent requests to the same page
+        let (tx, mut rx) = {
+            let mut map = self.in_flight.lock().await;
+            if let Some(existing) = map.get(&key) {
+                let mut existing_rx = existing.clone();
+                drop(map);
+                loop {
+                    if let Some(res) = existing_rx.borrow().clone() {
+                        return res;
+                    }
+                    if existing_rx.changed().await.is_err() {
+                        return Err("in-flight page fetch dropped".to_string());
+                    }
+                }
+            }
+            let (tx, rx) = watch::channel(None);
+            map.insert(key, rx.clone());
+            (tx, rx)
+        };
+
+        let result = self
+            .fetch_page_from_telegram(pool, meta, page_offset, is_express)
+            .await;
+
+        if let Ok(ref data) = result {
+            self.ram_cache.insert(key, data.clone());
+            self.disk_cache
+                .put_chunk(meta.dc_id, meta.doc_id, page_offset, data);
+        }
+
+        let _ = tx.send(Some(result.clone()));
+        self.in_flight.lock().await.remove(&key);
+        let _ = &mut rx;
+        result
+    }
+
+    async fn fetch_page_from_telegram(
+        &self,
+        pool: &Arc<MultiAccountPool>,
+        meta: &MediaStreamMeta,
+        page_offset: i64,
+        is_express: bool,
+    ) -> Result<Bytes, String> {
+        let authorized = pool.authorized_slot_indices().await;
+        if authorized.is_empty() {
+            return Err("No authorized Telegram accounts".to_string());
+        }
+
+        let mut candidates = Vec::with_capacity(MAX_SLOTS);
+        for slot in &authorized {
+            if !pool.is_chat_inaccessible(*slot, meta.chat_id).await {
+                candidates.push(*slot);
+            }
+        }
+        if candidates.is_empty() {
+            candidates = authorized;
+        }
+
+        // Rotate start slot via round-robin across healthy candidates
+        let rr_idx = self.slot_rr.fetch_add(1, Ordering::Relaxed);
+        let mut ordered = Vec::with_capacity(candidates.len());
+        for i in 0..candidates.len() {
+            let s = candidates[(rr_idx + i) % candidates.len()];
+            if !self.pacer.is_cooling(s).await {
+                ordered.push(s);
+            }
+        }
+        // Append cooling slots as fallback so we don't fail if all are briefly cooling
+        for s in candidates {
+            if !ordered.contains(&s) {
+                ordered.push(s);
+            }
+        }
+
+        let mut current_meta = meta.clone();
+        let mut last_err = String::from("No accounts succeeded");
+
+        for attempt in 0..ordered.len().max(1) {
+            let slot = ordered[attempt % ordered.len()];
+            let Some(slot_entry) = pool.get_slot(slot).await else {
+                continue;
+            };
+
+            self.pacer
+                .wait_for_slot(slot, CHUNK_PAGE_SIZE, is_express)
+                .await;
+
+            let _account_permit = self
+                .get_account_semaphore(slot, is_express)
+                .await
+                .acquire_owned()
+                .await
+                .map_err(|e| e.to_string())?;
+
+            let _permit = if !is_express {
+                Some(
+                    self.bulk_semaphore
+                        .acquire()
+                        .await
+                        .map_err(|e| e.to_string())?,
+                )
+            } else {
+                None
+            };
+
+            let client = if is_express {
+                slot_entry.express_client.clone()
+            } else {
+                slot_entry.next_bulk_client()
+            };
+
+            let home_dc = slot_entry
+                .session
+                .home_dc_id()
+                .unwrap_or(current_meta.dc_id);
+            if let Err(e) = self
+                .ensure_dc_authed(&client, slot, current_meta.dc_id, home_dc)
+                .await
+            {
+                last_err = e;
+                continue;
+            }
+
+            let location = if current_meta.is_photo {
+                tl::enums::InputFileLocation::InputPhotoFileLocation(
+                    tl::types::InputPhotoFileLocation {
+                        id: current_meta.doc_id,
+                        access_hash: current_meta.access_hash,
+                        file_reference: current_meta.file_reference.clone(),
+                        thumb_size: current_meta.photo_thumb_size.clone(),
+                    },
+                )
+            } else {
+                tl::enums::InputFileLocation::InputDocumentFileLocation(
+                    tl::types::InputDocumentFileLocation {
+                        id: current_meta.doc_id,
+                        access_hash: current_meta.access_hash,
+                        file_reference: current_meta.file_reference.clone(),
+                        thumb_size: String::new(),
+                    },
+                )
+            };
+
+            let req = tl::functions::upload::GetFile {
+                precise: true,
+                cdn_supported: false,
+                location,
+                offset: page_offset,
+                limit: CHUNK_PAGE_SIZE as i32,
+            };
+
+            let timeout_secs = if is_express { 12 } else { 20 };
+            let res = tokio::time::timeout(
+                std::time::Duration::from_secs(timeout_secs),
+                client.invoke_in_dc(current_meta.dc_id, &req),
+            )
+            .await;
+
+            match res {
+                Ok(Ok(tl::enums::upload::File::File(f))) => {
+                    self.pacer.report_success(slot, f.bytes.len()).await;
+                    return Ok(Bytes::from(f.bytes));
+                }
+                Ok(Ok(tl::enums::upload::File::CdnRedirect(_))) => {
+                    return Err("CDN redirects unsupported".to_string());
+                }
+                Ok(Err(e)) => {
+                    let err_str = format!("{e:?}");
+                    if err_str.contains("AUTH_KEY_UNREGISTERED") {
+                        self.clear_authed_dc(slot, current_meta.dc_id).await;
+                        if self
+                            .ensure_dc_authed(&client, slot, current_meta.dc_id, home_dc)
+                            .await
+                            .is_ok()
+                        {
+                            if let Ok(Ok(tl::enums::upload::File::File(f))) = tokio::time::timeout(
+                                std::time::Duration::from_secs(timeout_secs),
+                                client.invoke_in_dc(current_meta.dc_id, &req),
+                            )
+                            .await
+                            {
+                                self.pacer.report_success(slot, f.bytes.len()).await;
+                                return Ok(Bytes::from(f.bytes));
+                            }
+                        }
+                        last_err = err_str;
+                    } else if err_str.contains("FILE_REFERENCE_EXPIRED") {
+                        if let Ok(refreshed) = self
+                            .refresh_file_reference(
+                                pool,
+                                current_meta.chat_id,
+                                current_meta.message_id,
+                            )
+                            .await
+                        {
+                            current_meta = refreshed;
+                            // Retry same slot with fresh file_reference
+                            let retry_loc = if current_meta.is_photo {
+                                tl::enums::InputFileLocation::InputPhotoFileLocation(
+                                    tl::types::InputPhotoFileLocation {
+                                        id: current_meta.doc_id,
+                                        access_hash: current_meta.access_hash,
+                                        file_reference: current_meta.file_reference.clone(),
+                                        thumb_size: current_meta.photo_thumb_size.clone(),
+                                    },
+                                )
+                            } else {
+                                tl::enums::InputFileLocation::InputDocumentFileLocation(
+                                    tl::types::InputDocumentFileLocation {
+                                        id: current_meta.doc_id,
+                                        access_hash: current_meta.access_hash,
+                                        file_reference: current_meta.file_reference.clone(),
+                                        thumb_size: String::new(),
+                                    },
+                                )
+                            };
+                            let retry_req = tl::functions::upload::GetFile {
+                                precise: true,
+                                cdn_supported: false,
+                                location: retry_loc,
+                                offset: page_offset,
+                                limit: CHUNK_PAGE_SIZE as i32,
+                            };
+                            if let Ok(Ok(tl::enums::upload::File::File(f))) = tokio::time::timeout(
+                                std::time::Duration::from_secs(timeout_secs),
+                                client.invoke_in_dc(current_meta.dc_id, &retry_req),
+                            )
+                            .await
+                            {
+                                self.pacer.report_success(slot, f.bytes.len()).await;
+                                return Ok(Bytes::from(f.bytes));
+                            }
+                        }
+                        last_err = err_str;
+                    } else if let Some(wait_secs) = extract_flood_wait_secs(&err_str) {
+                        self.pacer.report_flood_wait(slot, wait_secs).await;
+                        last_err = format!("FLOOD_WAIT_{wait_secs}: {err_str}");
+                    } else if slot > 0
+                        && (err_str.contains("CHANNEL_PRIVATE")
+                            || err_str.contains("CHAT_ID_INVALID")
+                            || err_str.contains("PEER_ID_INVALID")
+                            || err_str.contains("MSG_ID_INVALID")
+                            || err_str.contains("LOCATION_INVALID")
+                            || err_str.contains("FILE_ID_INVALID"))
+                    {
+                        pool.mark_chat_inaccessible(slot, current_meta.chat_id)
+                            .await;
+                        last_err = err_str;
+                    } else {
+                        last_err = err_str;
+                    }
+                }
+                Err(_) => {
+                    last_err = format!("GetFile timeout on slot {slot}");
+                }
+            }
+        }
+
+        Err(last_err)
+    }
+
+    pub async fn refresh_file_reference(
+        &self,
+        pool: &Arc<MultiAccountPool>,
+        chat_id: i64,
+        message_id: i32,
+    ) -> Result<MediaStreamMeta, String> {
+        let lock = self.get_refresh_lock((chat_id, message_id)).await;
+        let _guard = lock.lock().await;
+
+        let slot0 = pool
+            .primary_slot()
+            .await
+            .ok_or_else(|| "Primary account not connected".to_string())?;
+        let peer_id = PeerId::from_bot_api_dialog_id(chat_id)
+            .ok_or_else(|| format!("Invalid chat_id: {chat_id}"))?;
+        let peer_ref = slot0
+            .session
+            .peer_ref(peer_id)
+            .await
+            .map_err(|e| e.to_string())?
+            .unwrap_or_else(|| peer_id.to_ambient_ref());
+        let msgs = slot0
+            .express_client
+            .get_messages_by_id(peer_ref, &[message_id])
+            .await
+            .map_err(|e| format!("Failed to refresh message: {e}"))?;
+        let msg = msgs
+            .into_iter()
+            .flatten()
+            .next()
+            .ok_or_else(|| "Message not found".to_string())?;
+
+        let meta = extract_stream_meta_from_message(chat_id, &msg, None)
+            .ok_or_else(|| "Message has no streamable media".to_string())?;
+        self.put_media_meta(meta.clone()).await;
+        Ok(meta)
+    }
+
+    pub fn spawn_prewarm(self: &Arc<Self>, pool: Arc<MultiAccountPool>, meta: MediaStreamMeta) {
+        if meta.size_bytes == 0 {
+            return;
+        }
+        let engine_head = Arc::clone(self);
+        let pool_head = Arc::clone(&pool);
+        let meta_head = meta.clone();
+        tokio::spawn(async move {
+            let _ = engine_head
+                .fetch_page(&pool_head, &meta_head, 0, true)
+                .await;
+        });
+
+        let page_sz = CHUNK_PAGE_SIZE as u64;
+        if meta.size_bytes > page_sz {
+            let raw_tail = meta.size_bytes.saturating_sub(page_sz);
+            let tail_offset = (raw_tail - (raw_tail % page_sz)) as i64;
+            if tail_offset > 0 {
+                let engine_tail = Arc::clone(self);
+                tokio::spawn(async move {
+                    let _ = engine_tail
+                        .fetch_page(&pool, &meta, tail_offset, true)
+                        .await;
+                });
+            }
+        }
+    }
+
+    pub fn spawn_lookahead(
+        self: &Arc<Self>,
+        pool: Arc<MultiAccountPool>,
+        meta: MediaStreamMeta,
+        next_page_offset: i64,
+    ) {
+        let page_sz = CHUNK_PAGE_SIZE as i64;
+        for step in 0..2i64 {
+            let off = next_page_offset + step * page_sz;
+            if off < 0 || (off as u64) >= meta.size_bytes {
+                break;
+            }
+            let key = PageKey {
+                dc_id: meta.dc_id,
+                doc_id: meta.doc_id,
+                offset: off,
+            };
+            if self.ram_cache.get(&key).is_some() {
+                continue;
+            }
+            let engine = Arc::clone(self);
+            let pool_ref = Arc::clone(&pool);
+            let meta_ref = meta.clone();
+            tokio::spawn(async move {
+                let Ok(_permit) = engine.prefetch_semaphore.acquire().await else {
+                    return;
+                };
+                let _ = engine.fetch_page(&pool_ref, &meta_ref, off, false).await;
+            });
+        }
+    }
+}
+
+pub fn extract_stream_meta_from_message(
+    chat_id: i64,
+    msg: &grammers_client::message::Message,
+    override_filename: Option<&str>,
+) -> Option<MediaStreamMeta> {
+    use grammers_client::media::Media;
+    let media = msg.media()?;
+    match media {
+        Media::Document(doc) => match doc.raw.document.as_ref()? {
+            tl::enums::Document::Document(d) => {
+                let fname = override_filename
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| s.to_string())
+                    .or_else(|| doc.name().filter(|n| !n.is_empty()).map(|n| n.to_string()))
+                    .unwrap_or_else(|| format!("file_{}.bin", d.id));
+                Some(MediaStreamMeta {
+                    chat_id,
+                    message_id: msg.id(),
+                    dc_id: d.dc_id,
+                    doc_id: d.id,
+                    access_hash: d.access_hash,
+                    file_reference: d.file_reference.clone(),
+                    size_bytes: d.size.max(0) as u64,
+                    mime_type: if d.mime_type.is_empty() {
+                        "application/octet-stream".to_string()
+                    } else {
+                        d.mime_type.clone()
+                    },
+                    filename: fname,
+                    is_photo: false,
+                    photo_thumb_size: String::new(),
+                })
+            }
+            tl::enums::Document::Empty(_) => None,
+        },
+        Media::Sticker(st) => match st.document.raw.document.as_ref()? {
+            tl::enums::Document::Document(d) => {
+                let fname = override_filename
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| s.to_string())
+                    .or_else(|| st.document.name().map(|n| n.to_string()))
+                    .unwrap_or_else(|| format!("sticker_{}.webp", d.id));
+                Some(MediaStreamMeta {
+                    chat_id,
+                    message_id: msg.id(),
+                    dc_id: d.dc_id,
+                    doc_id: d.id,
+                    access_hash: d.access_hash,
+                    file_reference: d.file_reference.clone(),
+                    size_bytes: d.size.max(0) as u64,
+                    mime_type: if d.mime_type.is_empty() {
+                        "image/webp".to_string()
+                    } else {
+                        d.mime_type.clone()
+                    },
+                    filename: fname,
+                    is_photo: false,
+                    photo_thumb_size: String::new(),
+                })
+            }
+            tl::enums::Document::Empty(_) => None,
+        },
+        Media::Photo(photo) => {
+            let best_thumb = photo.thumbs().into_iter().max_by_key(|t| t.size());
+            let thumb_type = best_thumb
+                .as_ref()
+                .map(|t| t.photo_type())
+                .unwrap_or_else(|| "w".to_string());
+            let size = best_thumb.map(|t| t.size() as u64).unwrap_or(0);
+            match photo.raw.photo.as_ref()? {
+                tl::enums::Photo::Photo(p) => Some(MediaStreamMeta {
+                    chat_id,
+                    message_id: msg.id(),
+                    dc_id: p.dc_id,
+                    doc_id: p.id,
+                    access_hash: p.access_hash,
+                    file_reference: p.file_reference.clone(),
+                    size_bytes: size,
+                    mime_type: "image/jpeg".to_string(),
+                    filename: override_filename
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| format!("photo_{}.jpg", p.id)),
+                    is_photo: true,
+                    photo_thumb_size: thumb_type,
+                }),
+                tl::enums::Photo::Empty(_) => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    fn test_engine(max_bulk: usize, per_account_limit: usize) -> Arc<StreamEngine> {
+        let dir = std::env::temp_dir().join(format!(
+            "tg_core_stream_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let ram = Arc::new(RamRingCache::new(1024 * 1024));
+        let disk = Arc::new(DiskLruCache::new(&dir, 1).expect("init test disk cache"));
+        let pacer = Arc::new(AntiBanPacer::new(10.0, 20.0, 16.0));
+        Arc::new(StreamEngine::with_limits(
+            ram,
+            disk,
+            pacer,
+            max_bulk,
+            per_account_limit,
+        ))
+    }
+
+    #[tokio::test]
+    async fn test_dc_auth_singleflight_10_concurrent_cancel_first() {
+        let engine = test_engine(8, 12);
+        let handshakes = Arc::new(AtomicUsize::new(0));
+
+        let mut handles = Vec::new();
+        for i in 0..10 {
+            let eng = Arc::clone(&engine);
+            let hs = Arc::clone(&handshakes);
+            handles.push(tokio::spawn(async move {
+                let fut = eng.ensure_dc_authed_with(0, 2, move || {
+                    let hs = Arc::clone(&hs);
+                    async move {
+                        hs.fetch_add(1, Ordering::SeqCst);
+                        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                        Ok(())
+                    }
+                });
+                if i == 0 {
+                    tokio::time::timeout(std::time::Duration::from_millis(50), fut)
+                        .await
+                        .map_err(|_| "caller_0_cancelled".to_string())
+                        .and_then(|r| r)
+                } else {
+                    fut.await
+                }
+            }));
+        }
+
+        let mut ok_count = 0usize;
+        let mut cancelled_0 = false;
+        for (i, h) in handles.into_iter().enumerate() {
+            let r = h.await.unwrap();
+            if i == 0 {
+                assert_eq!(r.unwrap_err(), "caller_0_cancelled");
+                cancelled_0 = true;
+            } else {
+                r.expect("concurrent callers 1..9 must succeed");
+                ok_count += 1;
+            }
+        }
+        assert!(cancelled_0);
+        assert_eq!(ok_count, 9);
+        assert_eq!(
+            handshakes.load(Ordering::SeqCst),
+            1,
+            "singleflight: exactly 1 handshake"
+        );
+        assert!(engine.is_dc_authed(0, 2).await);
+    }
+
+    #[tokio::test]
+    async fn test_dc_auth_cancel_mid_handshake_reuses_completed_auth() {
+        let engine = test_engine(8, 12);
+        let handshakes = Arc::new(AtomicUsize::new(0));
+
+        let hs1 = Arc::clone(&handshakes);
+        let first = tokio::time::timeout(
+            std::time::Duration::from_millis(40),
+            engine.ensure_dc_authed_with(0, 2, move || async move {
+                hs1.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                Ok(())
+            }),
+        )
+        .await;
+        assert!(
+            first.is_err(),
+            "first caller timed out/cancelled mid-handshake"
+        );
+
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        assert!(engine.is_dc_authed(0, 2).await);
+
+        let hs2 = Arc::clone(&handshakes);
+        engine
+            .ensure_dc_authed_with(0, 2, move || async move {
+                hs2.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })
+            .await
+            .expect("second request must succeed using cached auth");
+        assert_eq!(handshakes.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn test_dc_auth_failure_backoff_and_flood_wait() {
+        let engine = test_engine(8, 12);
+
+        let r1 = engine
+            .ensure_dc_authed_with(0, 2, || async {
+                Err("FLOOD_WAIT_5: FloodWait(Some(5))".to_string())
+            })
+            .await;
+        assert!(r1.is_err());
+        assert!(!engine.is_dc_authed(0, 2).await);
+
+        let r2 = engine
+            .ensure_dc_authed_with(0, 2, || async {
+                panic!("handshake must not run during backoff");
+            })
+            .await;
+        assert!(r2.unwrap_err().contains("auth in backoff"));
+    }
+
+    #[tokio::test]
+    async fn test_express_and_bulk_semaphore_lane_isolation() {
+        let engine = test_engine(2, 2);
+
+        // Saturate both bulk account permits (limit 2) and global bulk permits (limit 2)
+        let bulk_sem = engine.get_account_semaphore(0, false).await;
+        let _b1 = bulk_sem.acquire().await.unwrap();
+        let _b2 = bulk_sem.acquire().await.unwrap();
+        let _g1 = engine.bulk_semaphore.acquire().await.unwrap();
+        let _g2 = engine.bulk_semaphore.acquire().await.unwrap();
+
+        assert!(bulk_sem.try_acquire().is_err());
+        assert!(engine.bulk_semaphore.try_acquire().is_err());
+
+        // Express lane for the same slot must remain completely unblocked
+        let express_sem = engine.get_account_semaphore(0, true).await;
+        let exp_permit = express_sem
+            .try_acquire()
+            .expect("express lane must not be starved by saturated bulk lane");
+        drop(exp_permit);
+
+        // Cleanup removes both maps for the slot
+        engine.cleanup_account_semaphores(Some(0)).await;
+        assert!(engine.account_semaphores.read().await.is_empty());
+        assert!(engine.express_semaphores.read().await.is_empty());
+    }
+}

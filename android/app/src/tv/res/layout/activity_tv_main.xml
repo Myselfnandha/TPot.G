@@ -1,0 +1,879 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/tv_bg">
+
+    <!-- Main 10-Foot TV Shell: Dark Sidebar + Content Pane -->
+    <LinearLayout
+        android:id="@+id/tvShellContainer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="horizontal">
+
+        <!-- Left Dark-Slate Sidebar -->
+        <LinearLayout
+            android:id="@+id/tvSidebar"
+            android:layout_width="216dp"
+            android:layout_height="match_parent"
+            android:background="@color/suite_nav_dark_bg"
+            android:orientation="vertical"
+            android:paddingHorizontal="16dp"
+            android:paddingVertical="22dp">
+
+            <!-- Brand Header: Blue TV Icon + Power Suite / Android TV -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="6dp"
+                android:paddingBottom="22dp">
+
+                <com.google.android.material.card.MaterialCardView
+                    android:layout_width="38dp"
+                    android:layout_height="38dp"
+                    app:cardBackgroundColor="@color/suite_nav_dark_active"
+                    app:cardCornerRadius="10dp"
+                    app:cardElevation="0dp"
+                    app:strokeWidth="0dp">
+
+                    <ImageView
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
+                        android:layout_gravity="center"
+                        android:contentDescription="@string/app_name"
+                        android:src="@drawable/ic_nav_cinema"
+                        android:tint="@color/suite_scrim_text_white" />
+                </com.google.android.material.card.MaterialCardView>
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="10dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Power Suite"
+                        android:textColor="@color/suite_scrim_text_white"
+                        android:textSize="16sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="monospace"
+                        android:text="Android TV"
+                        android:textColor="@color/suite_nav_dark_text_muted"
+                        android:textSize="11sp" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- Nav: Cinema -->
+            <LinearLayout
+                android:id="@+id/tvNavCinema"
+                android:layout_width="match_parent"
+                android:layout_height="46dp"
+                android:layout_marginBottom="6dp"
+                android:background="@drawable/bg_tv_sidebar_pill_active"
+                android:clickable="true"
+                android:focusable="true"
+                android:nextFocusDown="@+id/tvNavChat"
+                android:nextFocusRight="@+id/main_browse_fragment"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="14dp">
+
+                <ImageView
+                    android:id="@+id/tvNavCinemaIcon"
+                    android:layout_width="18dp"
+                    android:layout_height="18dp"
+                    android:src="@drawable/ic_nav_cinema"
+                    android:tint="@color/suite_nav_dark_text_muted" />
+
+                <TextView
+                    android:id="@+id/tvNavCinemaLabel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:text="Cinema"
+                    android:textColor="@color/suite_nav_dark_text_muted"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <!-- Nav: Chat -->
+            <LinearLayout
+                android:id="@+id/tvNavChat"
+                android:layout_width="match_parent"
+                android:layout_height="46dp"
+                android:layout_marginBottom="6dp"
+                android:background="@drawable/bg_tv_sidebar_pill_active"
+                android:clickable="true"
+                android:focusable="true"
+                android:nextFocusUp="@+id/tvNavCinema"
+                android:nextFocusDown="@+id/tvNavTransfers"
+                android:nextFocusRight="@+id/main_browse_fragment"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="14dp">
+
+                <ImageView
+                    android:id="@+id/tvNavChatIcon"
+                    android:layout_width="18dp"
+                    android:layout_height="18dp"
+                    android:src="@drawable/ic_nav_chats"
+                    android:tint="@color/suite_nav_dark_text_muted" />
+
+                <TextView
+                    android:id="@+id/tvNavChatLabel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:text="Chat"
+                    android:textColor="@color/suite_nav_dark_text_muted"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <!-- Nav: Transfers -->
+            <LinearLayout
+                android:id="@+id/tvNavTransfers"
+                android:layout_width="match_parent"
+                android:layout_height="46dp"
+                android:layout_marginBottom="6dp"
+                android:background="@drawable/bg_tv_sidebar_pill_active"
+                android:clickable="true"
+                android:focusable="true"
+                android:nextFocusUp="@+id/tvNavChat"
+                android:nextFocusDown="@+id/tvNavSniffer"
+                android:nextFocusRight="@+id/main_browse_fragment"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="14dp">
+
+                <ImageView
+                    android:id="@+id/tvNavTransfersIcon"
+                    android:layout_width="18dp"
+                    android:layout_height="18dp"
+                    android:src="@drawable/ic_nav_transfers"
+                    android:tint="@color/suite_nav_dark_text_muted" />
+
+                <TextView
+                    android:id="@+id/tvNavTransfersLabel"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:layout_weight="1"
+                    android:text="Transfers"
+                    android:textColor="@color/suite_nav_dark_text_muted"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+
+                <View
+                    android:id="@+id/tvNavTransfersErrorDot"
+                    android:layout_width="8dp"
+                    android:layout_height="8dp"
+                    android:layout_marginEnd="6dp"
+                    android:background="@android:drawable/presence_busy"
+                    android:visibility="gone" />
+
+                <TextView
+                    android:id="@+id/tvNavTransfersBadge"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_tv_sidebar_pill_active"
+                    android:minWidth="22dp"
+                    android:paddingHorizontal="6dp"
+                    android:paddingVertical="2dp"
+                    android:gravity="center"
+                    android:textColor="@color/suite_emerald_on_primary"
+                    android:textSize="11sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
+            </LinearLayout>
+
+            <!-- Nav: Sniffer -->
+            <LinearLayout
+                android:id="@+id/tvNavSniffer"
+                android:layout_width="match_parent"
+                android:layout_height="46dp"
+                android:layout_marginBottom="6dp"
+                android:background="@drawable/bg_tv_sidebar_pill_active"
+                android:clickable="true"
+                android:focusable="true"
+                android:nextFocusUp="@+id/tvNavTransfers"
+                android:nextFocusDown="@+id/tvNavSettings"
+                android:nextFocusRight="@+id/main_browse_fragment"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="14dp">
+
+                <ImageView
+                    android:id="@+id/tvNavSnifferIcon"
+                    android:layout_width="18dp"
+                    android:layout_height="18dp"
+                    android:src="@drawable/ic_radar_sniffer"
+                    android:tint="@color/suite_nav_dark_text_muted" />
+
+                <TextView
+                    android:id="@+id/tvNavSnifferLabel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:text="Sniffer"
+                    android:textColor="@color/suite_nav_dark_text_muted"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <!-- Nav: Settings -->
+            <LinearLayout
+                android:id="@+id/tvNavSettings"
+                android:layout_width="match_parent"
+                android:layout_height="46dp"
+                android:background="@drawable/bg_tv_sidebar_pill_active"
+                android:clickable="true"
+                android:focusable="true"
+                android:nextFocusUp="@+id/tvNavSniffer"
+                android:nextFocusRight="@+id/main_browse_fragment"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="14dp">
+
+                <ImageView
+                    android:id="@+id/tvNavSettingsIcon"
+                    android:layout_width="18dp"
+                    android:layout_height="18dp"
+                    android:src="@drawable/ic_settings_gear"
+                    android:tint="@color/suite_nav_dark_text_muted" />
+
+                <TextView
+                    android:id="@+id/tvNavSettingsLabel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:text="Settings"
+                    android:textColor="@color/suite_nav_dark_text_muted"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
+
+            <!-- Sidebar Footer Account Pill -->
+            <com.google.android.material.card.MaterialCardView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                app:cardBackgroundColor="@color/suite_nav_dark_surface"
+                app:cardCornerRadius="16dp"
+                app:cardElevation="0dp"
+                app:strokeWidth="0dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:padding="12dp">
+
+                    <ImageView
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
+                        android:src="@drawable/ic_account_shield"
+                        android:tint="@color/suite_nav_dark_active" />
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="10dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:id="@+id/tvSidebarUserHandle"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:text="\@alex_media"
+                            android:textColor="@color/suite_scrim_text_white"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvSidebarUserStatus"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:fontFamily="monospace"
+                            android:text="Keystore Active"
+                            android:textColor="@color/suite_nav_dark_text_muted"
+                            android:textSize="11sp" />
+                    </LinearLayout>
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+        </LinearLayout>
+
+        <!-- Right Fragment Host -->
+        <FrameLayout
+            android:id="@+id/main_browse_fragment"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:background="@color/tv_bg" />
+    </LinearLayout>
+
+    <!-- 10-Foot TV Login Overlay (2-Column Centered Card) -->
+    <FrameLayout
+        android:id="@+id/tvLoginOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/tv_bg"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="860dp"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:padding="28dp">
+
+            <!-- Left Hero Column -->
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="36dp"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <LinearLayout
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <com.google.android.material.card.MaterialCardView
+                        android:layout_width="52dp"
+                        android:layout_height="52dp"
+                        app:cardBackgroundColor="@color/tv_accent_primary"
+                        app:cardCornerRadius="26dp"
+                        app:cardElevation="0dp"
+                        app:strokeWidth="0dp">
+
+                        <ImageView
+                            android:layout_width="24dp"
+                            android:layout_height="24dp"
+                            android:layout_gravity="center"
+                            android:src="@drawable/ic_nav_cinema"
+                            android:tint="@color/tv_on_accent_primary" />
+                    </com.google.android.material.card.MaterialCardView>
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="14dp"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/app_name"
+                            android:textColor="@color/tv_text_primary"
+                            android:textSize="26sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:fontFamily="monospace"
+                            android:text="Android TV · 10-Foot UI"
+                            android:textColor="@color/tv_accent_primary"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:text="Standalone MTProto client &amp; encrypted credential vault. Scan the QR code with Telegram on your phone or use D-pad to switch sign-in mode."
+                    android:textColor="@color/tv_text_secondary"
+                    android:textSize="14sp" />
+
+                <com.google.android.material.card.MaterialCardView
+                    android:id="@+id/tvLoginModeCard"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="20dp"
+                    app:cardBackgroundColor="@color/tv_surface_variant"
+                    app:cardCornerRadius="24dp"
+                    app:cardElevation="0dp"
+                    app:strokeWidth="0dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:padding="4dp">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnTvQrLoginMode"
+                            style="@style/Widget.TGPowerSuite.TV.Button"
+                            android:layout_width="0dp"
+                            android:layout_height="44dp"
+                            android:layout_weight="1"
+                            android:focusable="true"
+                            android:text="Use QR Code"
+                            app:backgroundTint="@color/tv_accent_primary"
+                            app:cornerRadius="20dp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnTvPhoneLoginMode"
+                            style="@style/Widget.Material3.Button.TextButton"
+                            android:layout_width="0dp"
+                            android:layout_height="44dp"
+                            android:layout_weight="1"
+                            android:focusable="true"
+                            android:text="Phone OTP"
+                            android:textColor="@color/tv_text_primary"
+                            app:cornerRadius="20dp" />
+                    </LinearLayout>
+                </com.google.android.material.card.MaterialCardView>
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnTvEditApiCreds"
+                    style="@style/Widget.TGPowerSuite.TV.Button.Secondary"
+                    android:layout_width="wrap_content"
+                    android:layout_height="40dp"
+                    android:layout_marginTop="12dp"
+                    android:focusable="true"
+                    android:text="Edit API Credentials"
+                    android:textColor="@color/tv_text_secondary"
+                    android:textSize="12sp"
+                    android:visibility="gone" />
+
+                <LinearLayout
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="18dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <ImageView
+                        android:layout_width="16dp"
+                        android:layout_height="16dp"
+                        android:src="@drawable/ic_account_shield"
+                        android:tint="@color/tv_success" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="6dp"
+                        android:fontFamily="monospace"
+                        android:text="Encrypted Keystore · Embedded Rust Core"
+                        android:textColor="@color/tv_text_secondary"
+                        android:textSize="12sp" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- Right White Auth Card -->
+            <com.google.android.material.card.MaterialCardView
+                android:layout_width="400dp"
+                android:layout_height="wrap_content"
+                app:cardBackgroundColor="@color/tv_surface"
+                app:cardCornerRadius="24dp"
+                app:cardElevation="0dp"
+                app:strokeColor="@color/tv_outline"
+                app:strokeWidth="1dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:padding="24dp">
+
+                    <!-- 1. Loading / Booting Core -->
+                    <LinearLayout
+                        android:id="@+id/tvGateLoadingGroup"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center"
+                        android:orientation="vertical"
+                        android:paddingVertical="32dp"
+                        android:visibility="gone">
+
+                        <ProgressBar
+                            android:layout_width="40dp"
+                            android:layout_height="40dp"
+                            android:indeterminateTint="@color/tv_accent_primary" />
+
+                        <TextView
+                            android:id="@+id/tvGateLoadingStatus"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="14dp"
+                            android:gravity="center"
+                            android:text="Initializing TPot.G..."
+                            android:textColor="@color/tv_text_secondary"
+                            android:textSize="14sp" />
+                    </LinearLayout>
+
+                    <!-- 2. API Credentials Setup -->
+                    <LinearLayout
+                        android:id="@+id/tvGateApiGroup"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Telegram API Credentials"
+                            android:textColor="@color/tv_text_primary"
+                            android:textSize="18sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:fontFamily="monospace"
+                            android:text="my.telegram.org · api_id &amp; api_hash"
+                            android:textColor="@color/tv_text_muted"
+                            android:textSize="11sp" />
+
+                        <com.google.android.material.textfield.TextInputLayout
+                            style="@style/Widget.TGPowerSuite.TV.TextInput"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="14dp"
+                            android:hint="API ID (numeric)">
+
+                            <com.google.android.material.textfield.TextInputEditText
+                                android:id="@+id/etTvGateApiId"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:fontFamily="monospace"
+                                android:inputType="number"
+                                android:textColor="@color/tv_text_primary" />
+                        </com.google.android.material.textfield.TextInputLayout>
+
+                        <com.google.android.material.textfield.TextInputLayout
+                            style="@style/Widget.TGPowerSuite.TV.TextInput"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:hint="API Hash">
+
+                            <com.google.android.material.textfield.TextInputEditText
+                                android:id="@+id/etTvGateApiHash"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:fontFamily="monospace"
+                                android:inputType="textNoSuggestions"
+                                android:textColor="@color/tv_text_primary" />
+                        </com.google.android.material.textfield.TextInputLayout>
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnTvGateSaveApi"
+                            style="@style/Widget.TGPowerSuite.TV.Button"
+                            android:layout_width="match_parent"
+                            android:layout_height="48dp"
+                            android:layout_marginTop="16dp"
+                            android:focusable="true"
+                            android:text="Save &amp; Continue"
+                            app:backgroundTint="@color/tv_accent_primary"
+                            app:cornerRadius="24dp" />
+                    </LinearLayout>
+
+                    <!-- 3. QR Code Login -->
+                    <LinearLayout
+                        android:id="@+id/tvGateQrGroup"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_horizontal"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Scan QR with Telegram"
+                            android:textColor="@color/tv_text_primary"
+                            android:textSize="18sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:gravity="center"
+                            android:text="Settings → Devices → Link Desktop Device"
+                            android:textColor="@color/tv_text_muted"
+                            android:textSize="12sp" />
+
+                        <FrameLayout
+                            android:layout_width="216dp"
+                            android:layout_height="216dp"
+                            android:layout_marginTop="14dp"
+                            android:background="@drawable/tv_card_background"
+                            android:padding="8dp">
+
+                            <ImageView
+                                android:id="@+id/ivTvQrCode"
+                                android:layout_width="match_parent"
+                                android:layout_height="match_parent"
+                                android:contentDescription="Telegram QR login code"
+                                android:scaleType="fitCenter" />
+
+                            <ProgressBar
+                                android:id="@+id/tvGateQrLoading"
+                                android:layout_width="40dp"
+                                android:layout_height="40dp"
+                                android:layout_gravity="center"
+                                android:indeterminateTint="@color/tv_accent_primary"
+                                android:visibility="gone" />
+                        </FrameLayout>
+
+                        <TextView
+                            android:id="@+id/tvTvQrStatus"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="12dp"
+                            android:gravity="center"
+                            android:text="Generating QR code..."
+                            android:textColor="@color/tv_text_secondary"
+                            android:textSize="13sp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnTvQrRefresh"
+                            style="@style/Widget.TGPowerSuite.TV.Button"
+                            android:layout_width="match_parent"
+                            android:layout_height="46dp"
+                            android:layout_marginTop="14dp"
+                            android:focusable="true"
+                            android:text="Refresh QR"
+                            app:backgroundTint="@color/tv_accent_primary"
+                            app:cornerRadius="23dp" />
+                    </LinearLayout>
+
+                    <!-- 4. Phone / OTP Fallback -->
+                    <LinearLayout
+                        android:id="@+id/tvGatePhoneGroup"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Phone Sign In"
+                            android:textColor="@color/tv_text_primary"
+                            android:textSize="18sp"
+                            android:textStyle="bold" />
+
+                        <LinearLayout
+                            android:id="@+id/tvGatePhoneInputGroup"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:text="Enter your Telegram phone number with country code."
+                                android:textColor="@color/tv_text_muted"
+                                android:textSize="12sp" />
+
+                            <com.google.android.material.textfield.TextInputLayout
+                                style="@style/Widget.TGPowerSuite.TV.TextInput"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="12dp"
+                                app:hintEnabled="false">
+
+                                <com.google.android.material.textfield.TextInputEditText
+                                    android:id="@+id/etTvLoginPhone"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:fontFamily="monospace"
+                                    android:hint="+1 555 014 8820"
+                                    android:inputType="phone"
+                                    android:textColor="@color/tv_text_primary" />
+                            </com.google.android.material.textfield.TextInputLayout>
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnTvSendCode"
+                                style="@style/Widget.TGPowerSuite.TV.Button"
+                                android:layout_width="match_parent"
+                                android:layout_height="48dp"
+                                android:layout_marginTop="14dp"
+                                android:focusable="true"
+                                android:text="Send Verification Code"
+                                app:backgroundTint="@color/tv_accent_primary"
+                                app:cornerRadius="24dp" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:id="@+id/tvGateOtpGroup"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="vertical"
+                            android:visibility="gone">
+
+                            <TextView
+                                android:id="@+id/tvTvOtpSubtitle"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:text="Enter the verification code sent to Telegram."
+                                android:textColor="@color/tv_text_muted"
+                                android:textSize="12sp" />
+
+                            <com.google.android.material.textfield.TextInputLayout
+                                style="@style/Widget.TGPowerSuite.TV.TextInput"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="12dp"
+                                android:hint="Verification Code">
+
+                                <com.google.android.material.textfield.TextInputEditText
+                                    android:id="@+id/etTvLoginOtp"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:fontFamily="monospace"
+                                    android:inputType="number"
+                                    android:textColor="@color/tv_text_primary" />
+                            </com.google.android.material.textfield.TextInputLayout>
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnTvVerifyOtp"
+                                style="@style/Widget.TGPowerSuite.TV.Button"
+                                android:layout_width="match_parent"
+                                android:layout_height="48dp"
+                                android:layout_marginTop="14dp"
+                                android:focusable="true"
+                                android:text="Verify &amp; Sign In"
+                                app:backgroundTint="@color/tv_accent_primary"
+                                app:cornerRadius="24dp" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnTvChangePhone"
+                                style="@style/Widget.TGPowerSuite.TV.Button.Secondary"
+                                android:layout_width="match_parent"
+                                android:layout_height="44dp"
+                                android:layout_marginTop="8dp"
+                                android:focusable="true"
+                                android:text="Change Phone"
+                                android:textColor="@color/tv_text_primary" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <!-- 5. 2FA Password Fallback -->
+                    <LinearLayout
+                        android:id="@+id/tvGate2faGroup"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Two-Step Verification"
+                            android:textColor="@color/tv_text_primary"
+                            android:textSize="18sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:text="Enter your Telegram 2FA cloud password to finish signing in."
+                            android:textColor="@color/tv_text_secondary"
+                            android:textSize="12sp" />
+
+                        <TextView
+                            android:id="@+id/tvTv2faHint"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:fontFamily="monospace"
+                            android:textColor="@color/tv_accent_primary"
+                            android:textSize="12sp"
+                            android:visibility="gone" />
+
+                        <com.google.android.material.textfield.TextInputLayout
+                            style="@style/Widget.TGPowerSuite.TV.TextInput"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="12dp"
+                            android:hint="2FA Cloud Password">
+
+                            <com.google.android.material.textfield.TextInputEditText
+                                android:id="@+id/etTvLogin2fa"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:inputType="textPassword"
+                                android:textColor="@color/tv_text_primary" />
+                        </com.google.android.material.textfield.TextInputLayout>
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnTvVerify2fa"
+                            style="@style/Widget.TGPowerSuite.TV.Button"
+                            android:layout_width="match_parent"
+                            android:layout_height="48dp"
+                            android:layout_marginTop="14dp"
+                            android:focusable="true"
+                            android:text="Verify 2FA Password"
+                            app:backgroundTint="@color/tv_accent_primary"
+                            app:cornerRadius="24dp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnTv2faBack"
+                            style="@style/Widget.TGPowerSuite.TV.Button.Secondary"
+                            android:layout_width="match_parent"
+                            android:layout_height="44dp"
+                            android:layout_marginTop="8dp"
+                            android:focusable="true"
+                            android:text="Back to QR Login"
+                            android:textColor="@color/tv_text_primary" />
+                    </LinearLayout>
+
+                    <!-- Error Banner & Retry -->
+                    <TextView
+                        android:id="@+id/tvGateError"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:textColor="@color/tv_error"
+                        android:textSize="12sp"
+                        android:visibility="gone" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnTvGateRetry"
+                        style="@style/Widget.TGPowerSuite.TV.Button"
+                        android:layout_width="match_parent"
+                        android:layout_height="46dp"
+                        android:layout_marginTop="12dp"
+                        android:focusable="true"
+                        android:text="Retry"
+                        android:visibility="gone"
+                        app:backgroundTint="@color/tv_accent_primary"
+                        app:cornerRadius="23dp" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+        </LinearLayout>
+    </FrameLayout>
+</FrameLayout>

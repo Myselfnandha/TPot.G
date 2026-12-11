@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:paddingHorizontal="20dp"
+    android:paddingVertical="12dp">
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="Target Channel / Chat"
+        android:textColor="@color/tv_text_secondary"
+        android:textSize="12sp"
+        android:textStyle="bold" />
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/btnTvRulePickChat"
+        style="@style/Widget.TGPowerSuite.TV.Button.Secondary"
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:layout_marginTop="6dp"
+        android:focusable="true"
+        android:gravity="start|center_vertical"
+        android:text="Select Channel or Chat ▾"
+        android:textColor="@color/tv_text_primary" />
+
+    <com.google.android.material.textfield.TextInputLayout
+        style="@style/Widget.TGPowerSuite.TV.TextInput"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="14dp"
+        android:hint="Match Pattern (regex or keyword, e.g. 2160p|S01)">
+
+        <com.google.android.material.textfield.TextInputEditText
+            android:id="@+id/etTvRulePattern"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:imeOptions="actionDone"
+            android:inputType="textNoSuggestions"
+            android:maxLines="1"
+            android:textColor="@color/tv_text_primary" />
+    </com.google.android.material.textfield.TextInputLayout>
+
+    <com.google.android.material.materialswitch.MaterialSwitch
+        android:id="@+id/swTvRuleEnabled"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:checked="true"
+        android:focusable="true"
+        android:text="Rule Enabled"
+        android:textColor="@color/tv_text_primary"
+        android:textSize="14sp" />
+
+    <TextView
+        android:id="@+id/tvTvRuleDialogError"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:textColor="@color/tv_error"
+        android:textSize="12sp"
+        android:visibility="gone" />
+</LinearLayout>
