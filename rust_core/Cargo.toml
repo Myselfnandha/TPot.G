@@ -12,7 +12,7 @@ grammers-mtsender = "0.11"
 axum = "0.8"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-base64 = "0.22"
+base64 = "0.23"
 bytes = "1.0"
 futures = "0.3"
 tracing = "0.1"
