@@ -6,12 +6,16 @@ on:
     branches: [ main ]
     paths-ignore:
       - '**.md'
+      - 'docs/**'
       - '.gitignore'
+      - 'LICENSE'
   pull_request:
     branches: [ main ]
     paths-ignore:
       - '**.md'
+      - 'docs/**'
       - '.gitignore'
+      - 'LICENSE'
 
 permissions:
   contents: read
