@@ -179,3 +179,23 @@ async def test_sniffer_scan_endpoint_handles_empty_channels(monkeypatch):
     assert res["success"] is True
     assert res["scanned_channels"] == 0
     assert res["processed"] == 0
+
+
+def test_bump_version_conventional_commits():
+    import importlib.util
+
+    script_path = Path(__file__).resolve().parents[2] / "scripts" / "bump_version.py"
+    spec = importlib.util.spec_from_file_location("bump_version", str(script_path))
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    assert mod.parse_semver("v2.8.1") == (2, 8, 1)
+    # Major: feat! / BREAKING CHANGE / [major]
+    assert mod.bump_semver((2, 8, 1), ["feat!: new api"]) == (3, 0, 0)
+    assert mod.bump_semver((2, 8, 1), ["chore: prep\n\nBREAKING CHANGE: drop old"]) == (3, 0, 0)
+    assert mod.bump_semver((2, 8, 1), ["ci: release [major]"]) == (3, 0, 0)
+    # Minor: feat:
+    assert mod.bump_semver((2, 8, 1), ["feat(tray): add menu", "fix: bug"]) == (2, 9, 0)
+    # Patch: fix/chore/ci/docs
+    assert mod.bump_semver((2, 8, 1), ["fix(vlc): hide token", "ci: speed up"]) == (2, 8, 2)
