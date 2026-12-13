@@ -15,6 +15,7 @@ import uvicorn
 import argparse
 import subprocess
 import faulthandler
+from collections.abc import Mapping
 from pathlib import Path
 
 try:
@@ -278,14 +279,45 @@ def cli_stop():
 
     print("  ✅ Successfully stopped.\n")
 
-def cli_restart(enable_tray: bool = False, daemon: bool = True):
+def should_enable_tray(
+    argv: list[str] | None = None,
+    env: Mapping[str, str] | None = None,
+    platform: str | None = None,
+) -> bool:
+    """Enable desktop tray by default when a GUI display is available, unless disabled."""
+    args_list = sys.argv[1:] if argv is None else argv
+    env_map = os.environ if env is None else env
+    plat = sys.platform if platform is None else platform
+
+    if "--no-tray" in args_list:
+        return False
+    if "--tray" in args_list:
+        return True
+
+    raw = env_map.get("ENABLE_TRAY", "").strip().lower()
+    if raw in ("0", "false", "no", "off"):
+        return False
+    if raw in ("1", "true", "yes", "on"):
+        return True
+
+    if env_map.get("TG_TEST_MODE") == "1":
+        return False
+
+    if plat in ("win32", "darwin"):
+        return True
+
+    return bool(env_map.get("DISPLAY") or env_map.get("WAYLAND_DISPLAY"))
+
+
+def cli_restart(enable_tray: bool | None = None, daemon: bool = True):
     print("  🔄 Restarting TPot.G...")
+    if enable_tray is None:
+        enable_tray = should_enable_tray()
     cli_stop()
     time.sleep(1)
     if daemon:
         cmd = [sys.executable, str(Path(__file__).resolve()), "start", "--daemon"]
-        if enable_tray:
-            cmd.append("--tray")
+        cmd.append("--tray" if enable_tray else "--no-tray")
         subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         print("  🚀 TPot.G restarted in background.\n")
     else:
@@ -314,7 +346,10 @@ def cli_logs(follow: bool = False, lines: int = 50):
     else:
         print("  ⭕ No log file found.")
 
-def run_server(enable_tray: bool = False):
+def run_server(enable_tray: bool | None = None):
+    if enable_tray is None:
+        enable_tray = should_enable_tray()
+
     ok, active_pid = acquire_pid_lock()
     if not ok:
         print(f"\n❌ Error: TPot.G is already running with PID {active_pid}!")
@@ -322,17 +357,17 @@ def run_server(enable_tray: bool = False):
 
     setup_file_logging()
 
+    tray_started = start_tray_service(port=PORT) if enable_tray else False
+    tray_status = "Enabled" if tray_started else ("Unavailable" if enable_tray else "Disabled")
+
     print("\n" + "=" * 60)
     print("  🚀 TPot.G — Starting High-Speed Server")
     print("=" * 60)
     print(f"  • Web UI Dashboard : http://localhost:{PORT}")
     print(f"  • Host / Port      : {HOST}:{PORT}")
-    print(f"  • Desktop Tray     : {'Enabled' if enable_tray else 'Disabled'}")
+    print(f"  • Desktop Tray     : {tray_status}")
     print(f"  • PID File         : {PID_FILE}")
     print("=" * 60 + "\n")
-
-    if enable_tray:
-        start_tray_service(port=PORT)
 
     # Single-owner Alembic migration procedure for Render / Container startup
     if os.getenv("TG_TEST_MODE") != "1":
@@ -359,18 +394,21 @@ def run_server(enable_tray: bool = False):
             reload=False
         )
     finally:
-        if enable_tray:
+        if tray_started:
             stop_tray_service()
         release_pid_lock()
 
 def main():
     parser = argparse.ArgumentParser(description="TPot.G CLI")
     parser.add_argument("--foreground", action="store_true", help="Run in foreground")
+    parser.add_argument("--tray", action="store_true", help="Enable system tray icon")
+    parser.add_argument("--no-tray", action="store_true", help="Disable system tray icon")
     subparsers = parser.add_subparsers(dest="command")
 
     # start
     p_start = subparsers.add_parser("start", help="Start TPot.G server")
     p_start.add_argument("--tray", action="store_true", help="Enable system tray icon")
+    p_start.add_argument("--no-tray", action="store_true", help="Disable system tray icon")
     p_start.add_argument("--daemon", action="store_true", help="Run detached in background")
     p_start.add_argument("--foreground", action="store_true", help="Run in foreground")
 
@@ -380,6 +418,7 @@ def main():
     # restart
     p_restart = subparsers.add_parser("restart", help="Restart TPot.G server")
     p_restart.add_argument("--tray", action="store_true", help="Enable system tray icon")
+    p_restart.add_argument("--no-tray", action="store_true", help="Disable system tray icon")
     p_restart.add_argument("--daemon", action="store_true", default=True, help="Run detached in background")
 
     # status
@@ -395,21 +434,20 @@ def main():
     if args.command == "stop":
         cli_stop()
     elif args.command == "restart":
-        tray_flag = getattr(args, "tray", False) or ("--tray" in sys.argv)
+        tray_flag = should_enable_tray()
         cli_restart(enable_tray=tray_flag, daemon=True)
     elif args.command == "status":
         cli_status()
     elif args.command == "logs":
         cli_logs(follow=args.follow, lines=args.lines)
     elif args.command == "start" or args.command is None:
-        tray_flag = getattr(args, "tray", False) or ("--tray" in sys.argv)
+        tray_flag = should_enable_tray()
         foreground_flag = getattr(args, "foreground", False) or ("--foreground" in sys.argv)
         daemon_flag = (getattr(args, "daemon", False) or ("--daemon" in sys.argv)) and not foreground_flag
 
         if daemon_flag:
             cmd = [sys.executable, str(Path(__file__).resolve())]
-            if tray_flag:
-                cmd.append("--tray")
+            cmd.append("--tray" if tray_flag else "--no-tray")
             subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
             print("  🚀 TPot.G started in background.")
             return
