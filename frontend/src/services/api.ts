@@ -863,6 +863,19 @@ class ApiService {
     });
   }
 
+  async scanSnifferChats(channel?: string, limit = 25): Promise<{
+    success: boolean;
+    scanned_channels: number;
+    processed: number;
+    errors?: string[];
+  }> {
+    return this.request('/api/sniffer/scan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ channel: channel || null, limit }),
+    });
+  }
+
   async triggerFdmDownload(downloadUrl: string): Promise<any> {
     return this.request('/api/proxy/trigger', {
       method: 'POST',

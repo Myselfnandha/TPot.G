@@ -225,6 +225,8 @@ async def lifespan(app: FastAPI):
         logger.warning(f"v3 Database initialization warning: {dbe}")
 
     # 3. Wire Callbacks to Socket.IO and SQLite DB
+    from app.services.tray_service import set_tray_event_loop
+    set_tray_event_loop(asyncio.get_running_loop())
     queue_manager.set_callbacks(
         progress_emitter=broadcast_task_progress,
         db_logger=record_task_history

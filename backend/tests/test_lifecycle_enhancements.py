@@ -139,3 +139,41 @@ def test_should_enable_tray_defaults_and_overrides():
 
     # Test mode disables tray by default
     assert run_module.should_enable_tray(argv=[], env={"DISPLAY": ":0", "TG_TEST_MODE": "1"}, platform="linux") is False
+
+
+def test_tray_service_url_routing_and_systemd_detection(monkeypatch):
+    from app.services import tray_service
+
+    monkeypatch.setenv("INVOCATION_ID", "abc123")
+    if sys.platform != "win32":
+        assert tray_service._is_systemd_service() is True
+    monkeypatch.delenv("INVOCATION_ID", raising=False)
+    assert tray_service._is_systemd_service() is False
+
+    opened = []
+    monkeypatch.setattr(tray_service.shutil, "which", lambda cmd: "/usr/bin/xdg-open" if cmd == "xdg-open" else None)
+    monkeypatch.setattr(tray_service.subprocess, "Popen", lambda cmd, **kw: opened.append(cmd))
+    tray_service._open_url_nonblocking("http://127.0.0.1:8088/?tab=settings")
+    if sys.platform != "win32":
+        assert opened == [["xdg-open", "http://127.0.0.1:8088/?tab=settings"]]
+
+
+@pytest.mark.asyncio
+async def test_sniffer_scan_endpoint_handles_empty_channels(monkeypatch):
+    from app.routes import sniffer as sniffer_route
+    from app.telegram_client import TelegramClientManager
+
+    async def fake_is_auth():
+        return True
+
+    async def fake_get_client():
+        return object()
+
+    monkeypatch.setattr(TelegramClientManager, "is_authorized", fake_is_auth)
+    monkeypatch.setattr(TelegramClientManager, "get_client", fake_get_client)
+    monkeypatch.setattr(sniffer_route.sniffer_service, "active_channels", [])
+
+    res = await sniffer_route.scan_watched_chats(None)
+    assert res["success"] is True
+    assert res["scanned_channels"] == 0
+    assert res["processed"] == 0

@@ -1,9 +1,13 @@
-import os
-import sys
-import signal
+import asyncio
 import logging
+import os
+import shutil
+import signal
+import subprocess
+import sys
 import threading
 import webbrowser
+from typing import Optional
 from PIL import Image, ImageDraw
 from app.config import ASSETS_DIR, PORT
 
@@ -11,32 +15,176 @@ logger = logging.getLogger("tray_service")
 
 _tray_icon = None
 _tray_thread = None
+_main_loop: Optional[asyncio.AbstractEventLoop] = None
+
+
+def set_tray_event_loop(loop: Optional[asyncio.AbstractEventLoop]) -> None:
+    """Register the main asyncio event loop so tray actions can dispatch async tasks."""
+    global _main_loop
+    _main_loop = loop
+
+
+def _is_systemd_service() -> bool:
+    return sys.platform != "win32" and bool(os.environ.get("INVOCATION_ID"))
+
+
+def _notify(title: str, message: str) -> None:
+    if sys.platform != "win32" and shutil.which("notify-send"):
+        try:
+            subprocess.Popen(
+                ["notify-send", "-a", "TPot.G", title, message],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except Exception:
+            pass
+
+
+def _open_url_nonblocking(url: str) -> None:
+    """Open URL in the user's default desktop browser without blocking the tray loop."""
+    if sys.platform != "win32" and shutil.which("xdg-open"):
+        try:
+            subprocess.Popen(
+                ["xdg-open", url],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            return
+        except Exception as exc:
+            logger.warning(f"xdg-open failed for {url}: {exc}")
+
+    threading.Thread(target=lambda: webbrowser.open(url), daemon=True).start()
+
+
+def _copy_text_to_clipboard(text: str) -> bool:
+    """Copy text using available OS clipboard utility without blocking."""
+    candidates: list[list[str]] = []
+    if sys.platform == "darwin":
+        candidates.append(["pbcopy"])
+    elif sys.platform == "win32":
+        candidates.append(["clip"])
+    else:
+        if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-copy"):
+            candidates.append(["wl-copy"])
+        if shutil.which("xclip"):
+            candidates.append(["xclip", "-selection", "clipboard"])
+        if shutil.which("xsel"):
+            candidates.append(["xsel", "--clipboard", "--input"])
+
+    for cmd in candidates:
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            proc.communicate(input=text.encode("utf-8"), timeout=2.0)
+            if proc.returncode == 0:
+                return True
+        except Exception:
+            continue
+    return False
+
 
 def _create_fallback_icon_image(size: int = 128) -> Image.Image:
     """Create a high quality procedural tray icon if asset is not found."""
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
-    # Vibrant circle background
     draw.ellipse((4, 4, size - 4, size - 4), fill="#6c5ce7", outline="#00cec9", width=max(2, size // 32))
-    # Inner T shape
     draw.rectangle((size * 0.25, size * 0.25, size * 0.75, size * 0.38), fill="#ffffff")
     draw.rectangle((size * 0.44, size * 0.35, size * 0.56, size * 0.75), fill="#ffffff")
     return img
 
+
 def get_tray_icon_image() -> Image.Image:
     """Loads tray icon image from assets or creates procedural fallback."""
     icon_paths = [
-        ASSETS_DIR / "tray_icon.png",
         ASSETS_DIR / "tg-power-suite.png",
+        ASSETS_DIR / "icon-192.png",
+        ASSETS_DIR / "tray_icon.png",
         ASSETS_DIR / "tg-fdm-proxy.png",
     ]
     for p in icon_paths:
         if p.exists():
             try:
-                return Image.open(str(p)).resize((64, 64))
+                return Image.open(str(p)).convert("RGBA").resize((64, 64), Image.Resampling.LANCZOS)
             except Exception:
                 pass
     return _create_fallback_icon_image(64)
+
+
+def _schedule_series_scan() -> None:
+    if _main_loop is None or _main_loop.is_closed():
+        _notify("TPot.G", "Server loop is still starting up.")
+        return
+
+    async def _run_scan():
+        try:
+            from app.services.series_tracker import series_tracker
+            res = await series_tracker.scan_now()
+            matched = int(res.get("matched", 0) or 0)
+            chats = int(res.get("scanned_chats", 0) or 0)
+            _notify(
+                "Series Scan Complete",
+                f"Matched {matched} episode(s) across {chats} chat(s)." if matched else f"Scanned {chats} chat(s). No new episodes.",
+            )
+        except Exception as exc:
+            logger.warning(f"Tray series scan failed: {exc}")
+            _notify("Series Scan Failed", str(exc))
+
+    _notify("TPot.G", "Scanning Telegram for tracked series...")
+    asyncio.run_coroutine_threadsafe(_run_scan(), _main_loop)
+
+
+def _pause_uploads() -> None:
+    try:
+        from app.services.upload_queue import queue_manager
+        count = queue_manager.pause_all_tasks()
+        _notify("Uploads Paused", f"Paused {count} queued/active upload(s)." if count else "No active uploads to pause.")
+    except Exception as exc:
+        logger.warning(f"Tray pause uploads failed: {exc}")
+
+
+def _resume_uploads() -> None:
+    try:
+        from app.services.upload_queue import queue_manager
+        count = queue_manager.resume_all_tasks()
+        _notify("Uploads Resumed", f"Resumed {count} upload(s)." if count else "No paused uploads to resume.")
+    except Exception as exc:
+        logger.warning(f"Tray resume uploads failed: {exc}")
+
+
+def _restart_server() -> None:
+    _notify("TPot.G", "Restarting server...")
+    if _is_systemd_service() and shutil.which("systemctl"):
+        subprocess.Popen(
+            ["systemctl", "--user", "restart", "tg-power-suite.service"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        return
+    os.kill(os.getpid(), signal.SIGTERM if sys.platform != "win32" else signal.SIGINT)
+
+
+def _quit_server(icon) -> None:
+    logger.info("Tray quit server triggered.")
+    try:
+        icon.stop()
+    except Exception:
+        pass
+    if _is_systemd_service() and shutil.which("systemctl"):
+        subprocess.Popen(
+            ["systemctl", "--user", "stop", "tg-power-suite.service"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        return
+    os.kill(os.getpid(), signal.SIGTERM if sys.platform != "win32" else signal.SIGINT)
 
 
 def start_tray_service(port: int = PORT) -> bool:
@@ -45,45 +193,62 @@ def start_tray_service(port: int = PORT) -> bool:
     try:
         import pystray
 
-        def on_open_dashboard(icon, item):
-            webbrowser.open(f"http://127.0.0.1:{port}")
+        base_url = f"http://127.0.0.1:{port}"
 
-        def on_open_settings(icon, item):
-            webbrowser.open(f"http://127.0.0.1:{port}#settings")
+        def open_tab(tab: str):
+            return lambda icon, item: _open_url_nonblocking(f"{base_url}/?tab={tab}")
 
-        def on_quit(icon, item):
-            logger.info("Tray exit triggered.")
-            icon.stop()
-            os.kill(os.getpid(), signal.SIGTERM if sys.platform != "win32" else signal.SIGINT)
+        def on_copy_url(icon, item):
+            if _copy_text_to_clipboard(base_url):
+                _notify("TPot.G", f"Copied {base_url} to clipboard.")
+            else:
+                _notify("TPot.G", f"Local URL: {base_url}")
+
+        def on_hide_tray(icon, item):
+            logger.info("Tray icon hidden by user; server continues running.")
+            stop_tray_service()
 
         menu = pystray.Menu(
-            pystray.MenuItem("🚀 TPot.G", on_open_dashboard, default=True),
-            pystray.MenuItem("⚙️ Web Settings", on_open_settings),
+            pystray.MenuItem(f"TPot.G • Running (:{port})", None, enabled=False),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem("❌ Quit", on_quit)
+            pystray.MenuItem("Open Cinema", open_tab("cinema"), default=True),
+            pystray.MenuItem("Open Sniffer", open_tab("sniffer")),
+            pystray.MenuItem("Open Uploader", open_tab("uploader")),
+            pystray.MenuItem("Open History", open_tab("history")),
+            pystray.MenuItem("Settings & Auth", open_tab("settings")),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Scan Series Watchlist", lambda icon, item: _schedule_series_scan()),
+            pystray.MenuItem("Pause All Uploads", lambda icon, item: _pause_uploads()),
+            pystray.MenuItem("Resume All Uploads", lambda icon, item: _resume_uploads()),
+            pystray.MenuItem("Copy Local URL", on_copy_url),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Restart Server", lambda icon, item: _restart_server()),
+            pystray.MenuItem("Hide Tray Icon", on_hide_tray),
+            pystray.MenuItem("Stop Server & Quit", lambda icon, item: _quit_server(icon)),
         )
 
         image = get_tray_icon_image()
         _tray_icon = pystray.Icon(
-            "tg_power_suite",
+            "tpot_g",
             image,
-            "TPot.G",
-            menu
+            f"TPot.G (:{port})",
+            menu,
         )
 
         def _run():
             try:
                 _tray_icon.run()
             except Exception as e:
-                logger.debug(f"System tray run error: {e}")
+                logger.warning(f"System tray run error: {e}")
 
         _tray_thread = threading.Thread(target=_run, daemon=True)
         _tray_thread.start()
         logger.info("System Tray service started.")
         return True
     except Exception as e:
-        logger.debug(f"Could not initialize system tray: {e}")
+        logger.warning(f"Could not initialize system tray: {e}")
         return False
+
 
 def stop_tray_service():
     """Stops system tray icon."""
