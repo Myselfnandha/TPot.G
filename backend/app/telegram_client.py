@@ -596,6 +596,28 @@ class TelegramClientManager:
             return client_loop is not running_loop
         return False
 
+    _consecutive_db_locks: int = 0
+
+    @classmethod
+    def _record_db_lock_or_reset(cls, err: Optional[BaseException] = None) -> None:
+        """Reset lock counter on healthy connect, or exit non-zero on repeated self-locks so systemd restarts."""
+        if err is None:
+            cls._consecutive_db_locks = 0
+            return
+        if "database is locked" not in str(err).lower():
+            return
+        cls._consecutive_db_locks += 1
+        if (
+            cls._consecutive_db_locks >= 3
+            and os.getenv("TG_TEST_MODE", "").strip() != "1"
+            and "pytest" not in sys.modules
+        ):
+            logger.error(
+                "Fatal: Telethon session hit %d consecutive 'database is locked' errors; exiting for systemd auto-restart.",
+                cls._consecutive_db_locks,
+            )
+            os._exit(75)
+
     @staticmethod
     def _secure_session_permissions():
         try:
@@ -898,11 +920,13 @@ class TelegramClientManager:
                             return None
                     except (asyncio.TimeoutError, Exception) as conn_err:
                         logger.warning(f"MTProto connect error (network may be switching): {conn_err}")
+                        cls._record_db_lock_or_reset(conn_err)
                         await cls._close_client_safely(cls._client)
                         cls._client = None
                         return None
 
                 if cls._client.is_connected():
+                    cls._record_db_lock_or_reset(None)
                     cls._secure_session_permissions()
                     try:
                         cls._is_ready = await cls._client.is_user_authorized()

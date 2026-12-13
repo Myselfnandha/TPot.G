@@ -524,3 +524,25 @@ async def test_s608_static_sql_coalesce_and_empty_json_each_behavior(tmp_path, m
     assert grouped_empty == {} and unattr_empty == []
     await sj.clear_account_scope("t1", account_id="a1")
     await sj.clear_account_scope("t1")
+
+
+def test_telegram_client_db_lock_counter_and_reset():
+    """Verify consecutive database-is-locked counter increments, ignores unrelated errors, and resets."""
+    from app.telegram_client import TelegramClientManager
+
+    TelegramClientManager._record_db_lock_or_reset(None)
+    assert TelegramClientManager._consecutive_db_locks == 0
+
+    TelegramClientManager._record_db_lock_or_reset(RuntimeError("network timeout"))
+    assert TelegramClientManager._consecutive_db_locks == 0
+
+    TelegramClientManager._record_db_lock_or_reset(RuntimeError("database is locked"))
+    TelegramClientManager._record_db_lock_or_reset(RuntimeError("database is locked"))
+    assert TelegramClientManager._consecutive_db_locks == 2
+
+    # In pytest/TG_TEST_MODE, reaching >=3 does not call os._exit
+    TelegramClientManager._record_db_lock_or_reset(RuntimeError("database is locked"))
+    assert TelegramClientManager._consecutive_db_locks == 3
+
+    TelegramClientManager._record_db_lock_or_reset(None)
+    assert TelegramClientManager._consecutive_db_locks == 0
