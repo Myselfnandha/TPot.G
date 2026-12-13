@@ -24,6 +24,7 @@ import {
   MessageSquare,
   Minimize2,
   PanelLeftClose,
+  PanelLeftOpen,
   Pin,
   RefreshCw,
   Search,
@@ -496,7 +497,7 @@ export const DockedChannelPicker: React.FC<DockedChannelPickerProps> = ({
               {/* Left Quick-Access Chat Icon Rail */}
               <div
                 aria-label="Quick switch chats"
-                className="w-11 shrink-0 flex flex-col items-center gap-1.5 py-1 pr-1 border-r border-border/50 overflow-y-auto scrollbar-none"
+                className="w-12 shrink-0 flex flex-col items-center gap-2 py-1.5 px-1.5 border-r border-border/50 overflow-y-auto scrollbar-none"
               >
                 <button
                   type="button"
@@ -504,11 +505,11 @@ export const DockedChannelPicker: React.FC<DockedChannelPickerProps> = ({
                     setPendingJumpTarget(null);
                     setActiveConversation(null);
                   }}
-                  title="Expand All Chats"
-                  aria-label="Expand All Chats"
-                  className="w-8 h-8 rounded-lg flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/70 transition-colors cursor-pointer shrink-0 border border-border/50"
+                  title="All Telegram Chats"
+                  aria-label="All Telegram Chats"
+                  className="w-8 h-8 rounded-xl flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/70 transition-colors cursor-pointer shrink-0 border border-border/60 bg-background/40"
                 >
-                  <ChevronRight className="w-4 h-4" />
+                  <PanelLeftOpen className="w-4 h-4" />
                 </button>
                 <div className="w-6 h-px bg-border/50 shrink-0" />
                 {(filteredChats.some((c) => String(c.id) === String(activeConversation.id))
@@ -516,7 +517,8 @@ export const DockedChannelPicker: React.FC<DockedChannelPickerProps> = ({
                   : [activeConversation, ...filteredChats]
                 ).map((railChat) => {
                   const isRailActive = String(railChat.id) === String(activeConversation.id);
-                  const hasUnread = Boolean(railChat.unread_count && railChat.unread_count > 0);
+                  const unreadCount = Number(railChat.unread_count || 0);
+                  const unreadLabel = unreadCount > 99 ? '99+' : String(unreadCount);
                   return (
                     <button
                       key={railChat.id}
@@ -525,19 +527,17 @@ export const DockedChannelPicker: React.FC<DockedChannelPickerProps> = ({
                       title={railChat.name}
                       aria-label={railChat.name}
                       aria-current={isRailActive ? 'true' : undefined}
-                      className={`relative w-9 h-9 rounded-full flex items-center justify-center transition-all cursor-pointer shrink-0 ${
+                      className={`relative w-8 h-8 flex items-center justify-center transition-all duration-150 cursor-pointer shrink-0 ${
                         isRailActive
-                          ? 'ring-2 ring-primary ring-offset-1 ring-offset-background scale-105 bg-primary/15 shadow-sm'
-                          : 'opacity-80 hover:opacity-100 hover:scale-105 bg-accent/60'
+                          ? 'rounded-xl ring-2 ring-primary ring-offset-2 ring-offset-card bg-primary/15 shadow-sm'
+                          : 'rounded-full hover:rounded-xl opacity-85 hover:opacity-100 bg-accent/60'
                       }`}
                     >
-                      {isRailActive && (
-                        <span
-                          aria-hidden="true"
-                          className="absolute -left-1.5 top-1/2 -translate-y-1/2 w-1 h-5 rounded-r-full bg-primary"
-                        />
-                      )}
-                      <div className="relative w-full h-full rounded-full overflow-hidden flex items-center justify-center">
+                      <div
+                        className={`relative w-full h-full overflow-hidden flex items-center justify-center transition-[border-radius] duration-150 ${
+                          isRailActive ? 'rounded-xl' : 'rounded-full hover:rounded-xl'
+                        }`}
+                      >
                         {getChatIcon(railChat.type)}
                         {railChat.photo_url && (
                           <img
@@ -550,11 +550,13 @@ export const DockedChannelPicker: React.FC<DockedChannelPickerProps> = ({
                           />
                         )}
                       </div>
-                      {hasUnread && !isRailActive && (
+                      {unreadCount > 0 && !isRailActive && (
                         <span
                           aria-hidden="true"
-                          className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-sky-500 ring-2 ring-card"
-                        />
+                          className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-sky-500 text-white text-[9px] font-bold leading-none flex items-center justify-center ring-2 ring-card shadow-xs"
+                        >
+                          {unreadLabel}
+                        </span>
                       )}
                     </button>
                   );
@@ -572,6 +574,7 @@ export const DockedChannelPicker: React.FC<DockedChannelPickerProps> = ({
                     key={String(activeConversation.id)}
                     chat={activeConversation}
                     allChats={chats}
+                    showBackButton={false}
                     onBackToChats={() => {
                       setPendingJumpTarget(null);
                       setActiveConversation(null);

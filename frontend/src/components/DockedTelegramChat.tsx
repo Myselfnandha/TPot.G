@@ -72,6 +72,7 @@ interface DockedTelegramChatProps {
   isExpanded?: boolean;
   onToggleExpand?: () => void;
   showExpandControl?: boolean;
+  showBackButton?: boolean;
 }
 
 interface LightboxPhoto {
@@ -129,6 +130,7 @@ export const DockedTelegramChat: React.FC<DockedTelegramChatProps> = ({
   isExpanded = false,
   onToggleExpand,
   showExpandControl = true,
+  showBackButton = true,
 }) => {
   const { addToast, v3User } = useApp();
   useSyncStoreVersion();
@@ -905,15 +907,17 @@ export const DockedTelegramChat: React.FC<DockedTelegramChatProps> = ({
       {/* Unified Telegram Conversation Header */}
       <div className="flex items-center justify-between gap-1 pb-1.5 border-b border-border/50 shrink-0 px-0.5">
         <div className="flex items-center gap-1.5 min-w-0 flex-1">
-          <button
-            type="button"
-            onClick={onBackToChats}
-            className="h-7 px-1.5 rounded-md flex items-center gap-0.5 text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-muted/60 transition-colors cursor-pointer shrink-0"
-            title="Back to Telegram Chats"
-            aria-label="Back to Telegram Chats"
-          >
-            <ChevronLeft className="w-3.5 h-3.5" />
-          </button>
+          {showBackButton && (
+            <button
+              type="button"
+              onClick={onBackToChats}
+              className="h-7 px-1.5 rounded-md flex items-center gap-0.5 text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-muted/60 transition-colors cursor-pointer shrink-0"
+              title="Back to Telegram Chats"
+              aria-label="Back to Telegram Chats"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </button>
+          )}
 
           <button
             type="button"
