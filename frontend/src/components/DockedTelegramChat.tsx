@@ -83,6 +83,14 @@ interface LightboxPhoto {
 const QUICK_REACTIONS = ['👍', '❤️', '🔥', '😂', '👏', '😢', '🎉', '🤔'];
 const COMPOSER_EMOJIS = ['😀', '😂', '❤️', '🔥', '👍', '🎉', '😍', '🤔', '👏', '😭', '🙏', '✨', '⚡', '🎬', '🎧', '📎'];
 
+const scrollContainerToBottom = (
+  container: HTMLDivElement | null,
+  behavior: ScrollBehavior = 'auto',
+) => {
+  if (!container) return;
+  container.scrollTo({ top: container.scrollHeight, behavior });
+};
+
 const getDateDivider = (isoDate?: string | null): string => {
   if (!isoDate) return '';
   const d = new Date(isoDate);
@@ -279,7 +287,7 @@ export const DockedTelegramChat: React.FC<DockedTelegramChatProps> = ({
           setFilteredHasMore((res.messages || []).length >= PAGE_SIZE);
           if (!silent) {
             setTimeout(() => {
-              bottomRef.current?.scrollIntoView({ behavior: 'auto' });
+              scrollContainerToBottom(containerRef.current, 'auto');
               setShowScrollBottom(false);
             }, 60);
           }
@@ -299,7 +307,7 @@ export const DockedTelegramChat: React.FC<DockedTelegramChatProps> = ({
         chatSyncStore.applyMessagesResponse(targetScope, res);
         if (!silent) {
           setTimeout(() => {
-            bottomRef.current?.scrollIntoView({ behavior: 'auto' });
+            scrollContainerToBottom(containerRef.current, 'auto');
             setShowScrollBottom(false);
             chatSyncStore.clearNewJumpCounter(targetScope);
           }, 60);
@@ -395,7 +403,7 @@ export const DockedTelegramChat: React.FC<DockedTelegramChatProps> = ({
         void chatSyncStore.reconcileThread(targetScope, 'chat_switch_back');
         setTimeout(() => {
           if (!cancelled && !showScrollBottomRef.current && !hasPendingJumpForCurrentChat()) {
-            bottomRef.current?.scrollIntoView({ behavior: 'auto' });
+            scrollContainerToBottom(containerRef.current, 'auto');
           }
         }, 40);
       } else {
@@ -406,7 +414,7 @@ export const DockedTelegramChat: React.FC<DockedTelegramChatProps> = ({
           chatSyncStore.applyMessagesResponse(targetScope, res);
           setTimeout(() => {
             if (!cancelled && !hasPendingJumpForCurrentChat()) {
-              bottomRef.current?.scrollIntoView({ behavior: 'auto' });
+              scrollContainerToBottom(containerRef.current, 'auto');
               setShowScrollBottom(false);
               chatSyncStore.clearNewJumpCounter(targetScope);
             }
@@ -461,7 +469,7 @@ export const DockedTelegramChat: React.FC<DockedTelegramChatProps> = ({
       const wasInitial = prevRenderedTailRef.current === 0;
       prevRenderedTailRef.current = latestRenderedId;
       if (!wasInitial && !showScrollBottomRef.current) {
-        requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' }));
+        requestAnimationFrame(() => scrollContainerToBottom(containerRef.current, 'smooth'));
       }
     }
   }, [latestRenderedId]);
@@ -566,7 +574,7 @@ export const DockedTelegramChat: React.FC<DockedTelegramChatProps> = ({
   };
 
   const scrollToBottom = () => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    scrollContainerToBottom(containerRef.current, 'smooth');
     setShowScrollBottom(false);
     chatSyncStore.clearNewJumpCounter(scopeKey);
   };
