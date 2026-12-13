@@ -516,7 +516,19 @@ ENABLE_NOTIFICATIONS = os.getenv("ENABLE_NOTIFICATIONS", "true").strip().lower()
 NOTIFICATION_MODE = os.getenv("NOTIFICATION_MODE", "downloads_only").strip().lower()
 
 # Application Version & Auto-Update Config
-APP_VERSION = os.getenv("TPOTG_VERSION", "1.1.0")
+def _read_version_file() -> str:
+    try:
+        ver_path = ROOT_DIR / "VERSION"
+        if ver_path.exists():
+            val = ver_path.read_text(encoding="utf-8").strip().lstrip("v")
+            if val:
+                return val
+    except Exception:
+        pass
+    return "2.8.1"
+
+
+APP_VERSION = os.getenv("TPOTG_VERSION", _read_version_file())
 GITHUB_REPO = "Myselfnandha/TPot.G"
 
 # Server Config
