@@ -152,12 +152,12 @@ def test_tray_service_url_routing_and_systemd_detection(monkeypatch):
 
     opened = []
     monkeypatch.delenv("BROWSER", raising=False)
-    monkeypatch.setattr(tray_service.shutil, "which", lambda cmd: f"/usr/bin/{cmd}" if cmd in ("xdg-settings", "gtk-launch") else None)
-    monkeypatch.setattr(tray_service.subprocess, "check_output", lambda *a, **kw: "firefox.desktop\n")
+    monkeypatch.setattr(tray_service.shutil, "which", lambda cmd: f"/usr/bin/{cmd}" if cmd in ("pgrep", "google-chrome-stable") else None)
+    monkeypatch.setattr(tray_service, "_is_process_running", lambda proc: proc == "chrome")
     monkeypatch.setattr(tray_service.subprocess, "Popen", lambda cmd, **kw: opened.append(cmd))
     tray_service._open_url_nonblocking("http://127.0.0.1:8088/?tab=settings")
     if sys.platform != "win32":
-        assert opened == [["gtk-launch", "firefox.desktop", "http://127.0.0.1:8088/?tab=settings"]]
+        assert opened == [["/usr/bin/google-chrome-stable", "http://127.0.0.1:8088/?tab=settings"]]
 
 
 @pytest.mark.asyncio

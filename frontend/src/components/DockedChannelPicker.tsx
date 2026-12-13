@@ -492,36 +492,109 @@ export const DockedChannelPicker: React.FC<DockedChannelPickerProps> = ({
             </div>
           )}
           {activeConversation ? (
-            <ErrorBoundary
-              compact
-              context={`Telegram Chat (${activeConversation.name})`}
-              onReset={() => setActiveConversation(null)}
-            >
-              <DockedTelegramChat
-                key={String(activeConversation.id)}
-                chat={activeConversation}
-                allChats={chats}
-                onBackToChats={() => {
-                  setPendingJumpTarget(null);
-                  setActiveConversation(null);
-                }}
-                onClose={isMobileOverlay ? onClose : undefined}
-                onPlayVideo={onPlayVideo}
-                onPlayVlc={onPlayVlc}
-                onChatRead={handleChatRead}
-                onOpenTargetChat={(target, meta) => handleResolveAndOpen(target, false, meta)}
-                jumpToTarget={pendingJumpTarget}
-                isOpeningTarget={resolvingTarget}
-                isExpanded={isExpanded}
-                onToggleExpand={() => {
-                  setIsExpanded((v) => !v);
-                  if (!isExpanded && customWidth !== null && customWidth < EXPANDED_DOCK_WIDTH) {
-                    persistWidth(null);
-                  }
-                }}
-                showExpandControl={isDesktop}
-              />
-            </ErrorBoundary>
+            <div className="flex-1 min-h-0 flex gap-1.5 overflow-hidden">
+              {/* Left Quick-Access Chat Icon Rail */}
+              <div
+                aria-label="Quick switch chats"
+                className="w-11 shrink-0 flex flex-col items-center gap-1.5 py-1 pr-1 border-r border-border/50 overflow-y-auto scrollbar-none"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingJumpTarget(null);
+                    setActiveConversation(null);
+                  }}
+                  title="Expand All Chats"
+                  aria-label="Expand All Chats"
+                  className="w-8 h-8 rounded-lg flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/70 transition-colors cursor-pointer shrink-0 border border-border/50"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+                <div className="w-6 h-px bg-border/50 shrink-0" />
+                {(filteredChats.some((c) => String(c.id) === String(activeConversation.id))
+                  ? filteredChats
+                  : [activeConversation, ...filteredChats]
+                ).map((railChat) => {
+                  const isRailActive = String(railChat.id) === String(activeConversation.id);
+                  const hasUnread = Boolean(railChat.unread_count && railChat.unread_count > 0);
+                  return (
+                    <button
+                      key={railChat.id}
+                      type="button"
+                      onClick={() => handleOpenChat(railChat)}
+                      title={railChat.name}
+                      aria-label={railChat.name}
+                      aria-current={isRailActive ? 'true' : undefined}
+                      className={`relative w-9 h-9 rounded-full flex items-center justify-center transition-all cursor-pointer shrink-0 ${
+                        isRailActive
+                          ? 'ring-2 ring-primary ring-offset-1 ring-offset-background scale-105 bg-primary/15 shadow-sm'
+                          : 'opacity-80 hover:opacity-100 hover:scale-105 bg-accent/60'
+                      }`}
+                    >
+                      {isRailActive && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute -left-1.5 top-1/2 -translate-y-1/2 w-1 h-5 rounded-r-full bg-primary"
+                        />
+                      )}
+                      <div className="relative w-full h-full rounded-full overflow-hidden flex items-center justify-center">
+                        {getChatIcon(railChat.type)}
+                        {railChat.photo_url && (
+                          <img
+                            src={railChat.photo_url}
+                            alt=""
+                            className="absolute inset-0 w-full h-full object-cover"
+                            onError={(e) => {
+                              (e.currentTarget as HTMLElement).style.display = 'none';
+                            }}
+                          />
+                        )}
+                      </div>
+                      {hasUnread && !isRailActive && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-sky-500 ring-2 ring-card"
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Active Chat Screen */}
+              <div className="flex-1 min-w-0 min-h-0 flex flex-col">
+                <ErrorBoundary
+                  compact
+                  context={`Telegram Chat (${activeConversation.name})`}
+                  onReset={() => setActiveConversation(null)}
+                >
+                  <DockedTelegramChat
+                    key={String(activeConversation.id)}
+                    chat={activeConversation}
+                    allChats={chats}
+                    onBackToChats={() => {
+                      setPendingJumpTarget(null);
+                      setActiveConversation(null);
+                    }}
+                    onClose={isMobileOverlay ? onClose : undefined}
+                    onPlayVideo={onPlayVideo}
+                    onPlayVlc={onPlayVlc}
+                    onChatRead={handleChatRead}
+                    onOpenTargetChat={(target, meta) => handleResolveAndOpen(target, false, meta)}
+                    jumpToTarget={pendingJumpTarget}
+                    isOpeningTarget={resolvingTarget}
+                    isExpanded={isExpanded}
+                    onToggleExpand={() => {
+                      setIsExpanded((v) => !v);
+                      if (!isExpanded && customWidth !== null && customWidth < EXPANDED_DOCK_WIDTH) {
+                        persistWidth(null);
+                      }
+                    }}
+                    showExpandControl={isDesktop}
+                  />
+                </ErrorBoundary>
+              </div>
+            </div>
           ) : (
             <>
               {/* Unified Telegram Chats Header */}

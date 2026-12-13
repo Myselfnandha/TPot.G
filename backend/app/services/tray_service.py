@@ -41,26 +41,124 @@ def _notify(title: str, message: str) -> None:
             pass
 
 
+def _clean_browser_env() -> dict[str, str]:
+    """Strip in-process GTK/loader overrides so child browsers don't crash on startup."""
+    env = dict(os.environ)
+    for key in ("LD_PRELOAD", "GTK_PATH", "GTK2_RC_FILES", "GIO_MODULE_DIR"):
+        env.pop(key, None)
+    return env
+
+
+def _spawn_browser_cmd(cmd: list[str], env: Optional[dict[str, str]] = None) -> bool:
+    try:
+        subprocess.Popen(
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=env or _clean_browser_env(),
+            start_new_session=True,
+        )
+        return True
+    except Exception as exc:
+        logger.warning(f"Browser launch failed ({cmd[0]}): {exc}")
+        return False
+
+
+_BROWSER_SPECS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
+    (("chrome",), ("google-chrome-stable", "google-chrome", "com.google.Chrome")),
+    (("chromium", "chromium-browser"), ("chromium", "chromium-browser", "org.chromium.Chromium")),
+    (("brave", "brave-browser"), ("brave-browser", "brave", "com.brave.Browser")),
+    (("msedge", "microsoft-edge"), ("microsoft-edge-stable", "microsoft-edge", "com.microsoft.Edge")),
+    (("vivaldi-bin", "vivaldi"), ("vivaldi-stable", "vivaldi")),
+    (("opera",), ("opera",)),
+    (("zen-bin", "zen", "zen-browser"), ("zen-browser", "zen", "app.zen_browser.zen")),
+    (("librewolf",), ("librewolf", "io.gitlab.librewolf-community")),
+    (("floorp",), ("floorp", "one.ablaze.floorp")),
+    (("waterfox",), ("waterfox",)),
+    (("firefox", "firefox-bin"), ("firefox", "org.mozilla.firefox")),
+    (("firefox-developer-edition",), ("firefox-developer-edition",)),
+    (("epiphany",), ("epiphany",)),
+    (("falkon",), ("falkon",)),
+    (("midori",), ("midori",)),
+)
+
+
+def _running_process_names() -> set[str]:
+    """Return lowercase process/executable basenames currently running for this user."""
+    names: set[str] = set()
+    proc_root = "/proc"
+    if os.path.isdir(proc_root):
+        try:
+            uid = os.getuid() if hasattr(os, "getuid") else None
+            for entry in os.listdir(proc_root):
+                if not entry.isdigit():
+                    continue
+                pdir = os.path.join(proc_root, entry)
+                try:
+                    if uid is not None and os.stat(pdir).st_uid != uid:
+                        continue
+                    with open(os.path.join(pdir, "comm"), "r", encoding="utf-8", errors="ignore") as f:
+                        comm = f.read().strip().lower()
+                        if comm:
+                            names.add(comm)
+                    exe = os.readlink(os.path.join(pdir, "exe"))
+                    if exe:
+                        names.add(os.path.basename(exe).lower())
+                except Exception:
+                    continue
+            return names
+        except Exception:
+            pass
+    return names
+
+
+def _is_process_running(proc_name: str) -> bool:
+    target = proc_name.lower()
+    if target in _running_process_names() or target[:15] in _running_process_names():
+        return True
+    if shutil.which("pgrep"):
+        try:
+            res = subprocess.run(
+                ["pgrep", "-x", proc_name[:15]],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=1.0,
+            )
+            return res.returncode == 0
+        except Exception:
+            return False
+    return False
+
+
 def _open_url_nonblocking(url: str) -> None:
     """Open URL in the user's default desktop browser without blocking the tray loop."""
     if sys.platform != "win32":
+        clean_env = _clean_browser_env()
+
         # 1. Respect explicit BROWSER env var if configured
         browser_env = os.environ.get("BROWSER", "").strip()
         if browser_env:
             browser_bin = shutil.which(browser_env)
-            if browser_bin:
-                try:
-                    subprocess.Popen(
-                        [browser_bin, url],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        start_new_session=True,
-                    )
-                    return
-                except Exception as exc:
-                    logger.warning(f"BROWSER={browser_env} launch failed for {url}: {exc}")
+            if browser_bin and _spawn_browser_cmd([browser_bin, url], clean_env):
+                return
 
-        # 2. Prefer gtk-launch with the concrete default-web-browser .desktop (avoids XFCE exo-open I/O errors)
+        # 2. Prefer an already-running browser so tabs open in the user's active session
+        running = _running_process_names()
+        for proc_names, binaries in _BROWSER_SPECS:
+            if any(p in running or p[:15] in running or _is_process_running(p) for p in proc_names):
+                for bin_name in binaries:
+                    resolved = shutil.which(bin_name)
+                    if resolved and _spawn_browser_cmd([resolved, url], clean_env):
+                        return
+
+        # 3. Direct browser binary fallback (avoids XFCE exo-open I/O error and Firefox/GTK crash)
+        for _, binaries in _BROWSER_SPECS:
+            for candidate in binaries:
+                resolved = shutil.which(candidate)
+                if resolved and _spawn_browser_cmd([resolved, url], clean_env):
+                    return
+
+        # 4. gtk-launch with concrete default-web-browser .desktop (skipping broken xfce4-web-browser)
         if shutil.which("xdg-settings") and shutil.which("gtk-launch"):
             try:
                 desktop_id = subprocess.check_output(
@@ -70,51 +168,13 @@ def _open_url_nonblocking(url: str) -> None:
                     timeout=1.5,
                 ).strip()
                 if desktop_id and desktop_id.endswith(".desktop") and desktop_id != "xfce4-web-browser.desktop":
-                    subprocess.Popen(
-                        ["gtk-launch", desktop_id, url],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        start_new_session=True,
-                    )
-                    return
+                    if _spawn_browser_cmd(["gtk-launch", desktop_id, url], clean_env):
+                        return
             except Exception as exc:
                 logger.debug(f"gtk-launch default browser lookup skipped: {exc}")
 
-        # 3. Direct browser binary fallback before xdg-open
-        for candidate in (
-            "google-chrome-stable",
-            "google-chrome",
-            "chromium",
-            "chromium-browser",
-            "firefox",
-            "brave-browser",
-            "vivaldi",
-            "zen-browser",
-        ):
-            resolved = shutil.which(candidate)
-            if resolved:
-                try:
-                    subprocess.Popen(
-                        [resolved, url],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        start_new_session=True,
-                    )
-                    return
-                except Exception as exc:
-                    logger.warning(f"Browser {candidate} failed for {url}: {exc}")
-
-        if shutil.which("xdg-open"):
-            try:
-                subprocess.Popen(
-                    ["xdg-open", url],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    start_new_session=True,
-                )
-                return
-            except Exception as exc:
-                logger.warning(f"xdg-open failed for {url}: {exc}")
+        if shutil.which("xdg-open") and _spawn_browser_cmd(["xdg-open", url], clean_env):
+            return
 
     threading.Thread(target=lambda: webbrowser.open(url), daemon=True).start()
 
