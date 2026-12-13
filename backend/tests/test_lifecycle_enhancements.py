@@ -113,3 +113,29 @@ def test_cli_foreground_flag_parsing(monkeypatch):
     assert args.foreground is True
     daemon_flag = getattr(args, "daemon", False) and not getattr(args, "foreground", False)
     assert daemon_flag is False
+
+
+def test_should_enable_tray_defaults_and_overrides():
+    import run as run_module
+
+    # Linux desktop display present -> enabled by default
+    assert run_module.should_enable_tray(argv=[], env={"DISPLAY": ":0"}, platform="linux") is True
+    assert run_module.should_enable_tray(argv=[], env={"WAYLAND_DISPLAY": "wayland-0"}, platform="linux") is True
+
+    # Headless Linux (no DISPLAY/WAYLAND_DISPLAY) -> disabled safely
+    assert run_module.should_enable_tray(argv=[], env={}, platform="linux") is False
+
+    # Windows / macOS -> enabled by default
+    assert run_module.should_enable_tray(argv=[], env={}, platform="win32") is True
+    assert run_module.should_enable_tray(argv=[], env={}, platform="darwin") is True
+
+    # Explicit CLI flags override environment
+    assert run_module.should_enable_tray(argv=["--no-tray"], env={"DISPLAY": ":0", "ENABLE_TRAY": "true"}, platform="linux") is False
+    assert run_module.should_enable_tray(argv=["--tray"], env={"ENABLE_TRAY": "false"}, platform="linux") is True
+
+    # ENABLE_TRAY env var overrides default
+    assert run_module.should_enable_tray(argv=[], env={"DISPLAY": ":0", "ENABLE_TRAY": "false"}, platform="linux") is False
+    assert run_module.should_enable_tray(argv=[], env={"ENABLE_TRAY": "true"}, platform="linux") is True
+
+    # Test mode disables tray by default
+    assert run_module.should_enable_tray(argv=[], env={"DISPLAY": ":0", "TG_TEST_MODE": "1"}, platform="linux") is False
