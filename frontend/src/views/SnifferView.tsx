@@ -57,6 +57,7 @@ export const SnifferView: React.FC<{ isDocked?: boolean }> = ({ isDocked = false
   const [feed, setFeed] = useState<SnifferFeedItem[]>([]);
   const [detectedManagers, setDetectedManagers] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
+  const [scanningChats, setScanningChats] = useState(false);
   const [feedError, setFeedError] = useState<string | null>(null);
   const [statusError, setStatusError] = useState<ContextualErrorInfo | null>(null);
   const [confirmClearFeed, setConfirmClearFeed] = useState(false);
@@ -162,16 +163,18 @@ export const SnifferView: React.FC<{ isDocked?: boolean }> = ({ isDocked = false
   }, [addToast, loadFeed, loadStatus]);
 
   const handleAddChannel = async (channelIdOrUsername: string) => {
-    if (!channelIdOrUsername.trim()) return;
+    const clean = channelIdOrUsername.trim();
+    if (!clean) return;
     try {
-      await api.addWatchedChannel(channelIdOrUsername.trim());
+      await api.addWatchedChannel(clean);
       addToast({
         type: 'success',
         title: 'Channel Added',
-        message: `Watching '${channelIdOrUsername}' for new media.`,
+        message: `Watching '${clean}' and scanning recent media...`,
       });
       setManualChannelInput('');
       loadStatus();
+      void handleScanChats(clean);
     } catch (err: any) {
       addToast({ type: 'error', title: 'Error', message: err.message });
     }
@@ -189,6 +192,27 @@ export const SnifferView: React.FC<{ isDocked?: boolean }> = ({ isDocked = false
       if (selectedChannelFilter === channel) setSelectedChannelFilter(null);
     } catch (err: any) {
       addToast({ type: 'error', title: 'Error', message: err.message });
+    }
+  };
+
+  const handleScanChats = async (channel?: string) => {
+    if (scanningChats) return;
+    setScanningChats(true);
+    try {
+      const res = await api.scanSnifferChats(channel, 25);
+      addToast({
+        type: res.processed > 0 ? 'success' : 'info',
+        title: 'Chat Scan Complete',
+        message:
+          res.scanned_channels === 0
+            ? 'No watched channels configured to scan.'
+            : `Scanned ${res.scanned_channels} chat(s), found ${res.processed} media item(s).`,
+      });
+      await loadFeed();
+    } catch (err: any) {
+      addToast({ type: 'error', title: 'Scan Failed', message: err.message });
+    } finally {
+      setScanningChats(false);
     }
   };
 
@@ -318,6 +342,17 @@ export const SnifferView: React.FC<{ isDocked?: boolean }> = ({ isDocked = false
               className="pl-7.5 h-7 text-xs bg-muted/30"
             />
           </div>
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={() => handleScanChats()}
+            disabled={scanningChats || activeChannels.length === 0}
+            className="h-7 w-7 shrink-0 cursor-pointer"
+            title="Scan Watched Chats"
+            aria-label="Scan watched chats"
+          >
+            <Radio className={`w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 ${scanningChats ? 'animate-pulse' : ''}`} />
+          </Button>
           <Button variant="ghost" size="icon" onClick={loadFeed} disabled={loading} className="h-7 w-7 shrink-0 cursor-pointer" title="Refresh Feed" aria-label="Refresh feed">
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           </Button>
@@ -521,6 +556,17 @@ export const SnifferView: React.FC<{ isDocked?: boolean }> = ({ isDocked = false
               <span>Pick Channel</span>
             </Button>
             <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => handleScanChats()}
+              disabled={scanningChats || activeChannels.length === 0}
+              className="h-9 gap-1.5 cursor-pointer text-xs"
+              title="Scan recent messages in watched channels"
+            >
+              <Search className={`w-3.5 h-3.5 ${scanningChats ? 'animate-pulse' : ''}`} />
+              <span>{scanningChats ? 'Scanning...' : 'Scan Chats'}</span>
+            </Button>
+            <Button
               variant="outline"
               size="sm"
               onClick={loadFeed}
@@ -594,6 +640,16 @@ export const SnifferView: React.FC<{ isDocked?: boolean }> = ({ isDocked = false
                     >
                       <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                       <span>{ch}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleScanChats(ch)}
+                      disabled={scanningChats}
+                      className="text-muted-foreground hover:text-primary p-1 transition-colors cursor-pointer disabled:opacity-50"
+                      title={`Scan ${ch} now`}
+                      aria-label={`Scan ${ch} now`}
+                    >
+                      <Search className="w-3 h-3" />
                     </button>
                     <button
                       type="button"

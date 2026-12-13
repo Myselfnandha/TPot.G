@@ -5,6 +5,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import urllib.parse
 import asyncio
 import logging
@@ -131,6 +132,48 @@ def _build_vlc_launch_args(
             f"--http-password={http_password}",
         ])
     return args
+
+
+def _sanitize_m3u_title(title: str) -> str:
+    return re.sub(r"[\r\n]+", " ", str(title or "")).strip() or "TPot.G Stream"
+
+
+def _write_private_vlc_playlist(entries: list[tuple[str, str, int]]) -> str:
+    """Write a 0600 temp .m3u playlist so playback_token is kept off CLI args and VLC shows the filename."""
+    lines = ["#EXTM3U"]
+    for raw_title, stream_url, resume_sec in entries:
+        clean_title = _sanitize_m3u_title(raw_title)
+        lines.append(f"#EXTINF:-1,{clean_title}")
+        lines.append(f"#EXTVLCOPT:meta-title={clean_title}")
+        if resume_sec > 2:
+            lines.append(f"#EXTVLCOPT:start-time={int(resume_sec)}")
+        lines.append(stream_url)
+    with tempfile.NamedTemporaryFile(
+        prefix="tpotg_vlc_",
+        suffix=".m3u",
+        mode="w",
+        encoding="utf-8",
+        delete=False,
+    ) as tmp:
+        tmp.write("\n".join(lines) + "\n")
+        playlist_path = tmp.name
+    if sys.platform != "win32":
+        try:
+            os.chmod(playlist_path, 0o600)
+        except OSError:
+            pass
+    return playlist_path
+
+
+def _cleanup_temp_files(paths: Optional[list[str]]) -> None:
+    for path in paths or []:
+        if not path:
+            continue
+        try:
+            if os.path.exists(path):
+                os.unlink(path)
+        except OSError:
+            pass
 
 
 def _extract_message_duration_seconds(message: Any) -> int:
@@ -340,6 +383,7 @@ async def _wait_and_notify_vlc_exit(
     items_meta: Optional[Dict[Tuple[str, int], Dict[str, Any]]] = None,
     resume_targets: Optional[Dict[Tuple[str, int], int]] = None,
     session_id: Optional[str] = None,
+    cleanup_paths: Optional[list[str]] = None,
 ):
     import uuid as _uuid_mod
     items_meta = items_meta or {}
@@ -519,6 +563,7 @@ async def _wait_and_notify_vlc_exit(
                 await _emit_continue_watching_update(cid, mid, user_id=user_id)
             except Exception:
                 pass
+        _cleanup_temp_files(cleanup_paths)
 
 
 def _assert_local_desktop_request(request: Request) -> None:
@@ -592,11 +637,14 @@ async def launch_desktop_vlc(chat_id: str, message_id: int, request: Request, fi
 
     http_port, http_password = _reserve_vlc_control_endpoint()
     vlc_args = _build_vlc_launch_args(vlc_bin, http_port=http_port, http_password=http_password)
+    display_title = _sanitize_m3u_title(resolved_name)
+    vlc_args.append(f"--meta-title={display_title}")
     if resume_sec > 2:
         vlc_args.append(f"--start-time={resume_sec}")
         logger.info(f"VLC [{safe_name}] Resuming at {resume_sec}s")
 
-    vlc_args.append(url)
+    playlist_path = _write_private_vlc_playlist([(display_title, url, resume_sec)])
+    vlc_args.append(playlist_path)
 
     desktop_env = await asyncio.to_thread(get_desktop_env)
     items_meta: Dict[Tuple[str, int], Dict[str, Any]] = {
@@ -636,11 +684,13 @@ async def launch_desktop_vlc(chat_id: str, message_id: int, request: Request, fi
                     http_password=http_password,
                     items_meta=items_meta,
                     resume_targets=resume_targets,
+                    cleanup_paths=[playlist_path],
                 ),
                 name="vlc_exit_wait",
                 task_logger=logger,
             )
     except OSError as exc:
+        _cleanup_temp_files([playlist_path])
         logger.exception("Could not launch VLC")
         raise HTTPException(status_code=500, detail=f"Failed to launch VLC: {exc}")
 
@@ -676,6 +726,7 @@ async def launch_vlc_batch(payload: Dict[str, Any], request: Request):
     items_meta: Dict[Tuple[str, int], Dict[str, Any]] = {}
     resume_targets: Dict[Tuple[str, int], int] = {}
     queued_count = 0
+    playlist_entries: list[tuple[str, str, int]] = []
     for item in items:
         cid = item.get("chat_id")
         mid = item.get("message_id")
@@ -702,17 +753,18 @@ async def launch_vlc_batch(payload: Dict[str, Any], request: Request):
         safe_name = urllib.parse.quote(fname)
         safe_cid = urllib.parse.quote(str(cid), safe="")
         ep_url = f"http://127.0.0.1:{PROXY_PORT}/dl/{safe_cid}/{mid_int}/{safe_name}?playback_token={urllib.parse.quote(grant)}"
-        vlc_args.append(ep_url)
         queued_count += 1
 
         prog = await playback_tracker.aget_playback_progress(str(cid), mid_int, user_id=tenant_user_id)
         _, ep_resume_sec = _resolve_vlc_resume_seconds(prog, item_dur, item_size)
         resume_targets[(str(cid), mid_int)] = int(ep_resume_sec)
-        if ep_resume_sec > 2:
-            vlc_args.append(f":start-time={ep_resume_sec}")
+        playlist_entries.append((fname, ep_url, ep_resume_sec))
 
     if queued_count == 0:
         raise HTTPException(status_code=400, detail="No valid media streams could be constructed.")
+
+    playlist_path = _write_private_vlc_playlist(playlist_entries)
+    vlc_args.append(playlist_path)
 
     desktop_env = await asyncio.to_thread(get_desktop_env)
 
@@ -733,11 +785,13 @@ async def launch_vlc_batch(payload: Dict[str, Any], request: Request):
                     http_password=http_password,
                     items_meta=items_meta,
                     resume_targets=resume_targets,
+                    cleanup_paths=[playlist_path],
                 ),
                 name="vlc_batch_exit_wait",
                 task_logger=logger,
             )
     except OSError as exc:
+        _cleanup_temp_files([playlist_path])
         logger.exception("Could not launch batch VLC")
         raise HTTPException(status_code=500, detail=f"Failed to launch VLC: {exc}")
 

@@ -191,6 +191,10 @@ async def test_launch_desktop_vlc_flags(monkeypatch):
         assert "--extraintf=http" in spawned_args
         assert "--http-host=127.0.0.1" in spawned_args
         assert any(a.startswith("--http-port=") for a in spawned_args)
+        assert "--meta-title=movie.mkv" in spawned_args
+        assert not any("playback_token=" in a for a in spawned_args)
+        playlist_arg = next((a for a in spawned_args if a.endswith(".m3u")), None)
+        assert playlist_arg is not None
         assert "env" in spawned_kwargs
         assert "DISPLAY" in spawned_kwargs["env"]
 
@@ -334,7 +338,16 @@ async def test_launch_vlc_batch_nonblocking_flags():
         assert "--no-spdif" in spawned_args
         assert "--network-caching=1000" in spawned_args
         assert "--extraintf=http" in spawned_args
-        assert sum(1 for a in spawned_args if a.startswith("http://127.0.0.1")) == 2
+        assert not any("playback_token=" in a for a in spawned_args)
+        playlist_arg = next((a for a in spawned_args if a.endswith(".m3u")), None)
+        assert playlist_arg is not None
+        with open(playlist_arg, "r", encoding="utf-8") as fh:
+            m3u_text = fh.read()
+        assert "#EXTINF:-1,Show.S01E01.mkv" in m3u_text
+        assert "#EXTINF:-1,Show.S01E02.mkv" in m3u_text
+        assert "#EXTVLCOPT:meta-title=Show.S01E01.mkv" in m3u_text
+        assert m3u_text.count("http://127.0.0.1") == 2
+        assert m3u_text.count("playback_token=") == 2
 
 
 

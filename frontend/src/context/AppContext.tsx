@@ -183,8 +183,31 @@ const mergeServerTaskIntoUploadQueue = (
 
 const AppContext = createContext<AppContextValue | undefined>(undefined);
 
+const VALID_URL_TABS = ['cinema', 'dashboard', 'sniffer', 'uploader', 'history', 'settings'] as const;
+
+function readTabFromUrl(): TabType | null {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const paramTab = params.get('tab')?.trim().toLowerCase();
+    if (paramTab && (VALID_URL_TABS as readonly string[]).includes(paramTab)) {
+      return paramTab as TabType;
+    }
+    const hashTab = window.location.hash.replace(/^#/, '').trim().toLowerCase();
+    if (hashTab && (VALID_URL_TABS as readonly string[]).includes(hashTab)) {
+      return hashTab as TabType;
+    }
+  } catch {
+    // ignore URL parse errors
+  }
+  return null;
+}
+
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [activeTab, setActiveTabState] = useState<TabType>(() => {
+    const urlTab = readTabFromUrl();
+    if (urlTab) {
+      return urlTab === 'sniffer' || urlTab === 'uploader' || urlTab === 'history' ? 'dashboard' : urlTab;
+    }
     try {
       const defaultSet = localStorage.getItem('tg_default_cinema_migrated');
       if (!defaultSet) {
@@ -206,6 +229,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   });
 
   const [dashboardSubTab, setDashboardSubTabState] = useState<DashboardSubTab>(() => {
+    const urlTab = readTabFromUrl();
+    if (urlTab === 'sniffer' || urlTab === 'uploader' || urlTab === 'history') {
+      return urlTab;
+    }
     try {
       const savedSub = localStorage.getItem('tg_dashboard_sub_tab') as DashboardSubTab;
       if (savedSub && DASHBOARD_SUB_TABS.includes(savedSub)) {
@@ -220,6 +247,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     return 'sniffer';
   });
+
+  useEffect(() => {
+    const urlTab = readTabFromUrl();
+    if (urlTab) {
+      try {
+        const nextUrl = new URL(window.location.href);
+        nextUrl.searchParams.delete('tab');
+        if (nextUrl.hash && (VALID_URL_TABS as readonly string[]).includes(nextUrl.hash.replace(/^#/, '').toLowerCase())) {
+          nextUrl.hash = '';
+        }
+        window.history.replaceState({}, '', nextUrl.toString());
+      } catch {
+        // ignore history error
+      }
+    }
+  }, []);
 
   const setActiveTab = useCallback((tab: TabType) => {
     const isSubTab = tab === 'sniffer' || tab === 'uploader' || tab === 'history';

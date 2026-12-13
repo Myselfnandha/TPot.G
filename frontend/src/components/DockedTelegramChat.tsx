@@ -72,6 +72,7 @@ interface DockedTelegramChatProps {
   isExpanded?: boolean;
   onToggleExpand?: () => void;
   showExpandControl?: boolean;
+  showBackButton?: boolean;
 }
 
 interface LightboxPhoto {
@@ -82,6 +83,14 @@ interface LightboxPhoto {
 
 const QUICK_REACTIONS = ['👍', '❤️', '🔥', '😂', '👏', '😢', '🎉', '🤔'];
 const COMPOSER_EMOJIS = ['😀', '😂', '❤️', '🔥', '👍', '🎉', '😍', '🤔', '👏', '😭', '🙏', '✨', '⚡', '🎬', '🎧', '📎'];
+
+const scrollContainerToBottom = (
+  container: HTMLDivElement | null,
+  behavior: ScrollBehavior = 'auto',
+) => {
+  if (!container) return;
+  container.scrollTo({ top: container.scrollHeight, behavior });
+};
 
 const getDateDivider = (isoDate?: string | null): string => {
   if (!isoDate) return '';
@@ -121,6 +130,7 @@ export const DockedTelegramChat: React.FC<DockedTelegramChatProps> = ({
   isExpanded = false,
   onToggleExpand,
   showExpandControl = true,
+  showBackButton = true,
 }) => {
   const { addToast, v3User } = useApp();
   useSyncStoreVersion();
@@ -279,7 +289,7 @@ export const DockedTelegramChat: React.FC<DockedTelegramChatProps> = ({
           setFilteredHasMore((res.messages || []).length >= PAGE_SIZE);
           if (!silent) {
             setTimeout(() => {
-              bottomRef.current?.scrollIntoView({ behavior: 'auto' });
+              scrollContainerToBottom(containerRef.current, 'auto');
               setShowScrollBottom(false);
             }, 60);
           }
@@ -299,7 +309,7 @@ export const DockedTelegramChat: React.FC<DockedTelegramChatProps> = ({
         chatSyncStore.applyMessagesResponse(targetScope, res);
         if (!silent) {
           setTimeout(() => {
-            bottomRef.current?.scrollIntoView({ behavior: 'auto' });
+            scrollContainerToBottom(containerRef.current, 'auto');
             setShowScrollBottom(false);
             chatSyncStore.clearNewJumpCounter(targetScope);
           }, 60);
@@ -395,7 +405,7 @@ export const DockedTelegramChat: React.FC<DockedTelegramChatProps> = ({
         void chatSyncStore.reconcileThread(targetScope, 'chat_switch_back');
         setTimeout(() => {
           if (!cancelled && !showScrollBottomRef.current && !hasPendingJumpForCurrentChat()) {
-            bottomRef.current?.scrollIntoView({ behavior: 'auto' });
+            scrollContainerToBottom(containerRef.current, 'auto');
           }
         }, 40);
       } else {
@@ -406,7 +416,7 @@ export const DockedTelegramChat: React.FC<DockedTelegramChatProps> = ({
           chatSyncStore.applyMessagesResponse(targetScope, res);
           setTimeout(() => {
             if (!cancelled && !hasPendingJumpForCurrentChat()) {
-              bottomRef.current?.scrollIntoView({ behavior: 'auto' });
+              scrollContainerToBottom(containerRef.current, 'auto');
               setShowScrollBottom(false);
               chatSyncStore.clearNewJumpCounter(targetScope);
             }
@@ -461,7 +471,7 @@ export const DockedTelegramChat: React.FC<DockedTelegramChatProps> = ({
       const wasInitial = prevRenderedTailRef.current === 0;
       prevRenderedTailRef.current = latestRenderedId;
       if (!wasInitial && !showScrollBottomRef.current) {
-        requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' }));
+        requestAnimationFrame(() => scrollContainerToBottom(containerRef.current, 'smooth'));
       }
     }
   }, [latestRenderedId]);
@@ -566,7 +576,7 @@ export const DockedTelegramChat: React.FC<DockedTelegramChatProps> = ({
   };
 
   const scrollToBottom = () => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    scrollContainerToBottom(containerRef.current, 'smooth');
     setShowScrollBottom(false);
     chatSyncStore.clearNewJumpCounter(scopeKey);
   };
@@ -897,15 +907,17 @@ export const DockedTelegramChat: React.FC<DockedTelegramChatProps> = ({
       {/* Unified Telegram Conversation Header */}
       <div className="flex items-center justify-between gap-1 pb-1.5 border-b border-border/50 shrink-0 px-0.5">
         <div className="flex items-center gap-1.5 min-w-0 flex-1">
-          <button
-            type="button"
-            onClick={onBackToChats}
-            className="h-7 px-1.5 rounded-md flex items-center gap-0.5 text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-muted/60 transition-colors cursor-pointer shrink-0"
-            title="Back to Telegram Chats"
-            aria-label="Back to Telegram Chats"
-          >
-            <ChevronLeft className="w-3.5 h-3.5" />
-          </button>
+          {showBackButton && (
+            <button
+              type="button"
+              onClick={onBackToChats}
+              className="h-7 px-1.5 rounded-md flex items-center gap-0.5 text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-muted/60 transition-colors cursor-pointer shrink-0"
+              title="Back to Telegram Chats"
+              aria-label="Back to Telegram Chats"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </button>
+          )}
 
           <button
             type="button"
