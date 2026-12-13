@@ -292,15 +292,35 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
   const handleScanNow = async (ruleId?: string) => {
     setScanning(true);
     try {
-      const res = await api.scanSeriesNow(ruleId ? { rule_id: ruleId } : {});
-      addToast({
-        type: res.matched > 0 ? 'success' : 'info',
-        title: 'Series Scan Complete',
-        message:
-          res.matched > 0
-            ? `Fetched ${res.matched} episode(s) across ${res.scanned_chats} chat(s)${res.global_hits ? ` + ${res.global_hits} search hit(s)` : ''}.`
-            : `Scanned ${res.scanned_chats} chat(s)${res.global_hits ? ` + ${res.global_hits} search hit(s)` : ''}. No newer episodes matched yet.`,
-      });
+      const res: any = await api.scanSeriesNow(ruleId ? { rule_id: ruleId } : {});
+      if (res.reason === 'flood_wait_cooldown') {
+        addToast({
+          type: 'warning',
+          title: 'Telegram Rate Limit Cooldown',
+          message: `Paused for ${res.cooldown_remaining || 30}s to respect Telegram FloodWait. Try again shortly.`,
+        });
+      } else if (res.reason === 'no_enabled_rules') {
+        addToast({
+          type: 'info',
+          title: 'No Active Rules',
+          message: 'Enable at least one series watch rule before scanning.',
+        });
+      } else if (res.reason === 'no_client') {
+        addToast({
+          type: 'warning',
+          title: 'Telegram Not Connected',
+          message: 'Connect your Telegram account in Settings first.',
+        });
+      } else {
+        addToast({
+          type: res.matched > 0 ? 'success' : 'info',
+          title: 'Series Scan Complete',
+          message:
+            res.matched > 0
+              ? `Fetched ${res.matched} episode(s) across ${res.scanned_chats} chat(s)${res.global_hits ? ` + ${res.global_hits} search hit(s)` : ''}.`
+              : `Scanned ${res.scanned_chats} chat(s)${res.global_hits ? ` + ${res.global_hits} search hit(s)` : ''}. No newer episodes matched yet.`,
+        });
+      }
       await loadState();
     } catch (err: any) {
       addToast({ type: 'error', title: 'Scan Failed', message: err.message });

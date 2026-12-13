@@ -40,8 +40,8 @@ from app.services.telegram_sync import VIDEO_EXTENSIONS, canonicalize_chat_id, r
 logger = logging.getLogger("series_tracker")
 
 DEFAULT_SCAN_INTERVAL_SECS = int(os.getenv("SERIES_TRACKER_SCAN_INTERVAL", "300"))
-MAX_SCAN_CHATS_PER_SWEEP = int(os.getenv("SERIES_TRACKER_MAX_CHATS", "35"))
-MAX_SCAN_ARCHIVED_CHATS = int(os.getenv("SERIES_TRACKER_MAX_ARCHIVED_CHATS", "15"))
+MAX_SCAN_CHATS_PER_SWEEP = int(os.getenv("SERIES_TRACKER_MAX_CHATS", "80"))
+MAX_SCAN_ARCHIVED_CHATS = int(os.getenv("SERIES_TRACKER_MAX_ARCHIVED_CHATS", "20"))
 MAX_SCAN_MSGS_PER_CHAT = int(os.getenv("SERIES_TRACKER_MSGS_PER_CHAT", "50"))
 GLOBAL_SEARCH_LIMIT_PER_QUERY = int(os.getenv("SERIES_TRACKER_GLOBAL_SEARCH_LIMIT", "30"))
 INITIAL_SCAN_DELAY_SECS = int(os.getenv("SERIES_TRACKER_INITIAL_SCAN_DELAY", "10"))
@@ -2316,6 +2316,27 @@ class SeriesTrackerService:
                             break
         except Exception:
             pass
+
+        if len(extra) < max_extra:
+            try:
+                from app.config import DATA_DIR
+
+                v3_db = DATA_DIR / "tg_power_suite_v3.db"
+                if v3_db.exists():
+                    with sqlite3.connect(str(v3_db), timeout=2.0) as conn:
+                        rows = conn.execute(
+                            "SELECT chat_id, chat_title FROM media_index_cursors WHERE COALESCE(excluded, 0) = 0;"
+                        ).fetchall()
+                    for row_cid, row_title in rows:
+                        cname = str(row_title or "").lower()
+                        if cname and any(tok in cname for tok in rule_tokens):
+                            cid_str = str(row_cid)
+                            if cid_str not in extra:
+                                extra.append(cid_str)
+                                if len(extra) >= max_extra:
+                                    break
+            except Exception:
+                pass
         return extra
 
     async def _gather_scan_entities(

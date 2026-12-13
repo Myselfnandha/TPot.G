@@ -163,16 +163,18 @@ export const SnifferView: React.FC<{ isDocked?: boolean }> = ({ isDocked = false
   }, [addToast, loadFeed, loadStatus]);
 
   const handleAddChannel = async (channelIdOrUsername: string) => {
-    if (!channelIdOrUsername.trim()) return;
+    const clean = channelIdOrUsername.trim();
+    if (!clean) return;
     try {
-      await api.addWatchedChannel(channelIdOrUsername.trim());
+      await api.addWatchedChannel(clean);
       addToast({
         type: 'success',
         title: 'Channel Added',
-        message: `Watching '${channelIdOrUsername}' for new media.`,
+        message: `Watching '${clean}' and scanning recent media...`,
       });
       setManualChannelInput('');
       loadStatus();
+      void handleScanChats(clean);
     } catch (err: any) {
       addToast({ type: 'error', title: 'Error', message: err.message });
     }
