@@ -43,17 +43,78 @@ def _notify(title: str, message: str) -> None:
 
 def _open_url_nonblocking(url: str) -> None:
     """Open URL in the user's default desktop browser without blocking the tray loop."""
-    if sys.platform != "win32" and shutil.which("xdg-open"):
-        try:
-            subprocess.Popen(
-                ["xdg-open", url],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-            return
-        except Exception as exc:
-            logger.warning(f"xdg-open failed for {url}: {exc}")
+    if sys.platform != "win32":
+        # 1. Respect explicit BROWSER env var if configured
+        browser_env = os.environ.get("BROWSER", "").strip()
+        if browser_env:
+            browser_bin = shutil.which(browser_env)
+            if browser_bin:
+                try:
+                    subprocess.Popen(
+                        [browser_bin, url],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                    return
+                except Exception as exc:
+                    logger.warning(f"BROWSER={browser_env} launch failed for {url}: {exc}")
+
+        # 2. Prefer gtk-launch with the concrete default-web-browser .desktop (avoids XFCE exo-open I/O errors)
+        if shutil.which("xdg-settings") and shutil.which("gtk-launch"):
+            try:
+                desktop_id = subprocess.check_output(
+                    ["xdg-settings", "get", "default-web-browser"],
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    timeout=1.5,
+                ).strip()
+                if desktop_id and desktop_id.endswith(".desktop") and desktop_id != "xfce4-web-browser.desktop":
+                    subprocess.Popen(
+                        ["gtk-launch", desktop_id, url],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                    return
+            except Exception as exc:
+                logger.debug(f"gtk-launch default browser lookup skipped: {exc}")
+
+        # 3. Direct browser binary fallback before xdg-open
+        for candidate in (
+            "google-chrome-stable",
+            "google-chrome",
+            "chromium",
+            "chromium-browser",
+            "firefox",
+            "brave-browser",
+            "vivaldi",
+            "zen-browser",
+        ):
+            resolved = shutil.which(candidate)
+            if resolved:
+                try:
+                    subprocess.Popen(
+                        [resolved, url],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                    return
+                except Exception as exc:
+                    logger.warning(f"Browser {candidate} failed for {url}: {exc}")
+
+        if shutil.which("xdg-open"):
+            try:
+                subprocess.Popen(
+                    ["xdg-open", url],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                return
+            except Exception as exc:
+                logger.warning(f"xdg-open failed for {url}: {exc}")
 
     threading.Thread(target=lambda: webbrowser.open(url), daemon=True).start()
 

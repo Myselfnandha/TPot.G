@@ -151,11 +151,13 @@ def test_tray_service_url_routing_and_systemd_detection(monkeypatch):
     assert tray_service._is_systemd_service() is False
 
     opened = []
-    monkeypatch.setattr(tray_service.shutil, "which", lambda cmd: "/usr/bin/xdg-open" if cmd == "xdg-open" else None)
+    monkeypatch.delenv("BROWSER", raising=False)
+    monkeypatch.setattr(tray_service.shutil, "which", lambda cmd: f"/usr/bin/{cmd}" if cmd in ("xdg-settings", "gtk-launch") else None)
+    monkeypatch.setattr(tray_service.subprocess, "check_output", lambda *a, **kw: "firefox.desktop\n")
     monkeypatch.setattr(tray_service.subprocess, "Popen", lambda cmd, **kw: opened.append(cmd))
     tray_service._open_url_nonblocking("http://127.0.0.1:8088/?tab=settings")
     if sys.platform != "win32":
-        assert opened == [["xdg-open", "http://127.0.0.1:8088/?tab=settings"]]
+        assert opened == [["gtk-launch", "firefox.desktop", "http://127.0.0.1:8088/?tab=settings"]]
 
 
 @pytest.mark.asyncio
