@@ -54,7 +54,9 @@
         <!-- TV Launcher Activity -->
         <activity
             android:name=".tv.ui.TvMainActivity"
+            android:banner="@drawable/tv_banner"
             android:exported="true"
+            android:icon="@mipmap/ic_launcher"
             android:launchMode="singleTop"
             android:screenOrientation="landscape"
             android:theme="@style/Theme.TGPowerSuite.TV">

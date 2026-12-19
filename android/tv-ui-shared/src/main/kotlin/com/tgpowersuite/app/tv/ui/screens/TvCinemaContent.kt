@@ -1069,22 +1069,14 @@ private fun TvCinemaMediaCard(
             else -> "HD"
         }
     }
-    val interactionSource = remember { MutableInteractionSource() }
-    val focused by interactionSource.collectIsFocusedAsState()
-    val scale by animateFloatAsState(if (focused) TvTokens.CardFocusScale else 1f, label = "mediaCardScale")
-
     Surface(
         modifier = Modifier
-            .scale(scale)
-            .clip(RoundedCornerShape(TvTokens.CardRadius))
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onPlay)
-            .focusable(interactionSource = interactionSource),
+            .clip(RoundedCornerShape(TvTokens.CardRadius)),
         shape = RoundedCornerShape(TvTokens.CardRadius),
         color = p.bgSurface,
-        shadowElevation = if (focused) 10.dp else 0.dp,
         border = BorderStroke(
-            width = if (focused) TvTokens.FocusRingWidth else TvTokens.BorderThin,
-            color = if (focused) p.accentBright else p.borderSubtle,
+            width = TvTokens.BorderThin,
+            color = p.borderSubtle,
         ),
     ) {
         if (isGrid) {

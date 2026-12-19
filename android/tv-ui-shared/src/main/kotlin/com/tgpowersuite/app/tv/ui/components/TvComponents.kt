@@ -21,14 +21,17 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Download
@@ -43,6 +46,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -51,6 +55,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.graphics.Brush
@@ -526,6 +532,12 @@ fun TvUpdatePromptDialog(
     onDismiss: () -> Unit,
 ) {
     val p = LocalTPotPalette.current
+    val downloadFocus = remember { FocusRequester() }
+    LaunchedEffect(downloadPercent) {
+        if (downloadPercent == null) {
+            runCatching { downloadFocus.requestFocus() }
+        }
+    }
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -536,9 +548,11 @@ fun TvUpdatePromptDialog(
         Column(
             modifier = Modifier
                 .width(520.dp)
+                .heightIn(max = 540.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .background(p.bgSurface)
                 .border(1.dp, p.accent.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                .clickable(enabled = false) {}
                 .padding(22.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -555,18 +569,24 @@ fun TvUpdatePromptDialog(
                 }
             }
             if (releaseNotes.isNotBlank()) {
-                Text(
-                    text = releaseNotes.take(450),
-                    color = p.textSecondary,
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .heightIn(max = 260.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(p.bgRoot.copy(alpha = 0.8f))
                         .border(1.dp, p.borderSubtle, RoundedCornerShape(8.dp))
+                        .verticalScroll(rememberScrollState())
                         .padding(12.dp),
-                )
+                ) {
+                    Text(
+                        text = releaseNotes.take(1200),
+                        color = p.textSecondary,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
             }
             if (!errorMessage.isNullOrBlank()) {
                 Text(errorMessage, color = p.danger, fontSize = 11.sp)
@@ -584,7 +604,12 @@ fun TvUpdatePromptDialog(
             } else {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
                     TvSecondaryButton(label = "Later", onClick = onDismiss)
-                    TvPrimaryButton(label = "Download & Install", icon = Icons.Rounded.Download, onClick = onDownloadAndInstall)
+                    TvPrimaryButton(
+                        label = "Download & Install",
+                        icon = Icons.Rounded.Download,
+                        onClick = onDownloadAndInstall,
+                        modifier = Modifier.focusRequester(downloadFocus),
+                    )
                 }
             }
         }
