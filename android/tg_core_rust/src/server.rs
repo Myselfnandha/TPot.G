@@ -778,19 +778,16 @@ async fn two_fa_handler(
             }
             Ok(Err(SignInError::Other(ref err))) if !retried_srp && err.is("SRP_ID_INVALID") => {
                 retried_srp = true;
-                pw_token = match fetch_password_token(
-                    &pending.client,
-                    "TWO_FA_ERROR",
-                    "TWO_FA_TIMEOUT",
-                )
-                .await
-                {
-                    Ok(token) => token,
-                    Err(e) => {
-                        pending.abort();
-                        return Err(e);
-                    }
-                };
+                pw_token =
+                    match fetch_password_token(&pending.client, "TWO_FA_ERROR", "TWO_FA_TIMEOUT")
+                        .await
+                    {
+                        Ok(token) => token,
+                        Err(e) => {
+                            pending.abort();
+                            return Err(e);
+                        }
+                    };
             }
             Ok(Err(e)) => {
                 pending.abort();
@@ -905,7 +902,8 @@ async fn process_qr_login_outcome(
         }
         Ok(Err(err)) if err.is("SESSION_PASSWORD_NEEDED") => {
             let pw_token =
-                match fetch_password_token(&pending.client, "QR_2FA_ERROR", "QR_2FA_TIMEOUT").await {
+                match fetch_password_token(&pending.client, "QR_2FA_ERROR", "QR_2FA_TIMEOUT").await
+                {
                     Ok(token) => token,
                     Err(e) => {
                         pending.abort();
