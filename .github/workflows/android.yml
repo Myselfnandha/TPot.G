@@ -64,7 +64,13 @@ jobs:
         with:
           workspaces: android/tg_core_rust
           cache-on-failure: true
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: verify-jni-cache
+        with:
+          path: android/app/src/main/jniLibs/arm64-v8a
+          key: jni-android-arm64-v8a-${{ hashFiles('android/tg_core_rust/src/**', 'android/tg_core_rust/Cargo.toml', 'android/tg_core_rust/Cargo.lock') }}
       - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2
+        if: steps.verify-jni-cache.outputs.cache-hit != 'true'
         with:
           tool: cargo-ndk
       - working-directory: android/tg_core_rust
@@ -72,7 +78,9 @@ jobs:
           cargo fmt --check
           cargo clippy --all-targets -- -D warnings
           cargo test --locked
-          cargo ndk -t arm64-v8a -P 26 -o ../app/src/main/jniLibs build --release
+      - working-directory: android/tg_core_rust
+        if: steps.verify-jni-cache.outputs.cache-hit != 'true'
+        run: cargo ndk -t arm64-v8a -P 26 -o ../app/src/main/jniLibs build --release
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           cache-read-only: false
@@ -130,33 +138,46 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: jni-cache
+        with:
+          path: android/app/src/main/jniLibs/${{ matrix.abi }}
+          key: jni-android-${{ matrix.abi }}-${{ hashFiles('android/tg_core_rust/src/**', 'android/tg_core_rust/Cargo.toml', 'android/tg_core_rust/Cargo.lock') }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.jni-cache.outputs.cache-hit != 'true'
         with:
           path: /usr/local/lib/android/sdk/ndk/28.2.13676358
           key: android-ndk-28.2.13676358-${{ runner.os }}
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        if: steps.jni-cache.outputs.cache-hit != 'true'
         with:
           packages: 'ndk;28.2.13676358'
-      - run: |
+      - if: steps.jni-cache.outputs.cache-hit != 'true'
+        run: |
           NDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME}}/ndk/28.2.13676358"
           echo "ANDROID_NDK_HOME=${NDK_DIR}" >> "${GITHUB_ENV}"
           echo "ANDROID_NDK_ROOT=${NDK_DIR}" >> "${GITHUB_ENV}"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        if: steps.jni-cache.outputs.cache-hit != 'true'
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: steps.jni-cache.outputs.cache-hit != 'true'
         with:
           workspaces: android/tg_core_rust
           key: android-${{ matrix.abi }}
           cache-on-failure: true
       - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2
+        if: steps.jni-cache.outputs.cache-hit != 'true'
         with:
           tool: cargo-ndk,sccache
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.jni-cache.outputs.cache-hit != 'true'
         with:
           path: ~/.cache/sccache
           key: sccache-android-${{ matrix.abi }}-${{ hashFiles('android/tg_core_rust/Cargo.lock') }}
           restore-keys: sccache-android-${{ matrix.abi }}-
       - working-directory: android/tg_core_rust
+        if: steps.jni-cache.outputs.cache-hit != 'true'
         env:
           RUSTC_WRAPPER: sccache
         run: |
@@ -247,7 +268,11 @@ jobs:
           chmod +x gradlew
           VER="${{ needs.resolve-version.outputs.ver }}"
           VC=$((100 + ${GITHUB_RUN_NUMBER}))
-          ./gradlew :app:${{ matrix.task }} -PTPOT_ABI=arm64-v8a,armeabi-v7a,x86_64,x86 -PVERSION_CODE=${VC} -PVERSION_NAME="${VER}" --parallel --max-workers=4 --build-cache --configuration-cache --no-daemon -Dorg.gradle.jvmargs="-Xmx4g -XX:+UseParallelGC"
+          FAST_FLAG=""
+          if [[ "${GITHUB_REF}" != refs/tags/* ]]; then
+            FAST_FLAG="-PTPOT_FAST_RELEASE=true"
+          fi
+          ./gradlew :app:${{ matrix.task }} -PTPOT_ABI=arm64-v8a,armeabi-v7a,x86_64,x86 -PVERSION_CODE=${VC} -PVERSION_NAME="${VER}" ${FAST_FLAG} --parallel --max-workers=4 --build-cache --configuration-cache --no-daemon -Dorg.gradle.jvmargs="-Xmx4g -XX:+UseParallelGC"
       - run: |
           set -euo pipefail
           VER="${{ needs.resolve-version.outputs.ver }}"

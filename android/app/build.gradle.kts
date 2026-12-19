@@ -97,9 +97,10 @@ android {
     }
 
     buildTypes {
+        val fastRelease = project.findProperty("TPOT_FAST_RELEASE")?.toString()?.toBooleanStrictOrNull() == true
         release {
-            isMinifyEnabled = true
-            isShrinkResources = true
+            isMinifyEnabled = !fastRelease
+            isShrinkResources = !fastRelease
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
