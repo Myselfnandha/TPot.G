@@ -133,6 +133,13 @@ cat > "${APPDIR}/usr/share/metainfo/tpot.g.appdata.xml" <<EOF
   <project_license>MIT</project_license>
   <name>TPot.G</name>
   <summary>Local-first Telegram Media Streaming &amp; Turbo Suite</summary>
+  <description>
+    <p>Local-first Telegram media streaming, multi-account turbo downloader, and sniffer automation suite.</p>
+  </description>
+  <developer id="io.github.myselfnandha">
+    <name>Myselfnandha</name>
+  </developer>
+  <content_rating type="oars-1.1" />
   <launchable type="desktop-id">tpot.g.desktop</launchable>
   <url type="homepage">https://github.com/Myselfnandha/TPot.G</url>
 </component>
