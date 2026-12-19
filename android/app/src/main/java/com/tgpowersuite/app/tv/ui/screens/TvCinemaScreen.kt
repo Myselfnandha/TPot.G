@@ -35,6 +35,14 @@ private object AndroidTvThumbCache {
     }
 }
 
+private object AndroidTvChatPhotoCache {
+    private val cache = object : LruCache<Long, ImageBitmap>(128) {}
+    fun get(chatId: Long): ImageBitmap? = cache.get(chatId)
+    fun put(chatId: Long, bmp: ImageBitmap) {
+        cache.put(chatId, bmp)
+    }
+}
+
 @Composable
 fun TvCinemaScreen(
     isVisible: Boolean = true,
@@ -81,19 +89,32 @@ fun TvCinemaScreen(
                     }
                 }
             }
+            var targetId = selectedChatId
+            if (targetId == null && dialogs.isNotEmpty()) {
+                val me = dialogs.firstOrNull { it.kind == "saved_messages" } ?: dialogs.firstOrNull()
+                if (me != null) {
+                    targetId = me.chatId
+                    selectedChatId = me.chatId
+                    selectedChatName = me.title
+                    tvPrefs.edit()
+                        .putLong("selected_chat_id", me.chatId)
+                        .putString("selected_chat_name", me.title)
+                        .apply()
+                }
+            }
             rawMessages = withContext(Dispatchers.IO) {
-                val targetId = selectedChatId
-                if (api != null && targetId != null) {
-                    runCatching { api.getMessages(chatId = targetId, limit = 100).filter { it.media?.kind == "video" } }.getOrDefault(emptyList())
-                } else {
-                    val cached = db.getCachedLibrary(limit = 250).map { it.toCoreMessage() }
-                    if (cached.isNotEmpty() && !forceRefresh) cached
-                    else if (api != null) {
-                        val me = dialogs.firstOrNull { it.kind == "saved_messages" } ?: dialogs.firstOrNull()
-                        if (me != null) {
-                            runCatching { api.getMessages(chatId = me.chatId, limit = 100).filter { it.media?.kind == "video" } }.getOrDefault(cached)
-                        } else cached
-                    } else cached
+                when {
+                    api != null && targetId != null -> {
+                        runCatching {
+                            api.getMessages(chatId = targetId, limit = 100).filter { it.media?.kind == "video" }
+                        }.getOrDefault(emptyList())
+                    }
+                    targetId != null -> {
+                        db.getCachedLibrary(limit = 250)
+                            .filter { it.chatId == targetId }
+                            .map { it.toCoreMessage() }
+                    }
+                    else -> emptyList()
                 }
             }
             loading = false
@@ -229,9 +250,8 @@ fun TvCinemaScreen(
             bmp
         },
         chatPhotoProvider = { chatId ->
-            val key = "chat_$chatId"
-            var bmp by remember(key) { mutableStateOf(AndroidTvThumbCache.get(key)) }
-            LaunchedEffect(key) {
+            var bmp by remember(chatId) { mutableStateOf(AndroidTvChatPhotoCache.get(chatId)) }
+            LaunchedEffect(chatId) {
                 if (bmp != null || chatId == 0L) return@LaunchedEffect
                 val loaded = withContext(Dispatchers.IO) {
                     runCatching {
@@ -241,7 +261,7 @@ fun TvCinemaScreen(
                     }.getOrNull()
                 }
                 if (loaded != null) {
-                    AndroidTvThumbCache.put(key, loaded)
+                    AndroidTvChatPhotoCache.put(chatId, loaded)
                     bmp = loaded
                 }
             }
