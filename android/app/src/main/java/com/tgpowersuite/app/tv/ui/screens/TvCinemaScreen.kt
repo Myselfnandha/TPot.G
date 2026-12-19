@@ -24,6 +24,7 @@ import com.tgpowersuite.app.tv.ui.models.TvEpisodeInfo
 import com.tgpowersuite.app.tv.ui.models.TvMediaItem
 import com.tgpowersuite.app.tv.ui.player.TvPlayerRequest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -85,65 +86,86 @@ fun TvCinemaScreen(
     val initialDockSearch = remember { tvPrefs.getString("dock_search", "") ?: "" }
     var continueItems by remember { mutableStateOf<List<TvContinueItem>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
+    var loadJob by remember { mutableStateOf<Job?>(null) }
 
     fun loadCinema(forceRefresh: Boolean = false) {
-        scope.launch {
+        loadJob?.cancel()
+        loadJob = scope.launch {
             loading = true
-            val db = TgPowerApp.instance.localDb
-            continueItems = withContext(Dispatchers.IO) {
-                db.getContinueWatching(limit = 20).map {
-                    TvContinueItem(it.chatId, it.messageId, it.title, it.positionMs, it.durationMs)
-                }
-            }
-            val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrNull()
-            if (api != null && (dialogs.isEmpty() || forceRefresh)) {
-                dialogs = withContext(Dispatchers.IO) {
-                    runCatching { api.getDialogs(limit = 500) }.getOrDefault(emptyList()).map {
-                        TvDialogItem(it.chatId, it.title, it.username, it.kind, it.unreadCount)
+            try {
+                val db = TgPowerApp.instance.localDb
+                continueItems = withContext(Dispatchers.IO) {
+                    db.getContinueWatching(limit = 20).map {
+                        TvContinueItem(it.chatId, it.messageId, it.title, it.positionMs, it.durationMs)
                     }
                 }
-            }
-            var selfUserId = TgPowerApp.instance.credentialStore.getAccountMetadata(0)?.userId?.takeIf { it > 0L }
-            if (selfUserId == null && api != null) {
-                selfUserId = withContext(Dispatchers.IO) {
-                    runCatching {
-                        api.getAccounts().firstOrNull { it.slot == 0 && it.authorized }?.userId?.takeIf { it > 0L }
-                    }.getOrNull()
+                val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = forceRefresh).getOrNull()
+                if (api != null && (dialogs.isEmpty() || forceRefresh)) {
+                    val fetchedDialogs = withContext(Dispatchers.IO) {
+                        runCatching { api.getDialogs(limit = 500) }.getOrNull()?.map {
+                            TvDialogItem(it.chatId, it.title, it.username, it.kind, it.unreadCount)
+                        }
+                    }
+                    if (!fetchedDialogs.isNullOrEmpty()) {
+                        dialogs = fetchedDialogs
+                    }
                 }
-            }
-            var targetId = selectedChatId?.takeIf { it != 0L }
-            if (targetId == null) {
-                val me = dialogs.firstOrNull {
-                    it.kind == "saved_messages" || it.kind == "saved" || (selfUserId != null && it.chatId == selfUserId)
-                }
-                val resolvedId = me?.chatId?.takeIf { it != 0L } ?: selfUserId
-                if (resolvedId != null) {
-                    val resolvedTitle = me?.title?.takeIf { it.isNotBlank() } ?: "Saved Messages"
-                    targetId = resolvedId
-                    selectedChatId = resolvedId
-                    selectedChatName = resolvedTitle
-                    tvPrefs.edit()
-                        .putLong("selected_chat_id", resolvedId)
-                        .putString("selected_chat_name", resolvedTitle)
-                        .apply()
-                }
-            }
-            rawMessages = withContext(Dispatchers.IO) {
-                when {
-                    api != null && targetId != null -> {
+                var selfUserId = TgPowerApp.instance.credentialStore.getAccountMetadata(0)?.userId?.takeIf { it > 0L }
+                if (selfUserId == null && api != null) {
+                    selfUserId = withContext(Dispatchers.IO) {
                         runCatching {
-                            api.getMessages(chatId = targetId, limit = 100).filter { it.media?.kind == "video" }
-                        }.getOrDefault(emptyList())
+                            api.getAccounts().firstOrNull { it.slot == 0 && it.authorized }?.userId?.takeIf { it > 0L }
+                        }.getOrNull()
                     }
-                    targetId != null -> {
+                }
+                var targetId = selectedChatId?.takeIf { it != 0L }
+                if (targetId == null) {
+                    val me = dialogs.firstOrNull {
+                        it.kind == "saved_messages" || it.kind == "saved" || (selfUserId != null && it.chatId == selfUserId)
+                    }
+                    val resolvedId = me?.chatId?.takeIf { it != 0L } ?: selfUserId
+                    if (resolvedId != null) {
+                        val resolvedTitle = me?.title?.takeIf { it.isNotBlank() } ?: "Saved Messages"
+                        targetId = resolvedId
+                        selectedChatId = resolvedId
+                        selectedChatName = resolvedTitle
+                        tvPrefs.edit()
+                            .putLong("selected_chat_id", resolvedId)
+                            .putString("selected_chat_name", resolvedTitle)
+                            .apply()
+                    }
+                }
+                if (api != null && targetId != null) {
+                    val fetchedResult = withContext(Dispatchers.IO) {
+                        runCatching {
+                            api.getMessages(chatId = targetId, limit = 100, filter = "video")
+                                .filter { it.media?.kind == "video" }
+                        }
+                    }
+                    fetchedResult.onSuccess { msgs ->
+                        rawMessages = msgs
+                    }.onFailure { err ->
+                        android.util.Log.e("TvCinemaScreen", "getMessages failed for chat=$targetId", err)
+                        if (forceRefresh) {
+                            Toast.makeText(
+                                context,
+                                "Failed to refresh messages: ${err.message ?: err::class.java.simpleName}",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    }
+                } else if (targetId != null) {
+                    rawMessages = withContext(Dispatchers.IO) {
                         db.getCachedLibrary(limit = 250)
                             .filter { it.chatId == targetId }
                             .map { it.toCoreMessage() }
                     }
-                    else -> emptyList()
+                } else {
+                    rawMessages = emptyList()
                 }
+            } finally {
+                loading = false
             }
-            loading = false
         }
     }
 
