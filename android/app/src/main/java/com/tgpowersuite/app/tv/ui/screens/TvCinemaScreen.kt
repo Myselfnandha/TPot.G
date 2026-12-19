@@ -165,37 +165,60 @@ fun TvCinemaScreen(
         }
     }
 
+    var resolvingStream by remember { mutableStateOf(false) }
+
     fun launchStream(item: TvMediaItem, resumeMs: Long, useVlc: Boolean) {
+        if (resolvingStream) return
         val msg = rawMessages.firstOrNull { it.chatId == item.chatId && it.messageId == item.messageId } ?: return
         val media = msg.media ?: return
+        resolvingStream = true
         scope.launch {
-            val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrNull()
-            if (api == null) {
-                Toast.makeText(context, "Core not ready", Toast.LENGTH_SHORT).show()
-                return@launch
-            }
-            val stream = withContext(Dispatchers.IO) {
-                runCatching { api.getStreamUrl(chatId = msg.chatId, messageId = msg.messageId) }.getOrNull()
-            }
-            if (stream == null) {
-                Toast.makeText(context, "Failed to resolve stream URL", Toast.LENGTH_SHORT).show()
-                return@launch
-            }
-            if (useVlc) {
-                onPlayExternalVlc(msg, stream.url)
-            } else {
-                onPlayMedia3(
-                    TvPlayerRequest(
-                        title = item.title,
-                        streamUrl = stream.url,
-                        chatId = msg.chatId,
-                        messageId = msg.messageId,
-                        durationSec = media.durationSecs,
-                        resumePositionMs = resumeMs,
-                        fileSize = media.sizeBytes,
-                        mimeType = media.mimeType,
-                    ),
-                )
+            try {
+                val fileName = media.filename.takeIf { it.isNotBlank() }
+                val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = true).getOrNull()
+                if (api == null) {
+                    Toast.makeText(context, "Core not ready", Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
+                val streamResult = withContext(Dispatchers.IO) {
+                    runCatching {
+                        api.getStreamUrl(chatId = msg.chatId, messageId = msg.messageId, filename = fileName)
+                    }.recoverCatching {
+                        val refreshedApi = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = true).getOrThrow()
+                        refreshedApi.getStreamUrl(chatId = msg.chatId, messageId = msg.messageId, filename = fileName)
+                    }
+                }
+                val stream = streamResult.getOrElse { err ->
+                    android.util.Log.e(
+                        "TvCinemaScreen",
+                        "getStreamUrl failed for chat=${msg.chatId} msg=${msg.messageId}",
+                        err,
+                    )
+                    Toast.makeText(
+                        context,
+                        "Failed to resolve stream URL: ${err.message ?: err::class.java.simpleName}",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    return@launch
+                }
+                if (useVlc) {
+                    onPlayExternalVlc(msg, stream.url)
+                } else {
+                    onPlayMedia3(
+                        TvPlayerRequest(
+                            title = item.title,
+                            streamUrl = stream.url,
+                            chatId = msg.chatId,
+                            messageId = msg.messageId,
+                            durationSec = media.durationSecs,
+                            resumePositionMs = resumeMs,
+                            fileSize = media.sizeBytes,
+                            mimeType = media.mimeType,
+                        ),
+                    )
+                }
+            } finally {
+                resolvingStream = false
             }
         }
     }
