@@ -27,6 +27,7 @@ import com.tgpowersuite.app.service.PlaybackContext
 import com.tgpowersuite.app.service.StreamingForegroundService
 import com.tgpowersuite.app.tv.ui.auth.TvAuthGateScreen
 import com.tgpowersuite.app.tv.ui.components.TvFixedCanvas
+import com.tgpowersuite.app.tv.ui.components.TvMtprotoBootingScreen
 import com.tgpowersuite.app.tv.ui.components.TvNavTab
 import com.tgpowersuite.app.tv.ui.components.TvTopHeader
 import com.tgpowersuite.app.tv.ui.player.TvPlayerRequest
@@ -67,13 +68,14 @@ class TvMainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
         sessionVm.evaluateStartupGate()
 
         setContent {
             val creds = TgPowerApp.instance.credentialStore
             val tvPrefs = remember { getSharedPreferences("tv_ui_prefs", MODE_PRIVATE) }
             var themeMode by remember { mutableStateOf(TPotThemeMode.fromKey(creds.suiteTheme)) }
-            var autoTimeTheme by remember { mutableStateOf(tvPrefs.getBoolean("auto_time_theme", false)) }
+            var autoTimeTheme by remember { mutableStateOf(tvPrefs.getBoolean("auto_time_theme", true)) }
             var dayTheme by remember { mutableStateOf(TPotThemeMode.fromKey(tvPrefs.getString("day_theme", TPotThemeMode.LIGHT.key))) }
             var nightTheme by remember { mutableStateOf(TPotThemeMode.fromKey(tvPrefs.getString("night_theme", TPotThemeMode.CYBER_EMERALD.key))) }
             var isDayClock by remember { mutableStateOf(isDaytimeNow()) }
@@ -139,7 +141,7 @@ class TvMainActivity : ComponentActivity() {
             }
 
             TPotTheme(mode = effectiveTheme) {
-                TvFixedCanvas(overscanPadding = 24.dp) {
+                TvFixedCanvas(overscanPadding = 0.dp) {
                 val p = LocalTPotPalette.current
                 val activePlayer = playerRequest
 
@@ -161,6 +163,12 @@ class TvMainActivity : ComponentActivity() {
                                 playerRequest = null
                                 launchVlc(fakeMsg, activePlayer.streamUrl)
                             },
+                        )
+                    }
+
+                    gateState is GateState.Checking || gateState is GateState.StartingCore -> {
+                        TvMtprotoBootingScreen(
+                            statusText = if (gateState is GateState.Checking) "Restoring Telegram session..." else "Booting MTProto Engine...",
                         )
                     }
 

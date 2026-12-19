@@ -80,7 +80,7 @@ fun main() = application {
 private fun TvPreviewApp() {
     val prefs = remember { Preferences.userRoot().node("com/tgpowersuite/tv/preview") }
     var themeMode by remember { mutableStateOf(TPotThemeMode.fromKey(prefs.get("theme_mode", TPotThemeMode.CYBER_EMERALD.key))) }
-    var autoTimeTheme by remember { mutableStateOf(prefs.getBoolean("auto_time_theme", false)) }
+    var autoTimeTheme by remember { mutableStateOf(prefs.getBoolean("auto_time_theme", true)) }
     var dayTheme by remember { mutableStateOf(TPotThemeMode.fromKey(prefs.get("day_theme", TPotThemeMode.LIGHT.key))) }
     var nightTheme by remember { mutableStateOf(TPotThemeMode.fromKey(prefs.get("night_theme", TPotThemeMode.CYBER_EMERALD.key))) }
     var isDayClock by remember { mutableStateOf(isDaytimeNow()) }

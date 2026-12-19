@@ -409,7 +409,7 @@ fun TvTopHeader(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            TvBrandLogo(onClick = { onSelectTab(TvNavTab.CINEMA) })
+            TvBrandLogo()
 
             Spacer(Modifier.weight(1f))
 
@@ -499,6 +499,50 @@ fun TvThumbBox(
                 contentDescription = null,
                 tint = p.textMuted.copy(alpha = 0.45f),
                 modifier = Modifier.size(32.dp),
+            )
+        }
+    }
+}
+
+/**
+ * Dedicated full-screen MTProto Booting splash shown after login while the Rust engine initializes.
+ */
+@Composable
+fun TvMtprotoBootingScreen(
+    statusText: String = "Booting MTProto Engine...",
+) {
+    val p = LocalTPotPalette.current
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(p.bgRoot)
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(p.ambientGlow, p.ambientGlowSecondary, Color.Transparent),
+                ),
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+            modifier = Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .background(p.bgSurface.copy(alpha = 0.86f))
+                .border(1.dp, p.borderSubtle, RoundedCornerShape(12.dp))
+                .padding(horizontal = 42.dp, vertical = 32.dp),
+        ) {
+            TvBrandLogo()
+            Text(
+                text = statusText,
+                color = p.textSecondary,
+                fontSize = 13.sp,
+                fontFamily = FontFamily.Monospace,
+            )
+            androidx.compose.material3.LinearProgressIndicator(
+                modifier = Modifier.width(240.dp).height(4.dp).clip(RoundedCornerShape(999.dp)),
+                color = p.accent,
+                trackColor = p.bgSurfaceAlt,
             )
         }
     }

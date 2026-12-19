@@ -1,9 +1,15 @@
 package com.tgpowersuite.app.tv.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -77,6 +83,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -155,6 +162,7 @@ fun TvCinemaContent(
     onPlay: (TvMediaItem, Long) -> Unit,
     onDownload: (TvMediaItem) -> Unit,
     thumbProvider: @Composable (Long, Long) -> ImageBitmap? = { _, _ -> null },
+    chatPhotoProvider: @Composable (Long) -> ImageBitmap? = { null },
     initialFilter: TvCinemaFilter = TvCinemaFilter.ALL,
     initialSort: TvCinemaSort = TvCinemaSort.NEWEST,
     initialViewMode: TvCinemaViewMode = TvCinemaViewMode.COMPACT,
@@ -485,7 +493,7 @@ fun TvCinemaContent(
                 }
                 val savedDialog = remember(dialogs) { dialogs.firstOrNull { it.kind == "saved_messages" } }
 
-                val dockWidth = (this@BoxWithConstraints.maxWidth * 0.21f).coerceIn(240.dp, 300.dp)
+                val dockWidth = (this@BoxWithConstraints.maxWidth * 0.24f).coerceIn(276.dp, 325.dp)
                 Column(
                     modifier = Modifier
                         .width(dockWidth)
@@ -752,15 +760,25 @@ fun TvCinemaContent(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
+                                    val chatPhoto = chatPhotoProvider(dlg.chatId)
                                     Box(
                                         modifier = Modifier
-                                            .size(32.dp)
+                                            .size(34.dp)
                                             .clip(CircleShape)
                                             .background(p.bgSurfaceAlt)
                                             .border(1.dp, p.borderSubtle, CircleShape),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        Text(avatarLabel, color = p.accentBright, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                        if (chatPhoto != null) {
+                                            Image(
+                                                bitmap = chatPhoto,
+                                                contentDescription = dlg.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize(),
+                                            )
+                                        } else {
+                                            Text(avatarLabel, color = p.accentBright, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                        }
                                     }
                                     Column(modifier = Modifier.weight(1f)) {
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -818,7 +836,7 @@ fun TvCinemaContent(
                 val sidebarWidth = (mediaWidth * 0.19f).coerceIn(190.dp, 260.dp)
                 val splitCols = adaptiveGridCols((mediaWidth - sidebarWidth - 14.dp).coerceAtLeast(320.dp), viewMode)
                 if (loading && filteredVideos.isEmpty()) {
-                    CircularProgressIndicator(color = p.accent, modifier = Modifier.align(Alignment.Center))
+                    CinemaSkeletonGrid(columns = adaptiveGridCols(mediaWidth, viewMode))
                 } else if (filteredVideos.isEmpty()) {
                     Column(
                         modifier = Modifier.align(Alignment.Center),
@@ -1104,16 +1122,25 @@ private fun TvCinemaMediaCard(
                 }
                 Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(item.title, color = p.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        val playInteraction = remember { MutableInteractionSource() }
+                        val playFocused by playInteraction.collectIsFocusedAsState()
+                        val dlInteraction = remember { MutableInteractionSource() }
+                        val dlFocused by dlInteraction.collectIsFocusedAsState()
                         Row(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(28.dp)
+                                .height(30.dp)
+                                .scale(if (playFocused) 1.04f else 1f)
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(p.accentDim.copy(alpha = 0.5f))
-                                .border(1.dp, p.accent.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
-                                .clickable(onClick = onPlay)
-                                .focusable(),
+                                .background(if (playFocused) p.accent.copy(alpha = 0.28f) else p.accentDim.copy(alpha = 0.5f))
+                                .border(
+                                    width = if (playFocused) TvTokens.FocusRingWidth else 1.dp,
+                                    color = if (playFocused) p.accentBright else p.accent.copy(alpha = 0.45f),
+                                    shape = RoundedCornerShape(6.dp),
+                                )
+                                .clickable(interactionSource = playInteraction, indication = null, onClick = onPlay)
+                                .focusable(interactionSource = playInteraction),
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -1124,18 +1151,29 @@ private fun TvCinemaMediaCard(
                         Row(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(28.dp)
+                                .height(30.dp)
+                                .scale(if (dlFocused) 1.04f else 1f)
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(if (p.isDark) Color(0xFF0A2233) else p.accentBlue.copy(alpha = 0.12f))
-                                .border(1.dp, p.accentBlue.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
-                                .clickable(onClick = onDownload)
-                                .focusable(),
+                                .background(
+                                    when {
+                                        dlFocused -> p.accentBlue.copy(alpha = 0.25f)
+                                        p.isDark -> Color(0xFF0A2233)
+                                        else -> p.accentBlue.copy(alpha = 0.12f)
+                                    },
+                                )
+                                .border(
+                                    width = if (dlFocused) TvTokens.FocusRingWidth else 1.dp,
+                                    color = if (dlFocused) p.accentBright else p.accentBlue.copy(alpha = 0.4f),
+                                    shape = RoundedCornerShape(6.dp),
+                                )
+                                .clickable(interactionSource = dlInteraction, indication = null, onClick = onDownload)
+                                .focusable(interactionSource = dlInteraction),
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(Icons.Rounded.Download, contentDescription = null, tint = p.accentBlue, modifier = Modifier.size(13.dp))
                             Spacer(Modifier.width(3.dp))
-                            Text("DL", color = p.accentBlue, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            Text("Download", color = p.accentBlue, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                         }
                     }
                 }
@@ -1357,6 +1395,48 @@ private fun CinemaViewSwitcher(
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CinemaSkeletonGrid(columns: Int) {
+    val p = LocalTPotPalette.current
+    val pulse = rememberInfiniteTransition(label = "skeletonPulse")
+    val alpha by pulse.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 0.78f,
+        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+        label = "skeletonAlpha",
+    )
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(columns.coerceAtLeast(1)),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        items(columns * 2) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(TvTokens.CardRadius))
+                    .background(p.bgSurface.copy(alpha = 0.6f))
+                    .border(1.dp, p.borderSubtle, RoundedCornerShape(TvTokens.CardRadius)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f)
+                        .background(p.bgSurfaceAlt.copy(alpha = alpha)),
+                )
+                Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(modifier = Modifier.fillMaxWidth(0.72f).height(12.dp).clip(RoundedCornerShape(4.dp)).background(p.bgSurfaceAlt.copy(alpha = alpha)))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(modifier = Modifier.weight(1f).height(26.dp).clip(RoundedCornerShape(6.dp)).background(p.bgSurfaceAlt.copy(alpha = alpha)))
+                        Box(modifier = Modifier.weight(1f).height(26.dp).clip(RoundedCornerShape(6.dp)).background(p.bgSurfaceAlt.copy(alpha = alpha)))
                     }
                 }
             }

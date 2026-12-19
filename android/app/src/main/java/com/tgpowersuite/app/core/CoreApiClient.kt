@@ -402,6 +402,23 @@ class CoreApiClient(
             }
         }
 
+    /** Returns chat profile photo JPEG bytes or null if unavailable (404). */
+    suspend fun fetchChatPhotoBytes(chatId: Long): ByteArray? =
+        withContext(Dispatchers.IO) {
+            val conn = openConnection("GET", "/v1/chat_photo/$chatId", readTimeoutMs = 15_000)
+            try {
+                val code = conn.responseCode
+                if (code == HttpURLConnection.HTTP_NOT_FOUND) return@withContext null
+                if (code !in 200..299) {
+                    val (errCode, errMsg) = readErrorPair(conn)
+                    throw CoreApiException(code, errMsg, errCode)
+                }
+                conn.inputStream.use { it.readBytes() }
+            } finally {
+                conn.disconnect()
+            }
+        }
+
     suspend fun getStreamUrl(
         chatId: Long,
         messageId: Long,

@@ -211,5 +211,24 @@ fun TvCinemaScreen(
             }
             bmp
         },
+        chatPhotoProvider = { chatId ->
+            val key = "chat_$chatId"
+            var bmp by remember(key) { mutableStateOf(AndroidTvThumbCache.get(key)) }
+            LaunchedEffect(key) {
+                if (bmp != null || chatId == 0L) return@LaunchedEffect
+                val loaded = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrNull() ?: return@runCatching null
+                        val bytes = api.fetchChatPhotoBytes(chatId = chatId) ?: return@runCatching null
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                    }.getOrNull()
+                }
+                if (loaded != null) {
+                    AndroidTvThumbCache.put(key, loaded)
+                    bmp = loaded
+                }
+            }
+            bmp
+        },
     )
 }

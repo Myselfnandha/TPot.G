@@ -63,12 +63,15 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import com.tgpowersuite.app.TgPowerApp
 import com.tgpowersuite.app.tv.ui.components.TvFocusPill
@@ -106,15 +109,25 @@ fun TvPlayerScreen(
     val context = LocalContext.current
     val p = LocalTPotPalette.current
 
+    var playbackError by remember { mutableStateOf<String?>(null) }
+
     val player = remember(request.streamUrl) {
-        ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(Uri.parse(request.streamUrl)))
-            if (request.resumePositionMs > 2_000L) {
-                seekTo(request.resumePositionMs)
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(30_000)
+            .setDefaultRequestProperties(mapOf("Connection" to "close"))
+        ExoPlayer.Builder(context)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .build()
+            .apply {
+                setMediaItem(MediaItem.fromUri(Uri.parse(request.streamUrl)))
+                if (request.resumePositionMs > 2_000L) {
+                    seekTo(request.resumePositionMs)
+                }
+                prepare()
+                playWhenReady = true
             }
-            prepare()
-            playWhenReady = true
-        }
     }
 
     var isPlaying by remember { mutableStateOf(true) }
@@ -127,9 +140,13 @@ fun TvPlayerScreen(
     var tracksSnapshot by remember { mutableStateOf<Tracks>(Tracks.EMPTY) }
     val playPauseFocus = remember { FocusRequester() }
 
-    fun saveProgressNow() {
+    fun snapshotPosAndDur(): Pair<Long, Long> {
         val pos = player.currentPosition.coerceAtLeast(0L)
         val dur = player.duration.takeIf { it > 0 } ?: totalDurationMs
+        return pos to dur
+    }
+
+    fun persistProgress(pos: Long, dur: Long) {
         if (dur > 0L) {
             TgPowerApp.instance.localDb.upsertContinueWatching(
                 chatId = request.chatId,
@@ -142,6 +159,11 @@ fun TvPlayerScreen(
         }
     }
 
+    fun saveProgressNow() {
+        val (pos, dur) = snapshotPosAndDur()
+        persistProgress(pos, dur)
+    }
+
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
@@ -150,6 +172,11 @@ fun TvPlayerScreen(
 
             override fun onTracksChanged(tracks: Tracks) {
                 tracksSnapshot = tracks
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                playbackError = error.localizedMessage ?: "Playback failed (${error.errorCodeName})"
+                hudVisible = true
             }
         }
         player.addListener(listener)
@@ -169,11 +196,12 @@ fun TvPlayerScreen(
         }
     }
 
-    // Periodically persist Continue Watching every 10s
+    // Periodically persist Continue Watching every 10s (read ExoPlayer on Main, write DB on IO)
     LaunchedEffect(player) {
         while (true) {
             delay(10_000L)
-            withContext(Dispatchers.IO) { saveProgressNow() }
+            val (pos, dur) = snapshotPosAndDur()
+            withContext(Dispatchers.IO) { persistProgress(pos, dur) }
         }
     }
 

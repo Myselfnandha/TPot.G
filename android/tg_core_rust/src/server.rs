@@ -175,6 +175,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/chats/{chatId}/messages", get(messages_handler))
         .route("/chats/{chatId}/send", post(send_message_handler))
         .route("/thumb/{chatId}/{messageId}", get(thumb_handler))
+        .route("/chat_photo/{chatId}", get(chat_photo_handler))
         .route("/stream/url", post(stream_url_handler))
         .route("/upload/start", post(upload_start_handler))
         .route("/tasks", get(tasks_list_handler))
@@ -1776,6 +1777,77 @@ async fn thumb_handler(
         )
     })?;
     state.disk_cache.put_thumb(chat_id, message_id, &bytes);
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "image/jpeg")
+        .header(header::CONTENT_LENGTH, bytes.len().to_string())
+        .header(header::CACHE_CONTROL, "max-age=86400")
+        .body(Body::from(bytes))
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, "RESP_ERR", e.to_string()))
+}
+
+async fn chat_photo_handler(
+    State(state): State<Arc<AppState>>,
+    AxumPath(chat_id): AxumPath<i64>,
+) -> Result<Response, ApiError> {
+    if let Some(cached) = state.disk_cache.get_thumb(chat_id, 0) {
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "image/jpeg")
+            .header(header::CONTENT_LENGTH, cached.len().to_string())
+            .header(header::CACHE_CONTROL, "max-age=86400")
+            .body(Body::from(cached))
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, "RESP_ERR", e.to_string()));
+    }
+
+    let (slot0, peer_ref) = resolve_peer_ref(&state, chat_id).await?;
+    let peer = slot0
+        .express_client
+        .resolve_peer(peer_ref)
+        .await
+        .map_err(|e| {
+            api_err(
+                StatusCode::BAD_GATEWAY,
+                "PEER_RESOLVE_FAILED",
+                e.to_string(),
+            )
+        })?;
+
+    let chat_photo = peer
+        .photo(false)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_GATEWAY, "PHOTO_META_FAILED", e.to_string()))?
+        .ok_or_else(|| {
+            api_err(
+                StatusCode::NOT_FOUND,
+                "NO_CHAT_PHOTO",
+                "Chat has no profile photo",
+            )
+        })?;
+
+    let mut dl = slot0.express_client.iter_download(&chat_photo);
+    let mut bytes = Vec::new();
+    while let Some(chunk) = dl.next().await.map_err(|e| {
+        api_err(
+            StatusCode::BAD_GATEWAY,
+            "PHOTO_DOWNLOAD_FAILED",
+            e.to_string(),
+        )
+    })? {
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() > 2 * 1024 * 1024 {
+            break;
+        }
+    }
+    if bytes.is_empty() {
+        return Err(api_err(
+            StatusCode::NOT_FOUND,
+            "NO_CHAT_PHOTO",
+            "Empty chat photo",
+        ));
+    }
+    state.disk_cache.put_thumb(chat_id, 0, &bytes);
 
     Response::builder()
         .status(StatusCode::OK)
