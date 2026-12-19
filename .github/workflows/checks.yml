@@ -159,14 +159,14 @@ jobs:
           enable-cache: true
           cache-dependency-glob: backend/requirements.txt
       - run: |
-          uv pip install --system -r backend/requirements.txt pytest pytest-xdist pytest-asyncio httpx
+          uv pip install --system -r backend/requirements.txt pytest pytest-asyncio httpx
           uv pip check
       - run: (sudo apt-get update || (sudo rm -f /etc/apt/sources.list.d/*microsoft* && sudo apt-get update)) && sudo apt-get install -y --no-install-recommends ffmpeg libmagic1
       - run: python -m compileall -q backend/app
       - env:
           TG_TEST_MODE: "1"
           PYTHONPATH: backend
-        run: python -m pytest backend/tests -m "not playwright" -n auto -q --tb=short
+        run: python -m pytest backend/tests -m "not playwright" -q --tb=short
 
   security-scan:
     name: Secret & Hygiene Scan
