@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Palette
@@ -41,6 +42,7 @@ import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -108,6 +110,15 @@ fun TvSettingsContent(
     onSubtitleLangChange: (String) -> Unit = {},
     onMultiAccountChange: (Boolean) -> Unit = {},
     onSaveCompletedChange: (Boolean) -> Unit = {},
+    appVersion: String = "—",
+    autoUpdateEnabled: Boolean = true,
+    updateStatusText: String = "Ready",
+    availableUpdateTag: String? = null,
+    availableUpdateNotes: String? = null,
+    updateDownloadPercent: Int? = null,
+    onToggleAutoUpdate: (Boolean) -> Unit = {},
+    onCheckForUpdates: () -> Unit = {},
+    onDownloadAndInstallUpdate: () -> Unit = {},
 ) {
     val p = LocalTPotPalette.current
     var category by remember { mutableStateOf(TvSettingsCategory.PLAYBACK) }
@@ -574,6 +585,86 @@ fun TvSettingsContent(
                                     description = diagStatus,
                                 ) {
                                     TvFocusPill(label = "Test connection", icon = Icons.Rounded.Wifi, selected = false, onClick = onRunHealthCheck)
+                                }
+                            }
+                        }
+                        item {
+                            SettingsGroupCard {
+                                SettingsRow(
+                                    title = "App updates",
+                                    description = "Current: v$appVersion · $updateStatusText",
+                                    badgeText = availableUpdateTag?.let { "Latest: $it" },
+                                    badgeBg = p.accentDim,
+                                    badgeFg = p.accentBright,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Text("Auto-update", color = p.textSecondary, fontSize = 11.sp)
+                                        Switch(
+                                            checked = autoUpdateEnabled,
+                                            onCheckedChange = onToggleAutoUpdate,
+                                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = p.accent),
+                                        )
+                                        TvFocusPill(
+                                            label = "Check for updates",
+                                            icon = Icons.Rounded.Refresh,
+                                            selected = false,
+                                            onClick = onCheckForUpdates,
+                                        )
+                                    }
+                                }
+                                if (availableUpdateTag != null) {
+                                    SettingsDivider()
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Text(
+                                            text = "New release $availableUpdateTag available",
+                                            color = p.textPrimary,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        if (!availableUpdateNotes.isNullOrBlank()) {
+                                            Text(
+                                                text = availableUpdateNotes.take(400),
+                                                color = p.textSecondary,
+                                                fontSize = 10.sp,
+                                                fontFamily = FontFamily.Monospace,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(p.bgRoot.copy(alpha = 0.75f))
+                                                    .border(1.dp, p.borderSubtle, RoundedCornerShape(8.dp))
+                                                    .padding(10.dp),
+                                            )
+                                        }
+                                        if (updateDownloadPercent != null) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                LinearProgressIndicator(
+                                                    progress = { (updateDownloadPercent / 100f).coerceIn(0f, 1f) },
+                                                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(999.dp)),
+                                                    color = p.accent,
+                                                    trackColor = p.bgSurfaceAlt,
+                                                )
+                                                Text(
+                                                    text = "Downloading APK... $updateDownloadPercent%",
+                                                    color = p.accentBright,
+                                                    fontSize = 10.sp,
+                                                    fontFamily = FontFamily.Monospace,
+                                                )
+                                            }
+                                        } else {
+                                            TvFocusPill(
+                                                label = "Download & Install Update",
+                                                icon = Icons.Rounded.Download,
+                                                selected = true,
+                                                onClick = onDownloadAndInstallUpdate,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

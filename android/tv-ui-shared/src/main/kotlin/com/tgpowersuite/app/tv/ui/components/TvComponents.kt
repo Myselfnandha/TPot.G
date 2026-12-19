@@ -31,6 +31,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Radar
@@ -397,6 +398,8 @@ fun TvTopHeader(
     activeTransfers: Int,
     failedTransfers: Int,
     modifier: Modifier = Modifier,
+    updateBadgeLabel: String? = null,
+    onClickUpdateBadge: (() -> Unit)? = null,
 ) {
     val p = LocalTPotPalette.current
 
@@ -435,6 +438,15 @@ fun TvTopHeader(
             }
 
             Spacer(Modifier.weight(1f))
+
+            if (updateBadgeLabel != null && onClickUpdateBadge != null) {
+                TvFocusPill(
+                    label = updateBadgeLabel,
+                    icon = Icons.Rounded.Download,
+                    selected = true,
+                    onClick = onClickUpdateBadge,
+                )
+            }
 
             // Telegram Account Badge (profile icon + username badge, non-status-button)
             Row(
@@ -500,6 +512,81 @@ fun TvThumbBox(
                 tint = p.textMuted.copy(alpha = 0.45f),
                 modifier = Modifier.size(32.dp),
             )
+        }
+    }
+}
+
+@Composable
+fun TvUpdatePromptDialog(
+    versionTag: String,
+    releaseNotes: String,
+    downloadPercent: Int?,
+    errorMessage: String?,
+    onDownloadAndInstall: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val p = LocalTPotPalette.current
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.68f))
+            .clickable(enabled = downloadPercent == null, onClick = onDismiss),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .width(520.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(p.bgSurface)
+                .border(1.dp, p.accent.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                .padding(22.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(
+                    modifier = Modifier.size(34.dp).clip(CircleShape).background(p.accentDim),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Download, contentDescription = null, tint = p.accentBright, modifier = Modifier.size(18.dp))
+                }
+                Column {
+                    Text("App Update Available", color = p.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text("Release $versionTag", color = p.accentBright, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                }
+            }
+            if (releaseNotes.isNotBlank()) {
+                Text(
+                    text = releaseNotes.take(450),
+                    color = p.textSecondary,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(p.bgRoot.copy(alpha = 0.8f))
+                        .border(1.dp, p.borderSubtle, RoundedCornerShape(8.dp))
+                        .padding(12.dp),
+                )
+            }
+            if (!errorMessage.isNullOrBlank()) {
+                Text(errorMessage, color = p.danger, fontSize = 11.sp)
+            }
+            if (downloadPercent != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    androidx.compose.material3.LinearProgressIndicator(
+                        progress = { (downloadPercent / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)),
+                        color = p.accent,
+                        trackColor = p.bgSurfaceAlt,
+                    )
+                    Text("Downloading APK... $downloadPercent%", color = p.accentBright, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                }
+            } else {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
+                    TvSecondaryButton(label = "Later", onClick = onDismiss)
+                    TvPrimaryButton(label = "Download & Install", icon = Icons.Rounded.Download, onClick = onDownloadAndInstall)
+                }
+            }
         }
     }
 }

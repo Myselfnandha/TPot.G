@@ -158,7 +158,8 @@ dependencies {
 
     // Jetpack Compose + Material 3 + Material 3 TV + Media3 (used by TV UI)
     val composeBom = platform("androidx.compose:compose-bom:2025.02.00")
-    "tvImplementation"(composeBom)
+    implementation(composeBom)
+    implementation("androidx.compose.runtime:runtime")
     "tvImplementation"("androidx.activity:activity-compose:1.10.1")
     "tvImplementation"("androidx.compose.ui:ui")
     "tvImplementation"("androidx.compose.ui:ui-tooling-preview")

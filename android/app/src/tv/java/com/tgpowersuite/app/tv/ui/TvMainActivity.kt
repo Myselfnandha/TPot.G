@@ -17,10 +17,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.tgpowersuite.app.TgPowerApp
+import com.tgpowersuite.app.core.AppUpdater
 import com.tgpowersuite.app.core.CoreMessage
 import com.tgpowersuite.app.service.ExternalPlayerLauncher
 import com.tgpowersuite.app.service.PlaybackContext
@@ -30,6 +32,7 @@ import com.tgpowersuite.app.tv.ui.components.TvFixedCanvas
 import com.tgpowersuite.app.tv.ui.components.TvMtprotoBootingScreen
 import com.tgpowersuite.app.tv.ui.components.TvNavTab
 import com.tgpowersuite.app.tv.ui.components.TvTopHeader
+import com.tgpowersuite.app.tv.ui.components.TvUpdatePromptDialog
 import com.tgpowersuite.app.tv.ui.player.TvPlayerRequest
 import com.tgpowersuite.app.tv.ui.player.TvPlayerScreen
 import com.tgpowersuite.app.tv.ui.screens.TvChatsScreen
@@ -45,6 +48,7 @@ import com.tgpowersuite.app.ui.GateState
 import com.tgpowersuite.app.ui.MainSessionViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class TvMainActivity : ComponentActivity() {
@@ -72,6 +76,20 @@ class TvMainActivity : ComponentActivity() {
         sessionVm.evaluateStartupGate()
 
         setContent {
+            val updateScope = rememberCoroutineScope()
+            var availableRelease by remember { mutableStateOf<AppUpdater.ReleaseInfo?>(null) }
+            var showUpdatePrompt by remember { mutableStateOf(false) }
+            var updateDownloadPct by remember { mutableStateOf<Int?>(null) }
+            var updateError by remember { mutableStateOf<String?>(null) }
+
+            LaunchedEffect(Unit) {
+                if (AppUpdater.isAutoCheckEnabled(this@TvMainActivity)) {
+                    val res = AppUpdater.checkForUpdates(this@TvMainActivity)
+                    if (res is AppUpdater.UpdateCheckResult.UpdateAvailable) {
+                        availableRelease = res.release
+                    }
+                }
+            }
             val creds = TgPowerApp.instance.credentialStore
             val tvPrefs = remember { getSharedPreferences("tv_ui_prefs", MODE_PRIVATE) }
             var themeMode by remember { mutableStateOf(TPotThemeMode.fromKey(creds.suiteTheme)) }
@@ -182,6 +200,15 @@ class TvMainActivity : ComponentActivity() {
                                     userStatus = userStatus,
                                     activeTransfers = svcState.activeTransfers.size,
                                     failedTransfers = failedCount,
+                                    updateBadgeLabel = when {
+                                        updateDownloadPct != null -> "${updateDownloadPct}%"
+                                        availableRelease != null -> "Update ${availableRelease!!.tagName}"
+                                        else -> null
+                                    },
+                                    onClickUpdateBadge = {
+                                        updateError = null
+                                        showUpdatePrompt = true
+                                    },
                                 )
 
                                 Box(modifier = Modifier.weight(1f).fillMaxSize()) {
@@ -220,6 +247,40 @@ class TvMainActivity : ComponentActivity() {
                                 }
                             }
                         }
+                    }
+
+                    if (showUpdatePrompt && availableRelease != null) {
+                        val rel = availableRelease!!
+                        TvUpdatePromptDialog(
+                            versionTag = rel.tagName,
+                            releaseNotes = rel.releaseNotes,
+                            downloadPercent = updateDownloadPct,
+                            errorMessage = updateError,
+                            onDownloadAndInstall = {
+                                updateError = null
+                                updateScope.launch {
+                                    updateDownloadPct = 0
+                                    val res = AppUpdater.downloadApk(this@TvMainActivity, rel) { pct ->
+                                        updateDownloadPct = pct
+                                    }
+                                    updateDownloadPct = null
+                                    res.onSuccess { file ->
+                                        when (val launched = AppUpdater.installApk(this@TvMainActivity, file)) {
+                                            AppUpdater.InstallLaunchResult.Launched -> showUpdatePrompt = false
+                                            AppUpdater.InstallLaunchResult.NeedsUnknownSourcesPermission -> {
+                                                updateError = "Allow 'Install unknown apps' in Android Settings, then retry."
+                                            }
+                                            is AppUpdater.InstallLaunchResult.Error -> {
+                                                updateError = launched.message
+                                            }
+                                        }
+                                    }.onFailure { err ->
+                                        updateError = err.message ?: "Download failed"
+                                    }
+                                }
+                            },
+                            onDismiss = { showUpdatePrompt = false },
+                        )
                     }
 
                     if (activePlayer != null) {

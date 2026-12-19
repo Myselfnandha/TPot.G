@@ -70,7 +70,8 @@ class TvTransfersFragment : Fragment() {
 
         // Filter chips
         val chipGroup = view.findViewById<ChipGroup>(R.id.chipGroupTransferFilters)
-        chipGroup.setOnCheckedChangeListener { _, checkedId ->
+        chipGroup.setOnCheckedStateChangeListener { _, checkedIds ->
+            val checkedId = checkedIds.firstOrNull() ?: View.NO_ID
             val filter = when (checkedId) {
                 R.id.chipFilterDownload -> "download"
                 R.id.chipFilterUpload -> "upload"
@@ -148,7 +149,7 @@ class TvTransfersFragment : Fragment() {
             )
 
             holder.btnUp.setOnClickListener {
-                val pos = holder.adapterPosition
+                val pos = holder.bindingAdapterPosition
                 if (pos > 0) {
                     val item = items.removeAt(pos)
                     items.add(pos - 1, item)
@@ -169,9 +170,11 @@ class TvTransfersFragment : Fragment() {
             }
 
             holder.btnCancel.setOnClickListener {
-                val pos = holder.adapterPosition
-                items.removeAt(pos)
-                notifyItemRemoved(pos)
+                val pos = holder.bindingAdapterPosition
+                if (pos != RecyclerView.NO_POSITION) {
+                    items.removeAt(pos)
+                    notifyItemRemoved(pos)
+                }
             }
         }
 

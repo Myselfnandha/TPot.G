@@ -10,6 +10,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.tgpowersuite.app.TgPowerApp
+import com.tgpowersuite.app.core.AppUpdater
 import com.tgpowersuite.app.tv.ui.theme.TPotThemeMode
 import com.tgpowersuite.app.ui.MainSessionViewModel
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +35,10 @@ fun TvSettingsScreen(
     val tvPrefs = remember { context.getSharedPreferences("tv_ui_prefs", Context.MODE_PRIVATE) }
     var useVlc by remember { mutableStateOf(creds.preferredPlayerPackage != null) }
     var diagStatus by remember { mutableStateOf("Ready") }
+    var autoUpdateEnabled by remember { mutableStateOf(AppUpdater.isAutoCheckEnabled(context)) }
+    var updateStatusText by remember { mutableStateOf("Tap Check for updates") }
+    var pendingRelease by remember { mutableStateOf<AppUpdater.ReleaseInfo?>(null) }
+    var updateDownloadPct by remember { mutableStateOf<Int?>(null) }
     val slot0 = creds.getAccountMetadata(0)
     val accountSummary = if (slot0 != null) {
         "${slot0.name} (${slot0.username?.let { "@$it" } ?: slot0.phone ?: "Authorized"})"
@@ -63,6 +68,59 @@ fun TvSettingsScreen(
         onSubtitleLangChange = { tvPrefs.edit().putString("subtitle_lang", it).apply() },
         onMultiAccountChange = { tvPrefs.edit().putBoolean("multi_account", it).apply() },
         onSaveCompletedChange = { tvPrefs.edit().putBoolean("save_completed", it).apply() },
+        appVersion = AppUpdater.currentVersionName(),
+        autoUpdateEnabled = autoUpdateEnabled,
+        updateStatusText = updateStatusText,
+        availableUpdateTag = pendingRelease?.tagName,
+        availableUpdateNotes = pendingRelease?.releaseNotes,
+        updateDownloadPercent = updateDownloadPct,
+        onToggleAutoUpdate = { enabled ->
+            autoUpdateEnabled = enabled
+            AppUpdater.setAutoCheckEnabled(context, enabled)
+        },
+        onCheckForUpdates = {
+            scope.launch {
+                updateStatusText = "Checking GitHub Releases..."
+                when (val res = AppUpdater.checkForUpdates(context)) {
+                    is AppUpdater.UpdateCheckResult.UpdateAvailable -> {
+                        pendingRelease = res.release
+                        updateStatusText = "Update ${res.release.tagName} available"
+                    }
+                    is AppUpdater.UpdateCheckResult.UpToDate -> {
+                        pendingRelease = null
+                        updateStatusText = "Up to date (latest ${res.latestTag ?: res.currentVersion})"
+                    }
+                    is AppUpdater.UpdateCheckResult.Error -> {
+                        updateStatusText = res.message
+                    }
+                }
+            }
+        },
+        onDownloadAndInstallUpdate = {
+            val rel = pendingRelease ?: return@TvSettingsContent
+            scope.launch {
+                updateDownloadPct = 0
+                val result = AppUpdater.downloadApk(context, rel) { pct ->
+                    updateDownloadPct = pct
+                }
+                updateDownloadPct = null
+                result.onSuccess { file ->
+                    when (val launched = AppUpdater.installApk(context, file)) {
+                        AppUpdater.InstallLaunchResult.Launched -> {
+                            updateStatusText = "Installer launched for ${rel.tagName}"
+                        }
+                        AppUpdater.InstallLaunchResult.NeedsUnknownSourcesPermission -> {
+                            updateStatusText = "Allow 'Install unknown apps' in Android Settings, then retry"
+                        }
+                        is AppUpdater.InstallLaunchResult.Error -> {
+                            updateStatusText = launched.message
+                        }
+                    }
+                }.onFailure { err ->
+                    updateStatusText = err.message ?: "Download failed"
+                }
+            }
+        },
         onSelectPlayer = { vlc ->
             useVlc = vlc
             creds.preferredPlayerPackage = if (vlc) "org.videolan.vlc" else null
