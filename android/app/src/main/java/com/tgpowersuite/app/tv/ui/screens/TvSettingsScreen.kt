@@ -36,6 +36,8 @@ fun TvSettingsScreen(
     var useVlc by remember { mutableStateOf(creds.preferredPlayerPackage != null) }
     var diagStatus by remember { mutableStateOf("Ready") }
     var autoUpdateEnabled by remember { mutableStateOf(AppUpdater.isAutoCheckEnabled(context)) }
+    var minorUpdatesEnabled by remember { mutableStateOf(AppUpdater.isMinorUpdatesEnabled(context)) }
+    var betaUpdatesEnabled by remember { mutableStateOf(AppUpdater.isBetaUpdatesEnabled(context)) }
     var updateStatusText by remember { mutableStateOf("Tap Check for updates") }
     var pendingRelease by remember { mutableStateOf<AppUpdater.ReleaseInfo?>(null) }
     var updateDownloadPct by remember { mutableStateOf<Int?>(null) }
@@ -70,6 +72,8 @@ fun TvSettingsScreen(
         onSaveCompletedChange = { tvPrefs.edit().putBoolean("save_completed", it).apply() },
         appVersion = AppUpdater.currentVersionName(),
         autoUpdateEnabled = autoUpdateEnabled,
+        minorUpdatesEnabled = minorUpdatesEnabled,
+        betaUpdatesEnabled = betaUpdatesEnabled,
         updateStatusText = updateStatusText,
         availableUpdateTag = pendingRelease?.tagName,
         availableUpdateNotes = pendingRelease?.releaseNotes,
@@ -77,6 +81,46 @@ fun TvSettingsScreen(
         onToggleAutoUpdate = { enabled ->
             autoUpdateEnabled = enabled
             AppUpdater.setAutoCheckEnabled(context, enabled)
+        },
+        onToggleMinorUpdates = { enabled ->
+            minorUpdatesEnabled = enabled
+            AppUpdater.setMinorUpdatesEnabled(context, enabled)
+            scope.launch {
+                updateStatusText = "Checking GitHub Releases..."
+                when (val res = AppUpdater.checkForUpdates(context)) {
+                    is AppUpdater.UpdateCheckResult.UpdateAvailable -> {
+                        pendingRelease = res.release
+                        updateStatusText = "Update ${res.release.tagName} available"
+                    }
+                    is AppUpdater.UpdateCheckResult.UpToDate -> {
+                        pendingRelease = null
+                        updateStatusText = "Up to date (latest ${res.latestTag ?: res.currentVersion})"
+                    }
+                    is AppUpdater.UpdateCheckResult.Error -> {
+                        updateStatusText = res.message
+                    }
+                }
+            }
+        },
+        onToggleBetaUpdates = { enabled ->
+            betaUpdatesEnabled = enabled
+            AppUpdater.setBetaUpdatesEnabled(context, enabled)
+            scope.launch {
+                updateStatusText = "Checking GitHub Releases..."
+                when (val res = AppUpdater.checkForUpdates(context)) {
+                    is AppUpdater.UpdateCheckResult.UpdateAvailable -> {
+                        pendingRelease = res.release
+                        updateStatusText = "Update ${res.release.tagName} available"
+                    }
+                    is AppUpdater.UpdateCheckResult.UpToDate -> {
+                        pendingRelease = null
+                        updateStatusText = "Up to date (latest ${res.latestTag ?: res.currentVersion})"
+                    }
+                    is AppUpdater.UpdateCheckResult.Error -> {
+                        updateStatusText = res.message
+                    }
+                }
+            }
         },
         onCheckForUpdates = {
             scope.launch {

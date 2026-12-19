@@ -27,6 +27,7 @@ DOCKER_PULL_COMMAND = "docker pull ghcr.io/myselfnandha/tpot.g:latest && docker 
 _update_cache: Dict[str, Any] = {
     "timestamp": 0.0,
     "data": None,
+    "key": None,
 }
 
 _ARCH_ALIASES: Dict[str, Tuple[str, ...]] = {
@@ -35,10 +36,49 @@ _ARCH_ALIASES: Dict[str, Tuple[str, ...]] = {
 }
 
 
+def _prefs_path() -> Path:
+    return Path(config.DATA_DIR) / "update_preferences.json"
+
+
+def get_update_preferences() -> Dict[str, bool]:
+    """Reads persisted update channel preferences (default: major-only stable)."""
+    p = _prefs_path()
+    if p.exists():
+        try:
+            import json
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            return {
+                "include_minor": bool(raw.get("include_minor", False)),
+                "include_beta": bool(raw.get("include_beta", False)),
+            }
+        except Exception:
+            pass
+    return {"include_minor": False, "include_beta": False}
+
+
+def set_update_preferences(
+    include_minor: Optional[bool] = None,
+    include_beta: Optional[bool] = None,
+) -> Dict[str, bool]:
+    """Persists update channel preferences and clears cached release results."""
+    import json
+    prefs = get_update_preferences()
+    if include_minor is not None:
+        prefs["include_minor"] = bool(include_minor)
+    if include_beta is not None:
+        prefs["include_beta"] = bool(include_beta)
+    p = _prefs_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(prefs, indent=2), encoding="utf-8")
+    clear_update_cache()
+    return prefs
+
+
 def clear_update_cache() -> None:
     """Clears the in-memory update check cache."""
     _update_cache["timestamp"] = 0.0
     _update_cache["data"] = None
+    _update_cache["key"] = None
 
 
 def parse_semver(tag: str) -> Tuple[Tuple[int, ...], int, Tuple[Tuple[int, Union[int, str]], ...]]:
@@ -74,6 +114,29 @@ def is_newer_version(latest: str, current: str) -> bool:
     if not latest:
         return False
     return parse_semver(latest) > parse_semver(current)
+
+
+def is_release_eligible(
+    latest: str,
+    current: str,
+    is_prerelease: bool = False,
+    include_minor: bool = False,
+    include_beta: bool = False,
+) -> bool:
+    """Applies channel policy: major-only stable by default, optional minor and beta."""
+    if not latest:
+        return False
+    l_core, l_stable_flag, _ = parse_semver(latest)
+    c_core, _, _ = parse_semver(current)
+    effective_prerelease = bool(is_prerelease or l_stable_flag == 0)
+    if effective_prerelease and not include_beta:
+        return False
+    if not is_newer_version(latest, current):
+        return False
+    if not effective_prerelease and not include_minor:
+        if (l_core[0] if l_core else 0) <= (c_core[0] if c_core else 0):
+            return False
+    return True
 
 
 def is_docker() -> bool:
@@ -248,17 +311,35 @@ def compute_sha256(file_path: Path) -> str:
     return hasher.hexdigest().lower()
 
 
-async def check_for_update(force: bool = False) -> Dict[str, Any]:
+async def check_for_update(
+    force: bool = False,
+    include_minor: Optional[bool] = None,
+    include_beta: Optional[bool] = None,
+) -> Dict[str, Any]:
     """Checks GitHub Releases for a newer version, using a 5-minute TTL cache."""
+    prefs = get_update_preferences()
+    eff_minor = prefs["include_minor"] if include_minor is None else bool(include_minor)
+    eff_beta = prefs["include_beta"] if include_beta is None else bool(include_beta)
+    cache_key = (eff_minor, eff_beta)
+
     now = time.monotonic()
-    if not force and _update_cache["data"] is not None and (now - _update_cache["timestamp"]) < CACHE_TTL_SECONDS:
+    if (
+        not force
+        and _update_cache["data"] is not None
+        and _update_cache.get("key") == cache_key
+        and (now - _update_cache["timestamp"]) < CACHE_TTL_SECONDS
+    ):
         return dict(_update_cache["data"])
 
     current_version = config.APP_VERSION
     platform_name = detect_platform()
     arch = detect_arch()
     docker_env = is_docker()
-    api_url = f"https://api.github.com/repos/{config.GITHUB_REPO}/releases/latest"
+    api_url = (
+        f"https://api.github.com/repos/{config.GITHUB_REPO}/releases?per_page=15"
+        if eff_beta
+        else f"https://api.github.com/repos/{config.GITHUB_REPO}/releases/latest"
+    )
 
     headers = {
         "Accept": "application/vnd.github+json",
@@ -268,8 +349,34 @@ async def check_for_update(force: bool = False) -> Dict[str, Any]:
     async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
         resp = await client.get(api_url, headers=headers)
         resp.raise_for_status()
-        release = resp.json()
+        payload = resp.json()
 
+    candidates: List[Dict[str, Any]] = []
+    if isinstance(payload, list):
+        candidates = [r for r in payload if isinstance(r, dict) and not r.get("draft")]
+    elif isinstance(payload, dict) and not payload.get("draft"):
+        candidates = [payload]
+
+    chosen_release: Optional[Dict[str, Any]] = None
+    best_observed: Optional[Dict[str, Any]] = None
+    for rel in candidates:
+        rel_tag = str(rel.get("tag_name") or "").strip()
+        if not rel_tag:
+            continue
+        rel_ver = rel_tag.lstrip("vV")
+        if best_observed is None or parse_semver(rel_ver) > parse_semver(str(best_observed.get("tag_name") or "").lstrip("vV")):
+            best_observed = rel
+        if is_release_eligible(
+            rel_ver,
+            current_version,
+            is_prerelease=bool(rel.get("prerelease", False)),
+            include_minor=eff_minor,
+            include_beta=eff_beta,
+        ):
+            if chosen_release is None or parse_semver(rel_ver) > parse_semver(str(chosen_release.get("tag_name") or "").lstrip("vV")):
+                chosen_release = rel
+
+    release = chosen_release or best_observed or {}
     tag_name = str(release.get("tag_name") or "").strip()
     latest_version = tag_name.lstrip("vV")
     assets = release.get("assets") or []
@@ -297,7 +404,9 @@ async def check_for_update(force: bool = False) -> Dict[str, Any]:
         "current_version": current_version,
         "latest_version": latest_version,
         "tag_name": tag_name,
-        "update_available": is_newer_version(latest_version, current_version),
+        "update_available": chosen_release is not None,
+        "include_minor": eff_minor,
+        "include_beta": eff_beta,
         "release_name": release.get("name") or tag_name,
         "release_notes": release.get("body") or "",
         "release_url": release.get("html_url") or "",
@@ -313,6 +422,7 @@ async def check_for_update(force: bool = False) -> Dict[str, Any]:
 
     _update_cache["timestamp"] = now
     _update_cache["data"] = result
+    _update_cache["key"] = cache_key
     return dict(result)
 
 

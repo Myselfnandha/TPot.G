@@ -21,8 +21,12 @@ object AppUpdater {
 
     private const val RELEASES_LATEST_URL =
         "https://api.github.com/repos/Myselfnandha/TPot.G/releases/latest"
+    private const val RELEASES_LIST_URL =
+        "https://api.github.com/repos/Myselfnandha/TPot.G/releases?per_page=15"
     private const val PREFS_NAME = "tg_power_updates"
     private const val KEY_AUTO_CHECK = "auto_check_updates"
+    private const val KEY_INCLUDE_MINOR = "include_minor_updates"
+    private const val KEY_INCLUDE_BETA = "include_beta_updates"
     private const val UPDATES_DIR = "updates"
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 30_000
@@ -60,6 +64,30 @@ object AppUpdater {
             .apply()
     }
 
+    fun isMinorUpdatesEnabled(context: Context): Boolean {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_INCLUDE_MINOR, false)
+    }
+
+    fun setMinorUpdatesEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_INCLUDE_MINOR, enabled)
+            .apply()
+    }
+
+    fun isBetaUpdatesEnabled(context: Context): Boolean {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_INCLUDE_BETA, false)
+    }
+
+    fun setBetaUpdatesEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_INCLUDE_BETA, enabled)
+            .apply()
+    }
+
     fun currentVersionName(): String = BuildConfig.VERSION_NAME
 
     fun isTvDevice(context: Context): Boolean {
@@ -71,9 +99,13 @@ object AppUpdater {
     suspend fun checkForUpdates(context: Context): UpdateCheckResult = withContext(Dispatchers.IO) {
         val isTv = isTvDevice(context)
         val expectedToken = if (isTv) "-android-tv-" else "-android-phone-"
+        val includeMinor = isMinorUpdatesEnabled(context)
+        val includeBeta = isBetaUpdatesEnabled(context)
+        val localVersion = normalizeVersion(BuildConfig.VERSION_NAME)
+        val apiUrl = if (includeBeta) RELEASES_LIST_URL else RELEASES_LATEST_URL
 
         runCatching {
-            val conn = (URL(RELEASES_LATEST_URL).openConnection() as HttpURLConnection).apply {
+            val conn = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
@@ -91,57 +123,91 @@ object AppUpdater {
                 }
 
                 val body = conn.inputStream.bufferedReader().use { it.readText() }
-                val json = JSONObject(body)
-                val tagName = json.optString("tag_name", "").trim()
-                if (tagName.isEmpty()) {
-                    return@withContext UpdateCheckResult.Error("Latest release has no tag_name")
+                val candidates = mutableListOf<JSONObject>()
+                if (includeBeta) {
+                    val arr = org.json.JSONArray(body)
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        if (!obj.optBoolean("draft", false)) candidates.add(obj)
+                    }
+                } else {
+                    val obj = JSONObject(body)
+                    if (!obj.optBoolean("draft", false)) candidates.add(obj)
                 }
 
-                val remoteVersion = normalizeVersion(tagName)
-                val localVersion = normalizeVersion(BuildConfig.VERSION_NAME)
-                if (compareSemver(remoteVersion, localVersion) <= 0) {
-                    return@withContext UpdateCheckResult.UpToDate(
-                        currentVersion = BuildConfig.VERSION_NAME,
-                        latestTag = tagName,
-                    )
+                if (candidates.isEmpty()) {
+                    return@withContext UpdateCheckResult.Error("No published GitHub release found")
                 }
 
-                val assets = json.optJSONArray("assets")
-                var matchedAsset: JSONObject? = null
-                if (assets != null) {
-                    for (i in 0 until assets.length()) {
-                        val asset = assets.optJSONObject(i) ?: continue
-                        val name = asset.optString("name", "")
-                        if (name.endsWith(".apk", ignoreCase = true) &&
-                            name.contains(expectedToken, ignoreCase = true)
-                        ) {
-                            matchedAsset = asset
-                            break
+                var bestObservedTag: String? = null
+                var bestObservedVer: String? = null
+                var bestEligibleRelease: ReleaseInfo? = null
+                var bestEligibleMissingAssetTag: String? = null
+
+                for (json in candidates) {
+                    val tagName = json.optString("tag_name", "").trim()
+                    if (tagName.isEmpty()) continue
+                    val remoteVersion = normalizeVersion(tagName)
+                    val isPrerelease = json.optBoolean("prerelease", false)
+
+                    if (bestObservedVer == null || compareSemver(remoteVersion, bestObservedVer) > 0) {
+                        bestObservedVer = remoteVersion
+                        bestObservedTag = tagName
+                    }
+
+                    if (!isReleaseEligible(remoteVersion, localVersion, isPrerelease, includeMinor, includeBeta)) {
+                        continue
+                    }
+
+                    if (bestEligibleRelease != null && compareSemver(remoteVersion, bestEligibleRelease.versionName) <= 0) {
+                        continue
+                    }
+
+                    val assets = json.optJSONArray("assets")
+                    var matchedAsset: JSONObject? = null
+                    if (assets != null) {
+                        for (i in 0 until assets.length()) {
+                            val asset = assets.optJSONObject(i) ?: continue
+                            val name = asset.optString("name", "")
+                            if (name.endsWith(".apk", ignoreCase = true) &&
+                                name.contains(expectedToken, ignoreCase = true)
+                            ) {
+                                matchedAsset = asset
+                                break
+                            }
                         }
                     }
-                }
 
-                if (matchedAsset == null) {
-                    return@withContext UpdateCheckResult.Error(
-                        "Update $tagName available, but no ${if (isTv) "TV" else "Phone"} APK asset found.",
-                    )
-                }
+                    if (matchedAsset == null) {
+                        if (bestEligibleMissingAssetTag == null) bestEligibleMissingAssetTag = tagName
+                        continue
+                    }
 
-                val downloadUrl = matchedAsset.optString("browser_download_url", "").trim()
-                val assetName = matchedAsset.optString("name", "").trim()
-                if (downloadUrl.isEmpty() || assetName.isEmpty()) {
-                    return@withContext UpdateCheckResult.Error("Release APK asset URL is missing")
-                }
+                    val downloadUrl = matchedAsset.optString("browser_download_url", "").trim()
+                    val assetName = matchedAsset.optString("name", "").trim()
+                    if (downloadUrl.isEmpty() || assetName.isEmpty()) continue
 
-                UpdateCheckResult.UpdateAvailable(
-                    ReleaseInfo(
+                    bestEligibleRelease = ReleaseInfo(
                         tagName = tagName,
                         versionName = remoteVersion,
                         assetName = assetName,
                         downloadUrl = downloadUrl,
                         assetSizeBytes = matchedAsset.optLong("size", 0L),
-                        releaseNotes = json.optString("body", "").trim(),
-                    ),
+                        releaseNotes = json.optString("body", ""),
+                    )
+                }
+
+                if (bestEligibleRelease != null) {
+                    return@withContext UpdateCheckResult.UpdateAvailable(bestEligibleRelease)
+                }
+                if (bestEligibleMissingAssetTag != null) {
+                    return@withContext UpdateCheckResult.Error(
+                        "Update $bestEligibleMissingAssetTag available, but no ${if (isTv) "TV" else "Phone"} APK asset found.",
+                    )
+                }
+                UpdateCheckResult.UpToDate(
+                    currentVersion = BuildConfig.VERSION_NAME,
+                    latestTag = bestObservedTag,
                 )
             } finally {
                 conn.disconnect()
@@ -313,5 +379,25 @@ object AppUpdater {
             part.takeWhile { it.isDigit() }.toIntOrNull() ?: 0
         }
         return coreParts to preStr
+    }
+
+    internal fun isReleaseEligible(
+        remoteVersion: String,
+        localVersion: String,
+        isPrerelease: Boolean,
+        includeMinor: Boolean,
+        includeBeta: Boolean,
+    ): Boolean {
+        val (rCore, rPre) = splitVersion(remoteVersion)
+        val (lCore, _) = splitVersion(localVersion)
+        val effectivePrerelease = isPrerelease || rPre.isNotEmpty()
+        if (effectivePrerelease && !includeBeta) return false
+        if (compareSemver(remoteVersion, localVersion) <= 0) return false
+        if (!effectivePrerelease && !includeMinor) {
+            val rMajor = rCore.getOrElse(0) { 0 }
+            val lMajor = lCore.getOrElse(0) { 0 }
+            if (rMajor <= lMajor) return false
+        }
+        return true
     }
 }

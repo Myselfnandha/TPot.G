@@ -593,6 +593,8 @@ class SettingsFragment : Fragment() {
 
         suppressingListeners = true
         binding.switchAutoCheckUpdates.isChecked = AppUpdater.isAutoCheckEnabled(ctx)
+        binding.switchMinorUpdates.isChecked = AppUpdater.isMinorUpdatesEnabled(ctx)
+        binding.switchBetaUpdates.isChecked = AppUpdater.isBetaUpdatesEnabled(ctx)
         suppressingListeners = false
 
         binding.switchAutoCheckUpdates.setOnCheckedChangeListener { _, isChecked ->
@@ -603,6 +605,18 @@ class SettingsFragment : Fragment() {
                 if (isChecked) "Auto-check updates enabled" else "Auto-check updates disabled",
                 Snackbar.LENGTH_SHORT,
             ).show()
+        }
+
+        binding.switchMinorUpdates.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressingListeners) return@setOnCheckedChangeListener
+            AppUpdater.setMinorUpdatesEnabled(requireContext(), isChecked)
+            runUpdateCheck(userInitiated = isChecked)
+        }
+
+        binding.switchBetaUpdates.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressingListeners) return@setOnCheckedChangeListener
+            AppUpdater.setBetaUpdatesEnabled(requireContext(), isChecked)
+            runUpdateCheck(userInitiated = isChecked)
         }
 
         binding.btnCheckUpdates.setOnClickListener {

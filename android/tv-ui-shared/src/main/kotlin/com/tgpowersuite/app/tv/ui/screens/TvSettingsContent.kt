@@ -120,11 +120,15 @@ fun TvSettingsContent(
     onSaveCompletedChange: (Boolean) -> Unit = {},
     appVersion: String = "—",
     autoUpdateEnabled: Boolean = true,
+    minorUpdatesEnabled: Boolean = false,
+    betaUpdatesEnabled: Boolean = false,
     updateStatusText: String = "Ready",
     availableUpdateTag: String? = null,
     availableUpdateNotes: String? = null,
     updateDownloadPercent: Int? = null,
     onToggleAutoUpdate: (Boolean) -> Unit = {},
+    onToggleMinorUpdates: (Boolean) -> Unit = {},
+    onToggleBetaUpdates: (Boolean) -> Unit = {},
     onCheckForUpdates: () -> Unit = {},
     onDownloadAndInstallUpdate: () -> Unit = {},
 ) {
@@ -654,6 +658,28 @@ fun TvSettingsContent(
                                             compact = true,
                                         )
                                     }
+                                }
+                                SettingsDivider()
+                                SettingsRow(
+                                    title = "Minor updates",
+                                    description = "Include stable minor & patch updates (default is major updates only).",
+                                ) {
+                                    Switch(
+                                        checked = minorUpdatesEnabled,
+                                        onCheckedChange = onToggleMinorUpdates,
+                                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = p.accent),
+                                    )
+                                }
+                                SettingsDivider()
+                                SettingsRow(
+                                    title = "Beta-testing updates",
+                                    description = "Include pre-release and beta builds.",
+                                ) {
+                                    Switch(
+                                        checked = betaUpdatesEnabled,
+                                        onCheckedChange = onToggleBetaUpdates,
+                                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = p.accent),
+                                    )
                                 }
                                 if (availableUpdateTag != null) {
                                     SettingsDivider()

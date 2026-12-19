@@ -129,15 +129,26 @@ async def test_check_for_update_and_ttl_cache(monkeypatch):
     mock_client.__aexit__ = AsyncMock(return_value=False)
 
     with patch("app.services.updater.httpx.AsyncClient", return_value=mock_client):
-        res1 = await updater.check_for_update(force=False)
-        res2 = await updater.check_for_update(force=False)
-        assert mock_client.get.call_count == 1
+        res_default = await updater.check_for_update(force=False)
+        assert res_default["update_available"] is False
+
+        res1 = await updater.check_for_update(force=False, include_minor=True)
+        res2 = await updater.check_for_update(force=False, include_minor=True)
+        assert mock_client.get.call_count == 2
         assert res1["update_available"] is True
         assert res1["latest_version"] == "1.2.0"
         assert res2["latest_version"] == "1.2.0"
 
-        await updater.check_for_update(force=True)
-        assert mock_client.get.call_count == 2
+        await updater.check_for_update(force=True, include_minor=True)
+        assert mock_client.get.call_count == 3
+
+
+def test_release_channel_eligibility():
+    assert updater.is_release_eligible("v2.0.0", "1.1.0", is_prerelease=False, include_minor=False, include_beta=False) is True
+    assert updater.is_release_eligible("v1.2.0", "1.1.0", is_prerelease=False, include_minor=False, include_beta=False) is False
+    assert updater.is_release_eligible("v1.2.0", "1.1.0", is_prerelease=False, include_minor=True, include_beta=False) is True
+    assert updater.is_release_eligible("v2.0.0-beta.1", "1.1.0", is_prerelease=True, include_minor=False, include_beta=False) is False
+    assert updater.is_release_eligible("v2.0.0-beta.1", "1.1.0", is_prerelease=True, include_minor=False, include_beta=True) is True
 
 
 @pytest.mark.asyncio

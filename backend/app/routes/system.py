@@ -175,14 +175,42 @@ async def get_rust_telemetry():
 
 
 @router.get("/update/check", dependencies=[Depends(verify_auth)])
-async def check_system_update(force: bool = Query(False)):
+async def check_system_update(
+    force: bool = Query(False),
+    include_minor: Optional[bool] = Query(None),
+    include_beta: Optional[bool] = Query(None),
+):
     """Checks GitHub Releases for a newer application version."""
     import httpx
     from app.services.updater import check_for_update
     try:
-        return await check_for_update(force=force)
+        return await check_for_update(
+            force=force,
+            include_minor=include_minor,
+            include_beta=include_beta,
+        )
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail=f"Failed to query GitHub releases: {exc}")
+
+
+@router.get("/update/preferences", dependencies=[Depends(verify_auth)])
+async def get_system_update_preferences():
+    """Returns persisted update channel preferences."""
+    from app.services.updater import get_update_preferences
+    return get_update_preferences()
+
+
+@router.post("/update/preferences")
+async def update_system_update_preferences(
+    payload: Dict[str, Any],
+    _auth=Depends(verify_admin_auth),
+):
+    """Updates persisted update channel preferences (admin only)."""
+    from app.services.updater import set_update_preferences
+    return set_update_preferences(
+        include_minor=payload.get("include_minor") if "include_minor" in payload else None,
+        include_beta=payload.get("include_beta") if "include_beta" in payload else None,
+    )
 
 
 @router.post("/update/install")

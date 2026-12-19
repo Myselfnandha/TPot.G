@@ -217,6 +217,12 @@ export const SettingsView: React.FC = () => {
   const [autoCheckUpdates, setAutoCheckUpdates] = useState<boolean>(() => {
     return readStorage('tg_auto_check_updates', 'true') !== 'false';
   });
+  const [includeMinorUpdates, setIncludeMinorUpdates] = useState<boolean>(() => {
+    return readStorage('tg_update_minor', 'false') === 'true';
+  });
+  const [includeBetaUpdates, setIncludeBetaUpdates] = useState<boolean>(() => {
+    return readStorage('tg_update_beta', 'false') === 'true';
+  });
   const [updateInfo, setUpdateInfo] = useState<AppUpdateCheckResponse | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
@@ -285,7 +291,11 @@ export const SettingsView: React.FC = () => {
     await Promise.all([loadSecondaryAuth(), refreshAuth()]);
   };
 
-  const loadUpdateCheck = async (force = false) => {
+  const loadUpdateCheck = async (
+    force = false,
+    minorOverride?: boolean,
+    betaOverride?: boolean,
+  ) => {
     if (checkingUpdate) return;
     setCheckingUpdate(true);
     setUpdateError(null);
@@ -293,7 +303,11 @@ export const SettingsView: React.FC = () => {
       setInstallResult(null);
     }
     try {
-      const res = await api.checkAppUpdate(force);
+      const res = await api.checkAppUpdate(
+        force,
+        minorOverride ?? includeMinorUpdates,
+        betaOverride ?? includeBetaUpdates,
+      );
       setUpdateInfo(res);
       if (res.error) {
         setUpdateError(res.error);
@@ -335,6 +349,28 @@ export const SettingsView: React.FC = () => {
     if (enabled && !updateInfo) {
       void loadUpdateCheck(false);
     }
+  };
+
+  const handleToggleMinorUpdates = async (enabled: boolean) => {
+    setIncludeMinorUpdates(enabled);
+    writeStorage('tg_update_minor', enabled ? 'true' : 'false');
+    try {
+      await api.setUpdatePreferences({ include_minor: enabled });
+    } catch {
+      // Local preference still forwarded via query params
+    }
+    void loadUpdateCheck(enabled, enabled, includeBetaUpdates);
+  };
+
+  const handleToggleBetaUpdates = async (enabled: boolean) => {
+    setIncludeBetaUpdates(enabled);
+    writeStorage('tg_update_beta', enabled ? 'true' : 'false');
+    try {
+      await api.setUpdatePreferences({ include_beta: enabled });
+    } catch {
+      // Local preference still forwarded via query params
+    }
+    void loadUpdateCheck(enabled, includeMinorUpdates, enabled);
   };
 
   const handleInstallUpdate = async () => {
@@ -1538,6 +1574,37 @@ export const SettingsView: React.FC = () => {
                       <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
                       <span>{checkingUpdate ? 'Checking...' : 'Check for updates'}</span>
                     </Button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <div className="flex items-center justify-between gap-3 rounded-xl border border-border/60 bg-background/40 px-3.5 py-2.5">
+                    <div className="space-y-0.5">
+                      <div className="text-xs font-medium text-foreground">Minor updates</div>
+                      <div className="text-[11px] text-foreground/70">
+                        Include stable minor &amp; patch releases (default: major only).
+                      </div>
+                    </div>
+                    <Switch
+                      aria-label="Include minor updates"
+                      checked={includeMinorUpdates}
+                      onCheckedChange={(v) => void handleToggleMinorUpdates(v)}
+                      className="cursor-pointer"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-3 rounded-xl border border-border/60 bg-background/40 px-3.5 py-2.5">
+                    <div className="space-y-0.5">
+                      <div className="text-xs font-medium text-foreground">Beta-testing updates</div>
+                      <div className="text-[11px] text-foreground/70">
+                        Include pre-release and beta builds.
+                      </div>
+                    </div>
+                    <Switch
+                      aria-label="Include beta updates"
+                      checked={includeBetaUpdates}
+                      onCheckedChange={(v) => void handleToggleBetaUpdates(v)}
+                      className="cursor-pointer"
+                    />
                   </div>
                 </div>
 
