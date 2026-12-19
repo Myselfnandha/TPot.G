@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import com.tgpowersuite.app.TgPowerApp
 import com.tgpowersuite.app.core.CoreMessage
+import com.tgpowersuite.app.core.TelemetryClient
 import com.tgpowersuite.app.data.LocalDbHelper
 import com.tgpowersuite.app.service.StreamingForegroundService
 import com.tgpowersuite.app.tv.ui.models.TvContinueItem
@@ -48,7 +49,7 @@ private object AndroidTvChatPhotoCache {
 fun TvCinemaScreen(
     isVisible: Boolean = true,
     onPlayMedia3: (TvPlayerRequest) -> Unit,
-    onPlayExternalVlc: (CoreMessage, String) -> Unit,
+    onPlayExternalVlc: (CoreMessage, String, Long) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -228,6 +229,12 @@ fun TvCinemaScreen(
                     }
                 }
                 val stream = streamResult.getOrElse { err ->
+                    TelemetryClient.track(
+                        context = context,
+                        event = "stream_error",
+                        player = if (useVlc) "vlc" else "media3",
+                        errorCode = err::class.java.simpleName,
+                    )
                     android.util.Log.e(
                         "TvCinemaScreen",
                         "getStreamUrl failed for chat=${msg.chatId} msg=${msg.messageId}",
@@ -240,8 +247,13 @@ fun TvCinemaScreen(
                     ).show()
                     return@launch
                 }
+                TelemetryClient.track(
+                    context = context,
+                    event = "stream_start",
+                    player = if (useVlc) "vlc" else "media3",
+                )
                 if (useVlc) {
-                    onPlayExternalVlc(msg, stream.url)
+                    onPlayExternalVlc(msg, stream.url, resumeMs)
                 } else {
                     onPlayMedia3(
                         TvPlayerRequest(

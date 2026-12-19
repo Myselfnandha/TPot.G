@@ -1,8 +1,13 @@
 package com.tgpowersuite.app.tv.ui.player
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.net.Uri
+import android.os.Bundle
 import android.view.KeyEvent
 import android.view.ViewGroup
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
@@ -55,6 +60,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -97,6 +103,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.ui.PlayerView
 import com.tgpowersuite.app.TgPowerApp
+import com.tgpowersuite.app.core.TelemetryClient
 import com.tgpowersuite.app.tv.ui.components.TvActionButton
 import com.tgpowersuite.app.tv.ui.components.TvPrimaryButton
 import com.tgpowersuite.app.tv.ui.components.TvSecondaryButton
@@ -117,6 +124,43 @@ data class TvPlayerRequest(
     val mimeType: String? = null,
 )
 
+val TvPlayerRequestSaver: Saver<TvPlayerRequest?, Bundle> = Saver(
+    save = { req ->
+        Bundle().apply {
+            if (req != null) {
+                putBoolean("has_req", true)
+                putString("title", req.title)
+                putString("streamUrl", req.streamUrl)
+                putLong("chatId", req.chatId)
+                putLong("messageId", req.messageId)
+                putInt("durationSec", req.durationSec)
+                putLong("resumePositionMs", req.resumePositionMs)
+                putLong("fileSize", req.fileSize)
+                putString("mimeType", req.mimeType)
+            }
+        }
+    },
+    restore = { bundle ->
+        if (!bundle.getBoolean("has_req", false)) return@Saver null
+        TvPlayerRequest(
+            title = bundle.getString("title") ?: return@Saver null,
+            streamUrl = bundle.getString("streamUrl") ?: return@Saver null,
+            chatId = bundle.getLong("chatId"),
+            messageId = bundle.getLong("messageId"),
+            durationSec = bundle.getInt("durationSec"),
+            resumePositionMs = bundle.getLong("resumePositionMs"),
+            fileSize = bundle.getLong("fileSize"),
+            mimeType = bundle.getString("mimeType"),
+        )
+    },
+)
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
 private data class TrackOption(
     val label: String,
     val group: Tracks.Group,
@@ -129,10 +173,18 @@ private data class TrackOption(
 fun TvPlayerScreen(
     request: TvPlayerRequest,
     onClose: () -> Unit,
-    onOpenExternalVlc: () -> Unit,
+    onOpenExternalVlc: (Long) -> Unit,
 ) {
     val context = LocalContext.current
     val p = LocalTPotPalette.current
+
+    DisposableEffect(context) {
+        val window = context.findActivity()?.window
+        window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        onDispose {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
 
     var playbackError by remember { mutableStateOf<String?>(null) }
 
@@ -153,6 +205,7 @@ fun TvPlayerScreen(
         val savedSubCodes = resolvePrefLangCodes(savedSubLabel)
 
         ExoPlayer.Builder(context)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory, extractorsFactory))
             .build()
             .apply {
@@ -248,6 +301,12 @@ fun TvPlayerScreen(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                TelemetryClient.track(
+                    context = context,
+                    event = "player_error",
+                    player = "media3",
+                    errorCode = error.errorCodeName,
+                )
                 playbackError = error.localizedMessage ?: "Playback failed (${error.errorCodeName})"
                 hudVisible = true
             }
@@ -376,6 +435,7 @@ fun TvPlayerScreen(
         AndroidView(
             factory = { ctx ->
                 PlayerView(ctx).apply {
+                    keepScreenOn = true
                     useController = false
                     isFocusable = false
                     isFocusableInTouchMode = false
@@ -460,8 +520,9 @@ fun TvPlayerScreen(
                         onClick = {
                             hudInteractionTick++
                             saveProgressNow()
+                            val posMs = player.currentPosition.coerceAtLeast(0L)
                             player.pause()
-                            onOpenExternalVlc()
+                            onOpenExternalVlc(posMs)
                         },
                         compact = true,
                     )

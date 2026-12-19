@@ -26,6 +26,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -37,7 +38,9 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import com.tgpowersuite.app.core.AppUpdater
+import com.tgpowersuite.app.core.CoreMedia
 import com.tgpowersuite.app.core.CoreMessage
+import com.tgpowersuite.app.core.TelemetryClient
 import com.tgpowersuite.app.service.ExternalPlayerLauncher
 import com.tgpowersuite.app.service.PlaybackContext
 import com.tgpowersuite.app.service.StreamingForegroundService
@@ -48,6 +51,7 @@ import com.tgpowersuite.app.tv.ui.components.TvNavTab
 import com.tgpowersuite.app.tv.ui.components.TvTopHeader
 import com.tgpowersuite.app.tv.ui.components.TvUpdatePromptDialog
 import com.tgpowersuite.app.tv.ui.player.TvPlayerRequest
+import com.tgpowersuite.app.tv.ui.player.TvPlayerRequestSaver
 import com.tgpowersuite.app.tv.ui.player.TvPlayerScreen
 import com.tgpowersuite.app.tv.ui.screens.TvCinemaScreen
 import com.tgpowersuite.app.tv.ui.screens.TvDashboardScreen
@@ -93,6 +97,18 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) {
+            TelemetryClient.track(this, "app_open")
+        }
+        if (savedInstanceState != null && savedInstanceState.containsKey(KEY_VLC_MESSAGE_ID)) {
+            pendingVlcContext = PlaybackContext(
+                chatId = savedInstanceState.getLong(KEY_VLC_CHAT_ID),
+                messageId = savedInstanceState.getLong(KEY_VLC_MESSAGE_ID),
+                title = savedInstanceState.getString(KEY_VLC_TITLE, ""),
+                filename = savedInstanceState.getString(KEY_VLC_FILENAME, ""),
+                knownDurationMs = savedInstanceState.getLong(KEY_VLC_DURATION_MS, 0L),
+            )
+        }
         WindowCompat.setDecorFitsSystemWindows(window, false)
         if (sessionVm.gateState.value !is GateState.Ready) {
             sessionVm.evaluateStartupGate()
@@ -145,7 +161,9 @@ class MainActivity : ComponentActivity() {
                         .getOrDefault(TvNavTab.CINEMA),
                 )
             }
-            var playerRequest by remember { mutableStateOf<TvPlayerRequest?>(null) }
+            var playerRequest by rememberSaveable(stateSaver = TvPlayerRequestSaver) {
+                mutableStateOf<TvPlayerRequest?>(null)
+            }
             var failedCount by remember { mutableIntStateOf(0) }
 
             LaunchedEffect(svcState.activeTransfers.size) {
@@ -157,7 +175,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            fun launchVlc(msg: CoreMessage, streamUrl: String) {
+            fun launchVlc(msg: CoreMessage, streamUrl: String, resumePositionMs: Long = 0L) {
                 val title = msg.media?.filename?.takeIf { it.isNotBlank() } ?: msg.text.ifBlank { "Video #${msg.messageId}" }
                 val pbCtx = PlaybackContext(
                     chatId = msg.chatId,
@@ -175,6 +193,7 @@ class MainActivity : ComponentActivity() {
                         chatId = msg.chatId,
                         messageId = msg.messageId,
                         durationSec = msg.media?.durationSecs ?: 0,
+                        resumePositionMs = resumePositionMs,
                         fileSize = msg.media?.sizeBytes ?: 0L,
                         mimeType = msg.media?.mimeType,
                     )
@@ -186,6 +205,7 @@ class MainActivity : ComponentActivity() {
                         streamUrl = streamUrl,
                         playback = pbCtx,
                         mimeType = msg.media?.mimeType,
+                        resumePositionMs = resumePositionMs,
                         targetPackage = players.first().packageName,
                     )
                 }
@@ -261,12 +281,12 @@ class MainActivity : ComponentActivity() {
                                             .fillMaxSize()
                                             .zIndex(if (isCinemaActive) 1f else 0f)
                                             .alpha(if (isCinemaActive) 1f else 0f)
-                                            .focusProperties { canFocus = isCinemaActive },
+                                            .focusProperties { canFocus = isCinemaActive && activePlayer == null },
                                     ) {
                                         TvCinemaScreen(
                                             isVisible = isCinemaActive && activePlayer == null,
                                             onPlayMedia3 = { playerRequest = it },
-                                            onPlayExternalVlc = { msg, url -> launchVlc(msg, url) },
+                                            onPlayExternalVlc = { msg, url, resumeMs -> launchVlc(msg, url, resumeMs) },
                                         )
                                     }
                                     if (activeTab == TvNavTab.DASHBOARD) {
@@ -341,25 +361,6 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
-                    if (activePlayer != null) {
-                        TvPlayerScreen(
-                            request = activePlayer,
-                            onClose = { playerRequest = null },
-                            onOpenExternalVlc = {
-                                val fakeMsg = CoreMessage(
-                                    chatId = activePlayer.chatId,
-                                    messageId = activePlayer.messageId,
-                                    senderName = "",
-                                    text = activePlayer.title,
-                                    date = 0L,
-                                    links = emptyList(),
-                                    media = null,
-                                )
-                                playerRequest = null
-                                launchVlc(fakeMsg, activePlayer.streamUrl)
-                            },
-                        )
-                    }
                         }
                     }
                     if (useWideCanvas) {
@@ -369,8 +370,51 @@ class MainActivity : ComponentActivity() {
                     } else {
                         renderContent()
                     }
+                    if (activePlayer != null) {
+                        TvPlayerScreen(
+                            request = activePlayer,
+                            onClose = { playerRequest = null },
+                            onOpenExternalVlc = { resumeMs ->
+                                val fakeMsg = CoreMessage(
+                                    chatId = activePlayer.chatId,
+                                    messageId = activePlayer.messageId,
+                                    senderName = "",
+                                    text = activePlayer.title,
+                                    date = 0L,
+                                    links = emptyList(),
+                                    media = CoreMedia(
+                                        kind = "video",
+                                        filename = activePlayer.title,
+                                        mimeType = activePlayer.mimeType ?: "",
+                                        sizeBytes = activePlayer.fileSize,
+                                        durationSecs = activePlayer.durationSec,
+                                        width = 0,
+                                        height = 0,
+                                        dcId = 0,
+                                        docId = 0L,
+                                        accessHash = 0L,
+                                        fileRefB64 = "",
+                                        hasThumb = false,
+                                    ),
+                                )
+                                playerRequest = null
+                                launchVlc(fakeMsg, activePlayer.streamUrl, resumeMs)
+                            },
+                        )
+                    }
                 }
             }
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        pendingVlcContext?.let { ctx ->
+            outState.putLong(KEY_VLC_CHAT_ID, ctx.chatId)
+            outState.putLong(KEY_VLC_MESSAGE_ID, ctx.messageId)
+            outState.putString(KEY_VLC_TITLE, ctx.title)
+            outState.putString(KEY_VLC_FILENAME, ctx.filename)
+            outState.putLong(KEY_VLC_DURATION_MS, ctx.knownDurationMs)
         }
     }
 
@@ -386,5 +430,13 @@ class MainActivity : ComponentActivity() {
                 notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
+    }
+
+    companion object {
+        private const val KEY_VLC_CHAT_ID = "pending_vlc_chat_id"
+        private const val KEY_VLC_MESSAGE_ID = "pending_vlc_message_id"
+        private const val KEY_VLC_TITLE = "pending_vlc_title"
+        private const val KEY_VLC_FILENAME = "pending_vlc_filename"
+        private const val KEY_VLC_DURATION_MS = "pending_vlc_duration_ms"
     }
 }

@@ -11,6 +11,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.tgpowersuite.app.TgPowerApp
 import com.tgpowersuite.app.core.AppUpdater
+import com.tgpowersuite.app.core.TelemetryClient
 import com.tgpowersuite.app.tv.ui.theme.TPotThemeMode
 import com.tgpowersuite.app.ui.MainSessionViewModel
 import kotlinx.coroutines.Dispatchers
@@ -38,6 +39,7 @@ fun TvSettingsScreen(
     var autoUpdateEnabled by remember { mutableStateOf(AppUpdater.isAutoCheckEnabled(context)) }
     var minorUpdatesEnabled by remember { mutableStateOf(AppUpdater.isMinorUpdatesEnabled(context)) }
     var betaUpdatesEnabled by remember { mutableStateOf(AppUpdater.isBetaUpdatesEnabled(context)) }
+    var telemetryEnabled by remember { mutableStateOf(TelemetryClient.isEnabled(context)) }
     var updateStatusText by remember { mutableStateOf("Tap Check for updates") }
     var pendingRelease by remember { mutableStateOf<AppUpdater.ReleaseInfo?>(null) }
     var updateDownloadPct by remember { mutableStateOf<Int?>(null) }
@@ -121,6 +123,11 @@ fun TvSettingsScreen(
                     }
                 }
             }
+        },
+        telemetryEnabled = telemetryEnabled,
+        onToggleTelemetry = { enabled ->
+            telemetryEnabled = enabled
+            TelemetryClient.setEnabled(context, enabled)
         },
         onCheckForUpdates = {
             scope.launch {

@@ -40,7 +40,9 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -71,15 +73,21 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusManager
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -88,7 +96,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -96,6 +112,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.tgpowersuite.app.tv.ui.components.TvActionButton
 import com.tgpowersuite.app.tv.ui.components.TvBadge
 import com.tgpowersuite.app.tv.ui.components.TvDpadTextField
@@ -211,6 +228,11 @@ fun TvCinemaContent(
     var selectedSeasonNum by remember { mutableStateOf(initialSeasonNum) }
     var selectedYearLabel by remember { mutableStateOf(initialYearLabel) }
 
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val firstMediaPlayFocus = remember { FocusRequester() }
+    var pendingFocusToGrid by remember { mutableStateOf(false) }
+
     val filteredVideos = remember(videos, filter, sort, searchQuery) {
         val q = searchQuery.trim().lowercase(Locale.US)
         val base = videos.filter { item ->
@@ -226,6 +248,17 @@ fun TvCinemaContent(
             TvCinemaSort.NEWEST -> base.sortedByDescending { it.dateEpoch }
             TvCinemaSort.SIZE -> base.sortedByDescending { it.sizeBytes }
             TvCinemaSort.NAME -> base.sortedBy { it.title.lowercase(Locale.US) }
+        }
+    }
+
+    LaunchedEffect(pendingFocusToGrid, loading, filteredVideos) {
+        if (!pendingFocusToGrid) return@LaunchedEffect
+        withFrameNanos { }
+        if (!loading && filteredVideos.isNotEmpty()) {
+            runCatching { firstMediaPlayFocus.requestFocus() }
+            pendingFocusToGrid = false
+        } else if (!loading) {
+            pendingFocusToGrid = false
         }
     }
 
@@ -304,6 +337,7 @@ fun TvCinemaContent(
                                 )
                                 Box(
                                     modifier = Modifier
+                                        .zIndex(if (tabFocused) 1f else 0f)
                                         .scale(tabScale)
                                         .clip(RoundedCornerShape(TvTokens.PillRadius))
                                         .background(
@@ -373,7 +407,7 @@ fun TvCinemaContent(
                                         singleLine = true,
                                         textStyle = TextStyle(color = p.textPrimary, fontSize = 12.sp),
                                         cursorBrush = SolidColor(p.accentBright),
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier.fillMaxWidth().dpadTextFieldNav(focusManager, keyboard),
                                     )
                                 }
                                 TvIconButton(
@@ -443,7 +477,7 @@ fun TvCinemaContent(
                                         singleLine = true,
                                         textStyle = TextStyle(color = p.textPrimary, fontSize = 12.sp),
                                         cursorBrush = SolidColor(p.accentBright),
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier.fillMaxWidth().dpadTextFieldNav(focusManager, keyboard),
                                     )
                                 }
                                 TvIconButton(
@@ -585,7 +619,7 @@ fun TvCinemaContent(
                                         singleLine = true,
                                         textStyle = TextStyle(color = p.textPrimary, fontSize = 12.sp),
                                         cursorBrush = SolidColor(p.accentBright),
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier.fillMaxWidth().dpadTextFieldNav(focusManager, keyboard),
                                     )
                                 }
                                 TvIconButton(
@@ -771,7 +805,7 @@ fun TvCinemaContent(
                                     singleLine = true,
                                     textStyle = TextStyle(color = p.textPrimary, fontSize = 12.sp),
                                     cursorBrush = SolidColor(p.accentBright),
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier.fillMaxWidth().dpadTextFieldNav(focusManager, keyboard),
                                 )
                             }
                             val clearInteraction = remember { MutableInteractionSource() }
@@ -780,6 +814,7 @@ fun TvCinemaContent(
                             Box(
                                 modifier = Modifier
                                     .size(24.dp)
+                                    .zIndex(if (clearFocused) 1f else 0f)
                                     .scale(if (clearPressed) TvTokens.PressScale else if (clearFocused) TvTokens.FocusScale else 1f)
                                     .clip(RoundedCornerShape(TvTokens.ButtonRadiusSmall))
                                     .border(
@@ -819,6 +854,7 @@ fun TvCinemaContent(
                             Box(
                                 modifier = Modifier
                                     .height(24.dp)
+                                    .zIndex(if (chipFocused) 1f else 0f)
                                     .scale(if (chipPressed) TvTokens.PressScale else if (chipFocused) TvTokens.FocusScale else 1f)
                                     .clip(RoundedCornerShape(TvTokens.PillRadius))
                                     .background(if (selected) p.accent else p.bgRoot.copy(alpha = 0.55f))
@@ -861,6 +897,7 @@ fun TvCinemaContent(
                                     selected = isSelected,
                                     onClick = {
                                         onSelectChat(resolvedSavedChatId, savedDialog?.title ?: "Saved Messages")
+                                        pendingFocusToGrid = true
                                         if (isCompact) {
                                             showChatDock = false
                                             onToggleChatDock(false)
@@ -917,10 +954,19 @@ fun TvCinemaContent(
                             val interaction = remember { MutableInteractionSource() }
                             val focused by interaction.collectIsFocusedAsState()
                             val pressed by interaction.collectIsPressedAsState()
+                            val rowScale by animateFloatAsState(
+                                targetValue = when {
+                                    pressed -> TvTokens.PressScale
+                                    focused -> TvTokens.FocusScale
+                                    else -> 1f
+                                },
+                                label = "dockDialogRowScale",
+                            )
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .scale(if (pressed) TvTokens.PressScale else 1f)
+                                    .zIndex(if (focused) 1f else 0f)
+                                    .scale(rowScale)
                                     .clip(RoundedCornerShape(TvTokens.CardRadiusSmall))
                                     .background(
                                         when {
@@ -942,6 +988,7 @@ fun TvCinemaContent(
                                     )
                                     .clickable(interactionSource = interaction, indication = null) {
                                         onSelectChat(dlg.chatId, dlg.title)
+                                        pendingFocusToGrid = true
                                         if (isCompact) {
                                             showChatDock = false
                                             onToggleChatDock(false)
@@ -1099,6 +1146,7 @@ fun TvCinemaContent(
                                                 onPlayVlc = { onPlayVlc(it, 0L) },
                                                 onDownload = onDownload,
                                                 thumbProvider = thumbProvider,
+                                                firstPlayFocusRequester = firstMediaPlayFocus,
                                             )
                                         }
                                     }
@@ -1146,6 +1194,7 @@ fun TvCinemaContent(
                                                     onPlayVlc = { onPlayVlc(it, 0L) },
                                                     onDownload = onDownload,
                                                     thumbProvider = thumbProvider,
+                                                    firstPlayFocusRequester = firstMediaPlayFocus,
                                                 )
                                             }
                                         }
@@ -1179,6 +1228,7 @@ fun TvCinemaContent(
                                                 onPlayVlc = { onPlayVlc(it, 0L) },
                                                 onDownload = onDownload,
                                                 thumbProvider = thumbProvider,
+                                                firstPlayFocusRequester = firstMediaPlayFocus,
                                             )
                                         }
                                     }
@@ -1212,6 +1262,7 @@ fun TvCinemaContent(
                                                     onPlayVlc = { onPlayVlc(it, 0L) },
                                                     onDownload = onDownload,
                                                     thumbProvider = thumbProvider,
+                                                    firstPlayFocusRequester = firstMediaPlayFocus,
                                                 )
                                             }
                                         }
@@ -1229,13 +1280,13 @@ fun TvCinemaContent(
                                     verticalArrangement = Arrangement.spacedBy(12.dp),
                                     modifier = Modifier.fillMaxSize(),
                                 ) {
-                                    items(bentoRows, key = { row -> row.joinToString("_") { "${it.first.first}_${it.second}" } }) { bentoRow ->
+                                    itemsIndexed(bentoRows, key = { _, row -> row.joinToString("_") { "${it.first.first}_${it.second}" } }) { rowIdx, bentoRow ->
                                         val usedCols = bentoRow.sumOf { it.second }
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                                         ) {
-                                            bentoRow.forEach { (group, groupSpan) ->
+                                            bentoRow.forEachIndexed { groupIdx, (group, groupSpan) ->
                                                 val (dateLabel, dateSubtitle, itemsInGroup) = group
                                                 Column(
                                                     modifier = Modifier
@@ -1256,12 +1307,13 @@ fun TvCinemaContent(
                                                             Text(dateSubtitle, color = p.textMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
                                                         }
                                                     }
-                                                    itemsInGroup.chunked(groupSpan).forEach { rowItems ->
+                                                    itemsInGroup.chunked(groupSpan).forEachIndexed { chunkIdx, rowItems ->
                                                         Row(
                                                             modifier = Modifier.fillMaxWidth(),
                                                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                                                         ) {
-                                                            rowItems.forEach { item ->
+                                                            rowItems.forEachIndexed { itemIdx, item ->
+                                                                val isFirst = rowIdx == 0 && groupIdx == 0 && chunkIdx == 0 && itemIdx == 0
                                                                 Box(modifier = Modifier.weight(1f)) {
                                                                     TvCinemaMediaCard(
                                                                         item = item,
@@ -1270,6 +1322,7 @@ fun TvCinemaContent(
                                                                         onPlay = { onPlay(item, 0L) },
                                                                         onPlayVlc = { onPlayVlc(item, 0L) },
                                                                         onDownload = { onDownload(item) },
+                                                                        playFocusRequester = if (isFirst) firstMediaPlayFocus else null,
                                                                     )
                                                                 }
                                                             }
@@ -1356,6 +1409,7 @@ private fun CinemaCardsArea(
     onPlayVlc: (TvMediaItem) -> Unit,
     onDownload: (TvMediaItem) -> Unit,
     thumbProvider: @Composable (Long, Long) -> ImageBitmap?,
+    firstPlayFocusRequester: FocusRequester? = null,
 ) {
     val cols = if (isGrid) columns else 1
     LazyVerticalGrid(
@@ -1365,7 +1419,7 @@ private fun CinemaCardsArea(
         verticalArrangement = Arrangement.spacedBy(TvTokens.CardGap),
         modifier = Modifier.fillMaxSize(),
     ) {
-        items(videos, key = { "${it.chatId}_${it.messageId}" }) { item ->
+        itemsIndexed(videos, key = { _, it -> "${it.chatId}_${it.messageId}" }) { idx, item ->
             TvCinemaMediaCard(
                 item = item,
                 isGrid = isGrid,
@@ -1373,6 +1427,7 @@ private fun CinemaCardsArea(
                 onPlay = { onPlay(item) },
                 onPlayVlc = { onPlayVlc(item) },
                 onDownload = { onDownload(item) },
+                playFocusRequester = if (idx == 0) firstPlayFocusRequester else null,
             )
         }
     }
@@ -1386,6 +1441,7 @@ private fun TvCinemaMediaCard(
     onPlay: () -> Unit,
     onPlayVlc: () -> Unit,
     onDownload: () -> Unit,
+    playFocusRequester: FocusRequester? = null,
 ) {
     val p = LocalTPotPalette.current
     val ep = item.episodeInfo
@@ -1464,6 +1520,7 @@ private fun TvCinemaMediaCard(
                         onPlayVlc = onPlayVlc,
                         onDownload = onDownload,
                         isGrid = true,
+                        playFocusRequester = playFocusRequester,
                     )
                 }
             }
@@ -1482,6 +1539,7 @@ private fun TvCinemaMediaCard(
                     onPlayVlc = onPlayVlc,
                     onDownload = onDownload,
                     isGrid = false,
+                    playFocusRequester = playFocusRequester,
                 )
             }
         }
@@ -1494,6 +1552,7 @@ private fun CinemaCardActionButtons(
     onPlayVlc: () -> Unit,
     onDownload: () -> Unit,
     isGrid: Boolean,
+    playFocusRequester: FocusRequester? = null,
 ) {
     val p = LocalTPotPalette.current
     var menuOpen by remember { mutableStateOf(false) }
@@ -1507,7 +1566,8 @@ private fun CinemaCardActionButtons(
             icon = Icons.Rounded.PlayArrow,
             compact = true,
             onClick = onPlay,
-            modifier = if (isGrid) Modifier.weight(1f) else Modifier,
+            modifier = (if (isGrid) Modifier.weight(1f) else Modifier)
+                .then(if (playFocusRequester != null) Modifier.focusRequester(playFocusRequester) else Modifier),
         )
         TvActionButton(
             label = "VLC",
@@ -1540,6 +1600,28 @@ private fun CinemaCardActionButtons(
                 )
             }
         }
+    }
+}
+
+private fun Modifier.dpadTextFieldNav(
+    focusManager: FocusManager,
+    keyboard: SoftwareKeyboardController?,
+): Modifier = onPreviewKeyEvent { ev ->
+    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+    when (ev.key) {
+        Key.DirectionDown -> {
+            focusManager.moveFocus(FocusDirection.Down)
+            true
+        }
+        Key.DirectionUp -> {
+            focusManager.moveFocus(FocusDirection.Up)
+            true
+        }
+        Key.DirectionCenter, Key.Enter -> {
+            keyboard?.show()
+            false
+        }
+        else -> false
     }
 }
 
@@ -1677,6 +1759,7 @@ private fun CinemaViewSwitcher(
             Box(
                 modifier = Modifier
                     .size(30.dp)
+                    .zIndex(if (focused) 1f else 0f)
                     .scale(scale)
                     .clip(RoundedCornerShape(TvTokens.ButtonRadiusSmall))
                     .background(

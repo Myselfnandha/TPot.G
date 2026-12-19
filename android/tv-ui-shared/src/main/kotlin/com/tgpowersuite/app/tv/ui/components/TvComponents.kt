@@ -63,6 +63,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalDensity
@@ -124,8 +125,8 @@ private fun TvGlassInteractiveButton(
     val isInteractive = enabled && !loading
     val scale by animateFloatAsState(
         targetValue = when {
-            !isInteractive -> 1f
-            pressed -> TvTokens.PressScale
+            !enabled -> 1f
+            pressed && !loading -> TvTokens.PressScale
             focused -> TvTokens.FocusScale
             else -> 1f
         },
@@ -139,29 +140,29 @@ private fun TvGlassInteractiveButton(
 
     val targetBg = when {
         filled && pressed && isInteractive -> activeAccent.copy(alpha = 0.78f)
-        filled && focused && isInteractive -> activeAccent
+        filled && focused && enabled -> activeAccent
         filled -> activeAccent.copy(alpha = 0.88f)
         pressed && isInteractive -> p.bgSurfaceAlt.copy(alpha = 0.92f)
-        focused && isInteractive -> p.bgSurfaceAlt.copy(alpha = 0.90f)
+        focused && enabled -> p.bgSurfaceAlt.copy(alpha = 0.90f)
         else -> p.bgSurface.copy(alpha = unfilledGlassAlpha)
     }
     val bg by animateColorAsState(targetBg, label = "tvBtnBg")
 
     val borderColor = when {
-        focused && isInteractive && filled -> Color.White.copy(alpha = 0.94f)
-        focused && isInteractive -> if (p.isDark) Color.White.copy(alpha = 0.92f) else p.textPrimary
+        focused && enabled && filled -> if (p.isDark) Color.White.copy(alpha = 0.94f) else p.textPrimary
+        focused && enabled -> if (p.isDark) Color.White.copy(alpha = 0.92f) else p.textPrimary
         filled -> activeAccent.copy(alpha = 0.92f)
         accentColor != null -> accentColor.copy(alpha = 0.55f)
         else -> p.borderSubtle.copy(alpha = 0.85f)
     }
     val borderWidth = when {
-        focused && isInteractive && filled -> TvTokens.FocusRingWidthFilled
-        focused && isInteractive -> TvTokens.FocusRingWidth
+        focused && enabled && filled -> TvTokens.FocusRingWidthFilled
+        focused && enabled -> TvTokens.FocusRingWidth
         else -> TvTokens.BorderThin
     }
     val elevation = when {
-        focused && isInteractive && filled -> 12.dp
-        focused && isInteractive -> 8.dp
+        focused && enabled && filled -> 12.dp
+        focused && enabled -> 8.dp
         else -> 0.dp
     }
     val contentColor = when {
@@ -183,17 +184,20 @@ private fun TvGlassInteractiveButton(
     Surface(
         modifier = modifier
             .defaultMinSize(minHeight = minHeight)
+            .zIndex(if (focused && enabled) 1f else 0f)
             .scale(scale)
             .alpha(if (enabled) 1f else 0.48f)
             .clip(shape)
             .then(if (isInteractive) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
             .clickable(
-                enabled = isInteractive,
+                enabled = enabled,
                 interactionSource = interactionSource,
                 indication = ripple(color = if (filled) p.onAccent else p.accentBright),
                 onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onClick()
+                    if (!loading) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onClick()
+                    }
                 },
             ),
         shape = shape,
@@ -428,6 +432,7 @@ fun TvSurfaceCard(
 
     val clickMod = if (onClick != null) {
         Modifier
+            .zIndex(if (focused) 1f else 0f)
             .scale(scale)
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
     } else {
@@ -556,6 +561,7 @@ fun TvBrandLogo(
     )
     val mod = if (onClick != null) {
         Modifier
+            .zIndex(if (focused) 1f else 0f)
             .scale(scale)
             .clip(RoundedCornerShape(12.dp))
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)

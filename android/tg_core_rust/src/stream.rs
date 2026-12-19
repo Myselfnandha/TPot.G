@@ -61,6 +61,39 @@ pub struct StreamEngine {
     slot_rr: AtomicUsize,
 }
 
+const MAX_FETCH_ATTEMPTS: usize = 3;
+
+fn is_permanent_file_rpc_error(err_str: &str) -> bool {
+    err_str.contains("CHANNEL_PRIVATE")
+        || err_str.contains("CHAT_ID_INVALID")
+        || err_str.contains("PEER_ID_INVALID")
+        || err_str.contains("MSG_ID_INVALID")
+        || err_str.contains("LOCATION_INVALID")
+        || err_str.contains("FILE_ID_INVALID")
+}
+
+fn retry_backoff_duration(retry_round: usize) -> std::time::Duration {
+    std::time::Duration::from_millis(250u64.saturating_mul(1u64 << retry_round.min(3)))
+}
+
+async fn resolve_session_or_self_peer_ref(
+    session: &crate::session::FileSession,
+    self_user_id: Option<i64>,
+    chat_id: i64,
+    peer_id: PeerId,
+) -> Result<grammers_session::types::PeerRef, String> {
+    if let Some(r) = crate::session::resolve_session_peer_ref(session, chat_id).await? {
+        return Ok(r);
+    }
+    if self_user_id == Some(chat_id) {
+        if let Ok(Some(r)) = session.peer_ref(PeerId::self_user()).await {
+            return Ok(r);
+        }
+        return Ok(PeerId::self_user().to_ambient_ref());
+    }
+    Ok(peer_id.to_ambient_ref())
+}
+
 impl StreamEngine {
     pub fn new(
         ram_cache: Arc<RamRingCache>,
@@ -482,8 +515,9 @@ impl StreamEngine {
 
         let mut current_meta = meta.clone();
         let mut last_err = String::from("No accounts succeeded");
+        let total_attempts = ordered.len().max(MAX_FETCH_ATTEMPTS);
 
-        for attempt in 0..ordered.len().max(1) {
+        for attempt in 0..total_attempts {
             let slot = ordered[attempt % ordered.len()];
             let Some(slot_entry) = pool.get_slot(slot).await else {
                 continue;
@@ -525,7 +559,14 @@ impl StreamEngine {
                 .ensure_dc_authed(&client, slot, current_meta.dc_id, home_dc)
                 .await
             {
+                let in_backoff = e.contains("auth in backoff");
                 last_err = e;
+                if in_backoff && attempt + 1 >= ordered.len() {
+                    break;
+                }
+                if attempt + 1 < total_attempts && attempt + 1 >= ordered.len() {
+                    tokio::time::sleep(retry_backoff_duration(attempt + 1 - ordered.len())).await;
+                }
                 continue;
             }
 
@@ -643,17 +684,22 @@ impl StreamEngine {
                     } else if let Some(wait_secs) = extract_flood_wait_secs(&err_str) {
                         self.pacer.report_flood_wait(slot, wait_secs).await;
                         last_err = format!("FLOOD_WAIT_{wait_secs}: {err_str}");
-                    } else if slot > 0
-                        && (err_str.contains("CHANNEL_PRIVATE")
-                            || err_str.contains("CHAT_ID_INVALID")
-                            || err_str.contains("PEER_ID_INVALID")
-                            || err_str.contains("MSG_ID_INVALID")
-                            || err_str.contains("LOCATION_INVALID")
-                            || err_str.contains("FILE_ID_INVALID"))
-                    {
-                        pool.mark_chat_inaccessible(slot, current_meta.chat_id)
-                            .await;
+                        // Short FLOOD_WAIT (<= 5s) is retried after pacer's cooldown in wait_for_slot;
+                        // longer waits abort once all distinct slots have been tried.
+                        if wait_secs > 5 && attempt + 1 >= ordered.len() {
+                            break;
+                        }
+                        continue;
+                    } else if is_permanent_file_rpc_error(&err_str) {
+                        if slot > 0 {
+                            pool.mark_chat_inaccessible(slot, current_meta.chat_id)
+                                .await;
+                        }
                         last_err = err_str;
+                        if attempt + 1 >= ordered.len() {
+                            break;
+                        }
+                        continue;
                     } else {
                         last_err = err_str;
                     }
@@ -661,6 +707,10 @@ impl StreamEngine {
                 Err(_) => {
                     last_err = format!("GetFile timeout on slot {slot}");
                 }
+            }
+
+            if attempt + 1 < total_attempts && attempt + 1 >= ordered.len() {
+                tokio::time::sleep(retry_backoff_duration(attempt + 1 - ordered.len())).await;
             }
         }
 
@@ -682,10 +732,10 @@ impl StreamEngine {
             .ok_or_else(|| "Primary account not connected".to_string())?;
         let peer_id = PeerId::from_bot_api_dialog_id(chat_id)
             .ok_or_else(|| format!("Invalid chat_id: {chat_id}"))?;
-        let peer_ref = slot0
-            .resolve_cached_peer_ref(chat_id)
-            .await?
-            .unwrap_or_else(|| peer_id.to_ambient_ref());
+        let self_user_id = slot0.self_user_id().await;
+        let peer_ref =
+            resolve_session_or_self_peer_ref(&slot0.session, self_user_id, chat_id, peer_id)
+                .await?;
         let msgs = slot0
             .express_client
             .get_messages_by_id(peer_ref, &[message_id])
@@ -1013,5 +1063,67 @@ mod tests {
         engine.cleanup_account_semaphores(Some(0)).await;
         assert!(engine.account_semaphores.read().await.is_empty());
         assert!(engine.express_semaphores.read().await.is_empty());
+    }
+
+    #[test]
+    fn test_retry_backoff_and_permanent_rpc_classification() {
+        assert_eq!(
+            retry_backoff_duration(0),
+            std::time::Duration::from_millis(250)
+        );
+        assert_eq!(
+            retry_backoff_duration(1),
+            std::time::Duration::from_millis(500)
+        );
+        assert_eq!(
+            retry_backoff_duration(2),
+            std::time::Duration::from_millis(1000)
+        );
+        assert_eq!(
+            retry_backoff_duration(9),
+            std::time::Duration::from_millis(2000)
+        );
+
+        assert!(is_permanent_file_rpc_error("RpcError(400: MSG_ID_INVALID)"));
+        assert!(is_permanent_file_rpc_error("CHANNEL_PRIVATE"));
+        assert!(!is_permanent_file_rpc_error("GetFile timeout on slot 0"));
+        assert!(!is_permanent_file_rpc_error("connection reset by peer"));
+    }
+
+    #[tokio::test]
+    async fn test_resolve_refresh_peer_ref_uncached_self_user() {
+        let dir = std::env::temp_dir().join(format!(
+            "tg_stream_self_peer_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("slot0.session");
+        let key = Arc::new(crate::session::SessionKey::new([0x33u8; 32]));
+        let sess = crate::session::FileSession::new_staged(path, key);
+
+        let self_id = 6_161_427_514_i64;
+        let peer_id = PeerId::from_bot_api_dialog_id(self_id).unwrap();
+
+        // Uncached Saved Messages must fall back to PeerId::self_user()
+        let resolved_self =
+            resolve_session_or_self_peer_ref(&sess, Some(self_id), self_id, peer_id)
+                .await
+                .unwrap();
+        assert_eq!(resolved_self.id, PeerId::self_user());
+
+        // Uncached non-self user falls back to ambient peer_id
+        let other_id = 123_456_789_i64;
+        let other_peer_id = PeerId::from_bot_api_dialog_id(other_id).unwrap();
+        let resolved_other =
+            resolve_session_or_self_peer_ref(&sess, Some(self_id), other_id, other_peer_id)
+                .await
+                .unwrap();
+        assert_eq!(resolved_other.id, other_peer_id);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

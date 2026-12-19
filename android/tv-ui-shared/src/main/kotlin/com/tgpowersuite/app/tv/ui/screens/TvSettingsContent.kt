@@ -63,6 +63,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tgpowersuite.app.tv.ui.components.TvActionButton
@@ -131,6 +132,8 @@ fun TvSettingsContent(
     onToggleBetaUpdates: (Boolean) -> Unit = {},
     onCheckForUpdates: () -> Unit = {},
     onDownloadAndInstallUpdate: () -> Unit = {},
+    telemetryEnabled: Boolean = true,
+    onToggleTelemetry: (Boolean) -> Unit = {},
 ) {
     val p = LocalTPotPalette.current
     var category by remember { mutableStateOf(TvSettingsCategory.PLAYBACK) }
@@ -192,6 +195,7 @@ fun TvSettingsContent(
                 )
                 Row(
                     modifier = chipModifier
+                        .zIndex(if (focused) 1f else 0f)
                         .graphicsLayer { scaleX = scale; scaleY = scale }
                         .clip(RoundedCornerShape(999.dp))
                         .background(if (selected) p.bgSurfaceAlt else Color.Transparent)
@@ -346,16 +350,12 @@ fun TvSettingsContent(
                                     badgeBg = if (p.isDark) Color(0xFF2B1C06) else p.accentAmber.copy(alpha = 0.14f),
                                     badgeFg = p.accentAmber,
                                 ) {
-                                    Switch(
+                                    TvFocusSwitch(
                                         checked = multiAccountEnabled,
                                         onCheckedChange = {
                                             multiAccountEnabled = it
                                             onMultiAccountChange(it)
                                         },
-                                        colors = SwitchDefaults.colors(
-                                            checkedThumbColor = Color.White,
-                                            checkedTrackColor = p.accent,
-                                        ),
                                     )
                                 }
                                 SettingsDivider()
@@ -395,13 +395,12 @@ fun TvSettingsContent(
                                     title = "Save completed videos",
                                     description = "Automatically saves fully streamed videos and synced subtitles into your local offline library.",
                                 ) {
-                                    Switch(
+                                    TvFocusSwitch(
                                         checked = saveCompletedVideos,
                                         onCheckedChange = {
                                             saveCompletedVideos = it
                                             onSaveCompletedChange(it)
                                         },
-                                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = p.accent),
                                     )
                                 }
                                 SettingsDivider()
@@ -478,10 +477,9 @@ fun TvSettingsContent(
                                     badgeBg = if (isDay) p.accentAmber.copy(alpha = 0.16f) else p.accentDim,
                                     badgeFg = if (isDay) p.accentAmber else p.accentBright,
                                 ) {
-                                    Switch(
+                                    TvFocusSwitch(
                                         checked = autoTimeTheme,
                                         onCheckedChange = onToggleAutoTimeTheme,
-                                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = p.accent),
                                     )
                                 }
                                 if (autoTimeTheme) {
@@ -560,6 +558,7 @@ fun TvSettingsContent(
                                                 Column(
                                                     modifier = Modifier
                                                         .weight(1f)
+                                                        .zIndex(if (focused) 1f else 0f)
                                                         .graphicsLayer { scaleX = scale; scaleY = scale }
                                                         .clip(RoundedCornerShape(10.dp))
                                                         .background(if (active) p.accentDim.copy(alpha = 0.45f) else p.bgRoot.copy(alpha = 0.65f))
@@ -587,10 +586,18 @@ fun TvSettingsContent(
                                                         }
                                                         if (active) {
                                                             Box(
-                                                                modifier = Modifier.size(18.dp).clip(CircleShape).background(Color.White),
+                                                                modifier = Modifier
+                                                                    .size(18.dp)
+                                                                    .clip(CircleShape)
+                                                                    .background(if (p.isDark) p.textPrimary else p.accentBright),
                                                                 contentAlignment = Alignment.Center,
                                                             ) {
-                                                                Icon(Icons.Rounded.Check, contentDescription = "Active", tint = Color(0xFF09131A), modifier = Modifier.size(12.dp))
+                                                                Icon(
+                                                                    Icons.Rounded.Check,
+                                                                    contentDescription = "Active",
+                                                                    tint = if (p.isDark) p.bgRoot else p.onAccent,
+                                                                    modifier = Modifier.size(12.dp),
+                                                                )
                                                             }
                                                         }
                                                     }
@@ -646,10 +653,9 @@ fun TvSettingsContent(
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
                                         Text("Auto-update", color = p.textSecondary, fontSize = 11.sp)
-                                        Switch(
+                                        TvFocusSwitch(
                                             checked = autoUpdateEnabled,
                                             onCheckedChange = onToggleAutoUpdate,
-                                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = p.accent),
                                         )
                                         TvSecondaryButton(
                                             label = "Check for updates",
@@ -664,10 +670,9 @@ fun TvSettingsContent(
                                     title = "Minor updates",
                                     description = "Include stable minor & patch updates (default is major updates only).",
                                 ) {
-                                    Switch(
+                                    TvFocusSwitch(
                                         checked = minorUpdatesEnabled,
                                         onCheckedChange = onToggleMinorUpdates,
-                                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = p.accent),
                                     )
                                 }
                                 SettingsDivider()
@@ -675,10 +680,9 @@ fun TvSettingsContent(
                                     title = "Beta-testing updates",
                                     description = "Include pre-release and beta builds.",
                                 ) {
-                                    Switch(
+                                    TvFocusSwitch(
                                         checked = betaUpdatesEnabled,
                                         onCheckedChange = onToggleBetaUpdates,
-                                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = p.accent),
                                     )
                                 }
                                 if (availableUpdateTag != null) {
@@ -737,14 +741,44 @@ fun TvSettingsContent(
                         item {
                             SettingsGroupCard {
                                 SettingsRow(
+                                    title = "Telemetry",
+                                    description = "Collects usage data to help tpot.g enhance performance and features.",
+                                ) {
+                                    TvFocusSwitch(
+                                        checked = telemetryEnabled,
+                                        onCheckedChange = onToggleTelemetry,
+                                    )
+                                }
+                            }
+                        }
+                        item {
+                            SettingsGroupCard {
+                                SettingsRow(
                                     title = "Reset preferences",
                                     description = "Restore playback, appearance, and sync preferences to factory defaults. Sessions stay intact.",
                                 ) {
                                     TvSecondaryButton(
                                         label = "Reset preferences",
                                         onClick = {
-                                            onSelectTheme(TPotThemeMode.CYBER_EMERALD)
+                                            val defaultAudio = "Tamil -> English -> Regional -> File's default"
+                                            val defaultSub = "English -> Tamil -> Hindi -> Any (Default)"
+                                            audioLang = defaultAudio
+                                            subtitleLang = defaultSub
+                                            multiAccountEnabled = true
+                                            saveCompletedVideos = false
+                                            onAudioLangChange(defaultAudio)
+                                            onSubtitleLangChange(defaultSub)
+                                            onMultiAccountChange(true)
+                                            onSaveCompletedChange(false)
                                             onSelectPlayer(false)
+                                            onToggleAutoTimeTheme(false)
+                                            onSelectDayTheme(TPotThemeMode.LIGHT)
+                                            onSelectNightTheme(TPotThemeMode.CYBER_EMERALD)
+                                            onSelectTheme(TPotThemeMode.CYBER_EMERALD)
+                                            onToggleAutoUpdate(true)
+                                            onToggleMinorUpdates(false)
+                                            onToggleBetaUpdates(false)
+                                            onToggleTelemetry(true)
                                         },
                                         compact = true,
                                         accentColor = p.danger,
@@ -757,6 +791,43 @@ fun TvSettingsContent(
             }
         }
         }
+    }
+}
+
+@Composable
+private fun TvFocusSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val p = LocalTPotPalette.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (focused) TvTokens.FocusScale else 1f,
+        label = "tvSwitchScale",
+    )
+    Box(
+        modifier = Modifier
+            .zIndex(if (focused) 1f else 0f)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(RoundedCornerShape(999.dp))
+            .border(
+                width = if (focused) TvTokens.FocusRingWidth else 0.dp,
+                color = if (focused) (if (p.isDark) p.accentBright else p.textPrimary) else Color.Transparent,
+                shape = RoundedCornerShape(999.dp),
+            )
+            .padding(2.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            interactionSource = interactionSource,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = p.onAccent,
+                checkedTrackColor = p.accent,
+            ),
+        )
     }
 }
 

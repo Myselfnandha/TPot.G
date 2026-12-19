@@ -20,6 +20,7 @@ import com.tgpowersuite.app.core.CoreAccount
 import com.tgpowersuite.app.core.CoreApiClient
 import com.tgpowersuite.app.core.CoreHealth
 import com.tgpowersuite.app.core.RustCoreBridge
+import com.tgpowersuite.app.core.TelemetryClient
 import com.tgpowersuite.app.databinding.FragmentSettingsBinding
 import com.tgpowersuite.app.databinding.ItemAccountSlotBinding
 import com.tgpowersuite.app.databinding.ItemSuiteThemeBinding
@@ -59,6 +60,7 @@ class SettingsFragment : Fragment() {
         setupSnifferPolling()
         setupBackendLanSync()
         setupAppUpdates()
+        setupTelemetry()
 
         binding.btnSettingsRefreshPool.setOnClickListener {
             sessionVm.refreshAccountsAndHealth()
@@ -583,6 +585,18 @@ class SettingsFragment : Fragment() {
             b.tvBackendLanBadge.text = "OFF"
             b.tvBackendLanBadge.setTextColor(ThemeManager.color(ctx, R.attr.suiteTextMuted))
             b.tvBackendLanStatus.text = "Sync indexed media library from your LAN server (127.0.0.1 is unreachable from Phone/TV)."
+        }
+    }
+
+    private fun setupTelemetry() {
+        val ctx = requireContext()
+        suppressingListeners = true
+        binding.switchTelemetry.isChecked = TelemetryClient.isEnabled(ctx)
+        suppressingListeners = false
+
+        binding.switchTelemetry.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressingListeners) return@setOnCheckedChangeListener
+            TelemetryClient.setEnabled(requireContext(), isChecked)
         }
     }
 

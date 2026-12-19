@@ -31,14 +31,16 @@ enum class TPotThemeMode(
         subtitle = "Pure carbon canvas · Sky & emerald accents",
     ),
     LIGHT(
-        key = "pure_amoled",
+        key = "clean_daylight",
         displayName = "Light",
         subtitle = "High-clarity slate · Emerald & sky accents",
     );
 
     companion object {
-        fun fromKey(key: String?): TPotThemeMode =
-            entries.firstOrNull { it.key == key } ?: CYBER_EMERALD
+        fun fromKey(key: String?): TPotThemeMode = when (key) {
+            "pure_amoled" -> LIGHT
+            else -> entries.firstOrNull { it.key == key } ?: CYBER_EMERALD
+        }
     }
 }
 
