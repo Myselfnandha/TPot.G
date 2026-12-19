@@ -246,7 +246,8 @@ jobs:
         run: |
           chmod +x gradlew
           VER="${{ needs.resolve-version.outputs.ver }}"
-          ./gradlew :app:${{ matrix.task }} -PTPOT_ABI=arm64-v8a,armeabi-v7a,x86_64,x86 -PVERSION_CODE=${{ github.run_number }} -PVERSION_NAME="${VER}" --parallel --max-workers=4 --build-cache --configuration-cache --no-daemon -Dorg.gradle.jvmargs="-Xmx4g -XX:+UseParallelGC"
+          VC=$((100 + ${GITHUB_RUN_NUMBER}))
+          ./gradlew :app:${{ matrix.task }} -PTPOT_ABI=arm64-v8a,armeabi-v7a,x86_64,x86 -PVERSION_CODE=${VC} -PVERSION_NAME="${VER}" --parallel --max-workers=4 --build-cache --configuration-cache --no-daemon -Dorg.gradle.jvmargs="-Xmx4g -XX:+UseParallelGC"
       - run: |
           set -euo pipefail
           VER="${{ needs.resolve-version.outputs.ver }}"
