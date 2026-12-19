@@ -230,10 +230,12 @@ jobs:
           cargo test --locked
           cargo ndk -t arm64-v8a -P 26 -o ../app/src/main/jniLibs build --release
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        with:
+          cache-read-only: false
       - working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew :app:testPhoneDebugUnitTest --no-daemon
+          ./gradlew :app:testPhoneDebugUnitTest --build-cache --no-daemon
 
   security-scan:
     name: Secret & Hygiene Scan
@@ -573,6 +575,7 @@ jobs:
         with:
           workspaces: android/tg_core_rust
           key: android-arm64
+          cache-on-failure: true
       - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2
         with:
           tool: cargo-ndk
@@ -590,22 +593,10 @@ jobs:
           retention-days: 1
 
   package-android:
-    name: Package Android ${{ matrix.label }} APK (arm64-v8a)
+    name: Package Android APKs (Phone + TV, arm64-v8a)
     if: (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'release')) && needs.resolve-version.outputs.build_android == 'true'
     runs-on: ubuntu-latest
     needs: [build-android-jni, resolve-version]
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - flavor: phone
-            label: Phone
-            gradle_tasks: ":app:testPhoneDebugUnitTest :app:assemblePhoneRelease"
-            apk_path: android/app/build/outputs/apk/phone/release/app-phone-release.apk
-          - flavor: tv
-            label: TV
-            gradle_tasks: ":app:assembleTvRelease"
-            apk_path: android/app/build/outputs/apk/tv/release/app-tv-release.apk
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -616,10 +607,18 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /usr/local/lib/android/sdk/platforms/android-35
+            /usr/local/lib/android/sdk/build-tools/35.0.0
+          key: android-sdk-35-${{ runner.os }}
       - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        with:
+          cache-read-only: false
       - name: Configure Release Signing
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -666,28 +665,35 @@ jobs:
         run: |
           chmod +x gradlew
           VER="${{ needs.resolve-version.outputs.ver }}"
-          ./gradlew ${{ matrix.gradle_tasks }} -PVERSION_CODE=${{ github.run_number }} -PVERSION_NAME="${VER}" --no-daemon
+          ./gradlew :app:testPhoneDebugUnitTest :app:assemblePhoneRelease :app:assembleTvRelease -PVERSION_CODE=${{ github.run_number }} -PVERSION_NAME="${VER}" --build-cache --no-daemon
       - run: |
           set -euo pipefail
-          APK_PATH="${{ matrix.apk_path }}"
-          if [[ "${APK_PATH}" == *-unsigned.apk ]]; then
-            echo "Error: Refusing unsigned release APK: ${APK_PATH}" >&2
-            exit 1
-          fi
-          test -s "${APK_PATH}"
-          "${ANDROID_SDK_ROOT:-${ANDROID_HOME}}/build-tools/35.0.0/apksigner" verify --print-certs "${APK_PATH}"
-          python3 -m zipfile -l "${APK_PATH}" | grep -q "lib/arm64-v8a/libtg_core.so" || {
-            echo "Error: lib/arm64-v8a/libtg_core.so missing from ${APK_PATH}" >&2
-            exit 1
-          }
-          rm -f "${RUNNER_TEMP}/release.keystore"
           VER="${{ needs.resolve-version.outputs.ver }}"
           mkdir -p dist
-          cp "${APK_PATH}" "dist/TPot.G-${VER}-android-${{ matrix.flavor }}-arm64-v8a.apk"
+          for flavor in phone tv; do
+            APK_PATH="android/app/build/outputs/apk/${flavor}/release/app-${flavor}-release.apk"
+            if [[ "${APK_PATH}" == *-unsigned.apk ]]; then
+              echo "Error: Refusing unsigned release APK: ${APK_PATH}" >&2
+              exit 1
+            fi
+            test -s "${APK_PATH}"
+            "${ANDROID_SDK_ROOT:-${ANDROID_HOME}}/build-tools/35.0.0/apksigner" verify --print-certs "${APK_PATH}"
+            python3 -m zipfile -l "${APK_PATH}" | grep -q "lib/arm64-v8a/libtg_core.so" || {
+              echo "Error: lib/arm64-v8a/libtg_core.so missing from ${APK_PATH}" >&2
+              exit 1
+            }
+            cp "${APK_PATH}" "dist/TPot.G-${VER}-android-${flavor}-arm64-v8a.apk"
+          done
+          rm -f "${RUNNER_TEMP}/release.keystore"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-android-${{ matrix.flavor }}
-          path: dist/TPot.G-*-android-*.apk
+          name: release-android-phone
+          path: dist/TPot.G-*-android-phone-*.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-android-tv
+          path: dist/TPot.G-*-android-tv-*.apk
           if-no-files-found: error
 
   docker-build:
