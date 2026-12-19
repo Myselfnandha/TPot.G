@@ -1,7 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- TV Theme - Dark first, optimized for 10-foot UI -->
-    <style name="Theme.TGPowerSuite.TV" parent="Theme.Leanback">
+    <style name="Theme.TGPowerSuite.TV" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowBackground">@color/tv_bg</item>
+        <item name="android:colorBackground">@color/tv_bg</item>
+        <item name="android:statusBarColor">@color/tv_bg</item>
+        <item name="android:navigationBarColor">@color/tv_bg</item>
         <item name="colorPrimary">@color/tv_accent_primary</item>
         <item name="colorPrimaryDark">@color/tv_bg</item>
         <item name="colorAccent">@color/tv_accent_secondary</item>
@@ -71,7 +75,7 @@
         <item name="android:textColor">?attr/tv_text_primary</item>
     </style>
 
-    <style name="Theme.TGPowerSuite.TV.ShareDialog" parent="Theme.Leanback">
+    <style name="Theme.TGPowerSuite.TV.ShareDialog" parent="Theme.TGPowerSuite.TV">
         <item name="android:windowBackground">@color/tv_bg</item>
     </style>
 </resources>

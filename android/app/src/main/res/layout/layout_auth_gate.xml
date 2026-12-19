@@ -61,7 +61,7 @@
                 android:textColor="?attr/suiteTextSecondary"
                 android:textSize="13sp" />
 
-            <!-- Auto Login / Manual Segmented Pill -->
+            <!-- Step 1: API Keys / Step 2: Telegram Sign-In -->
             <com.google.android.material.card.MaterialCardView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -78,25 +78,25 @@
                     android:padding="4dp">
 
                     <TextView
+                        android:id="@+id/pillGateStep1"
+                        android:layout_width="0dp"
+                        android:layout_height="38dp"
+                        android:layout_weight="1"
+                        android:gravity="center"
+                        android:text="1. API Keys"
+                        android:textColor="?attr/suiteTextSecondary"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <TextView
                         android:id="@+id/pillGateStep2"
                         android:layout_width="0dp"
                         android:layout_height="38dp"
                         android:layout_weight="1"
                         android:background="@drawable/bg_step_pill"
                         android:gravity="center"
-                        android:text="⚡ Auto Login"
+                        android:text="2. Sign In"
                         android:textColor="?attr/suiteAccentPrimary"
-                        android:textSize="13sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/pillGateStep1"
-                        android:layout_width="0dp"
-                        android:layout_height="38dp"
-                        android:layout_weight="1"
-                        android:gravity="center"
-                        android:text="✎ Manual"
-                        android:textColor="?attr/suiteTextSecondary"
                         android:textSize="13sp"
                         android:textStyle="bold" />
                 </LinearLayout>
@@ -210,7 +210,7 @@
                             android:text="Save API Keys &amp; Continue" />
                     </LinearLayout>
 
-                    <!-- Slot 0 Login Group (Browser API Fetch / Phone / OTP / 2FA) -->
+                    <!-- Slot 0 Login Group (Phone / OTP / 2FA / QR) -->
                     <LinearLayout
                         android:id="@+id/gateLoginGroup"
                         android:layout_width="match_parent"
@@ -233,7 +233,7 @@
                                 <TextView
                                     android:layout_width="match_parent"
                                     android:layout_height="wrap_content"
-                                    android:text="Browser API Fetch"
+                                    android:text="Telegram Sign-In"
                                     android:textColor="?attr/suiteTextPrimary"
                                     android:textSize="17sp"
                                     android:textStyle="bold" />
@@ -243,7 +243,7 @@
                                     android:layout_height="wrap_content"
                                     android:layout_marginTop="2dp"
                                     android:fontFamily="monospace"
-                                    android:text="my.telegram.org · auto-extract keys"
+                                    android:text="Phone number · OTP · 2FA"
                                     android:textColor="?attr/suiteTextMuted"
                                     android:textSize="11sp" />
                             </LinearLayout>
@@ -251,8 +251,8 @@
                             <ImageView
                                 android:layout_width="22dp"
                                 android:layout_height="22dp"
-                                android:contentDescription="Browser API Fetch"
-                                android:src="@drawable/ic_radar_sniffer"
+                                android:contentDescription="Telegram Sign-In"
+                                android:src="@drawable/ic_account_shield"
                                 app:tint="?attr/suiteAccentPrimary" />
                         </LinearLayout>
 

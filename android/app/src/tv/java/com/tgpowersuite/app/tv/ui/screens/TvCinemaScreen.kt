@@ -1,0 +1,215 @@
+package com.tgpowersuite.app.tv.ui.screens
+
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.util.LruCache
+import android.widget.Toast
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import com.tgpowersuite.app.TgPowerApp
+import com.tgpowersuite.app.core.CoreMessage
+import com.tgpowersuite.app.data.LocalDbHelper
+import com.tgpowersuite.app.service.StreamingForegroundService
+import com.tgpowersuite.app.tv.ui.models.TvContinueItem
+import com.tgpowersuite.app.tv.ui.models.TvDialogItem
+import com.tgpowersuite.app.tv.ui.models.TvEpisodeInfo
+import com.tgpowersuite.app.tv.ui.models.TvMediaItem
+import com.tgpowersuite.app.tv.ui.player.TvPlayerRequest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private object AndroidTvThumbCache {
+    private val cache = object : LruCache<String, ImageBitmap>(64) {}
+    fun get(key: String): ImageBitmap? = cache.get(key)
+    fun put(key: String, bmp: ImageBitmap) {
+        cache.put(key, bmp)
+    }
+}
+
+@Composable
+fun TvCinemaScreen(
+    onPlayMedia3: (TvPlayerRequest) -> Unit,
+    onPlayExternalVlc: (CoreMessage, String) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val tvPrefs = remember { context.getSharedPreferences("tv_ui_prefs", Context.MODE_PRIVATE) }
+
+    var rawMessages by remember { mutableStateOf<List<CoreMessage>>(emptyList()) }
+    var dialogs by remember { mutableStateOf<List<TvDialogItem>>(emptyList()) }
+    var selectedChatId by remember {
+        mutableStateOf<Long?>(if (tvPrefs.contains("selected_chat_id")) tvPrefs.getLong("selected_chat_id", -1L).takeIf { it != -1L } else null)
+    }
+    var selectedChatName by remember { mutableStateOf(tvPrefs.getString("selected_chat_name", "Saved Messages") ?: "Saved Messages") }
+    val initialFilter = remember {
+        runCatching { TvCinemaFilter.valueOf(tvPrefs.getString("cinema_filter", TvCinemaFilter.ALL.name)!!) }.getOrDefault(TvCinemaFilter.ALL)
+    }
+    val initialSort = remember {
+        runCatching { TvCinemaSort.valueOf(tvPrefs.getString("cinema_sort", TvCinemaSort.NEWEST.name)!!) }.getOrDefault(TvCinemaSort.NEWEST)
+    }
+    val initialViewMode = remember {
+        runCatching { TvCinemaViewMode.valueOf(tvPrefs.getString("cinema_view_mode", TvCinemaViewMode.COMPACT.name)!!) }.getOrDefault(TvCinemaViewMode.COMPACT)
+    }
+    val initialShowDock = remember { tvPrefs.getBoolean("show_chat_dock", true) }
+    var continueItems by remember { mutableStateOf<List<TvContinueItem>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+
+    fun loadCinema(forceRefresh: Boolean = false) {
+        scope.launch {
+            loading = true
+            val db = TgPowerApp.instance.localDb
+            continueItems = withContext(Dispatchers.IO) {
+                db.getContinueWatching(limit = 20).map {
+                    TvContinueItem(it.chatId, it.messageId, it.title, it.positionMs, it.durationMs)
+                }
+            }
+            val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrNull()
+            if (api != null && (dialogs.isEmpty() || forceRefresh)) {
+                dialogs = withContext(Dispatchers.IO) {
+                    runCatching { api.getDialogs(limit = 60) }.getOrDefault(emptyList()).map {
+                        TvDialogItem(it.chatId, it.title, it.username, it.kind, it.unreadCount)
+                    }
+                }
+            }
+            rawMessages = withContext(Dispatchers.IO) {
+                val targetId = selectedChatId
+                if (api != null && targetId != null) {
+                    runCatching { api.getMessages(chatId = targetId, limit = 100).filter { it.media?.kind == "video" } }.getOrDefault(emptyList())
+                } else {
+                    val cached = db.getCachedLibrary(limit = 250).map { it.toCoreMessage() }
+                    if (cached.isNotEmpty() && !forceRefresh) cached
+                    else if (api != null) {
+                        val me = dialogs.firstOrNull { it.kind == "saved_messages" } ?: dialogs.firstOrNull()
+                        if (me != null) {
+                            runCatching { api.getMessages(chatId = me.chatId, limit = 100).filter { it.media?.kind == "video" } }.getOrDefault(cached)
+                        } else cached
+                    } else cached
+                }
+            }
+            loading = false
+        }
+    }
+
+    LaunchedEffect(selectedChatId) { loadCinema(forceRefresh = false) }
+
+    val mediaItems = remember(rawMessages) {
+        rawMessages.map { msg ->
+            val media = msg.media
+            val title = media?.filename?.takeIf { it.isNotBlank() } ?: msg.text.ifBlank { "Video #${msg.messageId}" }
+            val ep = LocalDbHelper.parseEpisodeInfo(title)
+            TvMediaItem(
+                chatId = msg.chatId,
+                messageId = msg.messageId,
+                title = title,
+                filename = media?.filename.orEmpty(),
+                sizeBytes = media?.sizeBytes ?: 0L,
+                durationSecs = media?.durationSecs ?: 0,
+                height = media?.height ?: 0,
+                dateEpoch = msg.date,
+                episodeInfo = ep?.let { TvEpisodeInfo(it.showTitle, it.season, it.episode) },
+            )
+        }
+    }
+
+    TvCinemaContent(
+        dialogs = dialogs,
+        selectedChatId = selectedChatId,
+        selectedChatName = selectedChatName,
+        videos = mediaItems,
+        continueItems = continueItems,
+        loading = loading,
+        onSelectChat = { id, name ->
+            selectedChatId = id
+            selectedChatName = name
+            tvPrefs.edit()
+                .putLong("selected_chat_id", id ?: -1L)
+                .putString("selected_chat_name", name)
+                .apply()
+        },
+        initialFilter = initialFilter,
+        initialSort = initialSort,
+        initialViewMode = initialViewMode,
+        initialShowChatDock = initialShowDock,
+        onFilterChange = { tvPrefs.edit().putString("cinema_filter", it.name).apply() },
+        onSortChange = { tvPrefs.edit().putString("cinema_sort", it.name).apply() },
+        onViewModeChange = { tvPrefs.edit().putString("cinema_view_mode", it.name).apply() },
+        onToggleChatDock = { tvPrefs.edit().putBoolean("show_chat_dock", it).apply() },
+        onRefresh = { loadCinema(forceRefresh = true) },
+        onPlay = { item, resumeMs ->
+            val msg = rawMessages.firstOrNull { it.chatId == item.chatId && it.messageId == item.messageId } ?: return@TvCinemaContent
+            val media = msg.media ?: return@TvCinemaContent
+            scope.launch {
+                val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrNull()
+                if (api == null) {
+                    Toast.makeText(context, "Core not ready", Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
+                val stream = withContext(Dispatchers.IO) {
+                    runCatching { api.getStreamUrl(chatId = msg.chatId, messageId = msg.messageId) }.getOrNull()
+                }
+                if (stream == null) {
+                    Toast.makeText(context, "Failed to resolve stream URL", Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
+                if (TgPowerApp.instance.credentialStore.preferredPlayerPackage != null) {
+                    onPlayExternalVlc(msg, stream.url)
+                } else {
+                    onPlayMedia3(
+                        TvPlayerRequest(
+                            title = item.title,
+                            streamUrl = stream.url,
+                            chatId = msg.chatId,
+                            messageId = msg.messageId,
+                            durationSec = media.durationSecs,
+                            resumePositionMs = resumeMs,
+                            fileSize = media.sizeBytes,
+                            mimeType = media.mimeType,
+                        ),
+                    )
+                }
+            }
+        },
+        onDownload = { item ->
+            val msg = rawMessages.firstOrNull { it.chatId == item.chatId && it.messageId == item.messageId } ?: return@TvCinemaContent
+            val media = msg.media ?: return@TvCinemaContent
+            val filename = media.filename.ifBlank { "video_${msg.messageId}.mp4" }
+            StreamingForegroundService.enqueueDownload(
+                context = context,
+                chatId = msg.chatId,
+                messageId = msg.messageId,
+                filename = filename,
+                mimeType = media.mimeType.ifBlank { "video/mp4" },
+                sizeBytes = media.sizeBytes,
+            )
+            Toast.makeText(context, "Queued download: $filename", Toast.LENGTH_SHORT).show()
+        },
+        thumbProvider = { chatId, messageId ->
+            val key = "${chatId}_${messageId}"
+            var bmp by remember(key) { mutableStateOf(AndroidTvThumbCache.get(key)) }
+            LaunchedEffect(key) {
+                if (bmp != null || chatId == 0L || messageId == 0L) return@LaunchedEffect
+                val loaded = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrNull() ?: return@runCatching null
+                        val bytes = api.fetchThumbnailBytes(chatId = chatId, messageId = messageId) ?: return@runCatching null
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                    }.getOrNull()
+                }
+                if (loaded != null) {
+                    AndroidTvThumbCache.put(key, loaded)
+                    bmp = loaded
+                }
+            }
+            bmp
+        },
+    )
+}

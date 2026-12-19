@@ -649,6 +649,37 @@ async fn sign_in_handler(
     }
 }
 
+/// Fetches fresh SRP 2FA parameters so `auth.checkPassword` does not fail with a stale `SRP_ID_INVALID`.
+async fn fetch_password_token(
+    client: &Client,
+    err_code: &'static str,
+    timeout_code: &'static str,
+) -> Result<PasswordToken, ApiError> {
+    let pw_res = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        client.invoke(&tl::functions::account::GetPassword {}),
+    )
+    .await;
+    let password: tl::types::account::Password = match pw_res {
+        Ok(Ok(p)) => p.into(),
+        Ok(Err(e)) => {
+            return Err(api_err(
+                StatusCode::BAD_GATEWAY,
+                err_code,
+                format!("Failed to fetch 2FA parameters: {e}"),
+            ));
+        }
+        Err(_) => {
+            return Err(api_err(
+                StatusCode::GATEWAY_TIMEOUT,
+                timeout_code,
+                "Timed out fetching 2FA parameters",
+            ));
+        }
+    };
+    Ok(PasswordToken::new(password))
+}
+
 #[derive(Deserialize)]
 struct TwoFaRequest {
     slot: usize,
@@ -686,7 +717,7 @@ async fn two_fa_handler(
         ));
     }
 
-    let Some(pw_token) = pending.password_token.take() else {
+    let Some(stale_token) = pending.password_token.take() else {
         state
             .pool
             .restore_pending_login(req.login_token_id, pending)
@@ -698,53 +729,85 @@ async fn two_fa_handler(
         ));
     };
 
-    let res = tokio::time::timeout(
-        std::time::Duration::from_secs(20),
-        pending
-            .client
-            .check_password(pw_token, req.password.as_bytes()),
-    )
-    .await;
+    let mut pw_token =
+        match fetch_password_token(&pending.client, "TWO_FA_ERROR", "TWO_FA_TIMEOUT").await {
+            Ok(token) => token,
+            Err(err) => {
+                pending.password_token = Some(stale_token);
+                state
+                    .pool
+                    .restore_pending_login(req.login_token_id, pending)
+                    .await;
+                return Err(err);
+            }
+        };
 
-    match res {
-        Ok(Ok(_user)) => {
-            let profile = finalize_login_slot(&state, slot, cfg.api_id, pending).await?;
-            Ok(Json(serde_json::json!({
-                "status": "authorized",
-                "user_id": profile.user_id,
-                "name": profile.name,
-                "username": profile.username,
-                "phone": profile.phone,
-                "is_premium": profile.is_premium,
-            })))
-        }
-        Ok(Err(SignInError::InvalidPassword(new_token))) => {
-            pending.password_token = Some(new_token);
-            state
-                .pool
-                .restore_pending_login(req.login_token_id, pending)
-                .await;
-            Err(api_err(
-                StatusCode::BAD_REQUEST,
-                "INVALID_PASSWORD",
-                "Incorrect 2FA password",
-            ))
-        }
-        Ok(Err(e)) => {
-            pending.abort();
-            Err(api_err(
-                StatusCode::BAD_GATEWAY,
-                "TWO_FA_ERROR",
-                format!("{e}"),
-            ))
-        }
-        Err(_) => {
-            pending.abort();
-            Err(api_err(
-                StatusCode::GATEWAY_TIMEOUT,
-                "TWO_FA_TIMEOUT",
-                "2FA verification timed out",
-            ))
+    let mut retried_srp = false;
+    loop {
+        let res = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            pending
+                .client
+                .check_password(pw_token, req.password.as_bytes()),
+        )
+        .await;
+
+        match res {
+            Ok(Ok(_user)) => {
+                let profile = finalize_login_slot(&state, slot, cfg.api_id, pending).await?;
+                return Ok(Json(serde_json::json!({
+                    "status": "authorized",
+                    "user_id": profile.user_id,
+                    "name": profile.name,
+                    "username": profile.username,
+                    "phone": profile.phone,
+                    "is_premium": profile.is_premium,
+                })));
+            }
+            Ok(Err(SignInError::InvalidPassword(new_token))) => {
+                pending.password_token = Some(new_token);
+                state
+                    .pool
+                    .restore_pending_login(req.login_token_id, pending)
+                    .await;
+                return Err(api_err(
+                    StatusCode::BAD_REQUEST,
+                    "INVALID_PASSWORD",
+                    "Incorrect 2FA password",
+                ));
+            }
+            Ok(Err(SignInError::Other(ref err))) if !retried_srp && err.is("SRP_ID_INVALID") => {
+                retried_srp = true;
+                pw_token = match fetch_password_token(
+                    &pending.client,
+                    "TWO_FA_ERROR",
+                    "TWO_FA_TIMEOUT",
+                )
+                .await
+                {
+                    Ok(token) => token,
+                    Err(e) => {
+                        pending.abort();
+                        return Err(e);
+                    }
+                };
+            }
+            Ok(Err(e)) => {
+                pending.abort();
+                return Err(api_err(
+                    StatusCode::BAD_GATEWAY,
+                    "TWO_FA_ERROR",
+                    format!("{e}"),
+                ));
+            }
+            Err(_) => {
+                pending.abort();
+                return Err(api_err(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    "TWO_FA_TIMEOUT",
+                    "2FA verification timed out",
+                ));
+            }
         }
     }
 }
@@ -841,33 +904,14 @@ async fn process_qr_login_outcome(
             })))
         }
         Ok(Err(err)) if err.is("SESSION_PASSWORD_NEEDED") => {
-            let pw_res = tokio::time::timeout(
-                std::time::Duration::from_secs(15),
-                pending
-                    .client
-                    .invoke(&tl::functions::account::GetPassword {}),
-            )
-            .await;
-            let password: tl::types::account::Password = match pw_res {
-                Ok(Ok(p)) => p.into(),
-                Ok(Err(e)) => {
-                    pending.abort();
-                    return Err(api_err(
-                        StatusCode::BAD_GATEWAY,
-                        "QR_2FA_ERROR",
-                        format!("Failed to fetch 2FA parameters: {e}"),
-                    ));
-                }
-                Err(_) => {
-                    pending.abort();
-                    return Err(api_err(
-                        StatusCode::GATEWAY_TIMEOUT,
-                        "QR_2FA_TIMEOUT",
-                        "Timed out fetching 2FA parameters",
-                    ));
-                }
-            };
-            let pw_token = PasswordToken::new(password);
+            let pw_token =
+                match fetch_password_token(&pending.client, "QR_2FA_ERROR", "QR_2FA_TIMEOUT").await {
+                    Ok(token) => token,
+                    Err(e) => {
+                        pending.abort();
+                        return Err(e);
+                    }
+                };
             let hint = pw_token.hint().map(|s| s.to_string());
             pending.password_token = Some(pw_token);
             state

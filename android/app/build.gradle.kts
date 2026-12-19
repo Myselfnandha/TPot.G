@@ -3,6 +3,7 @@ import java.util.Properties
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 val keystoreProps = Properties().apply {
@@ -35,6 +36,12 @@ android {
         }
         create("tv") {
             dimension = "platform"
+        }
+    }
+
+    sourceSets {
+        getByName("tv") {
+            java.srcDir("../tv-ui-shared/src/main/kotlin")
         }
     }
 
@@ -118,6 +125,7 @@ android {
     buildFeatures {
         viewBinding = true
         buildConfig = true
+        compose = true
     }
 
     packaging {
@@ -147,6 +155,19 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     "tvImplementation"("androidx.leanback:leanback:1.0.0")
     implementation("com.google.zxing:core:3.5.3")
+
+    // Jetpack Compose + Material 3 + Material 3 TV + Media3 (used by TV UI)
+    val composeBom = platform("androidx.compose:compose-bom:2025.02.00")
+    "tvImplementation"(composeBom)
+    "tvImplementation"("androidx.activity:activity-compose:1.10.1")
+    "tvImplementation"("androidx.compose.ui:ui")
+    "tvImplementation"("androidx.compose.ui:ui-tooling-preview")
+    "tvImplementation"("androidx.compose.material3:material3")
+    "tvImplementation"("androidx.compose.material:material-icons-extended")
+    "tvImplementation"("androidx.tv:tv-material:1.0.0")
+    "tvImplementation"("androidx.media3:media3-exoplayer:1.5.1")
+    "tvImplementation"("androidx.media3:media3-ui:1.5.1")
+    "tvImplementation"("androidx.media3:media3-session:1.5.1")
 
     testImplementation("junit:junit:4.13.2")
 }

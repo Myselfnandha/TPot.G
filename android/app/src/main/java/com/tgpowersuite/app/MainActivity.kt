@@ -62,7 +62,7 @@ class MainActivity : AppCompatActivity(), MainPlaybackHost {
 
     // Slot 0 Gate Login state
     private enum class GateLoginStep { QR, PHONE, OTP, TWO_FACTOR }
-    private var gateLoginStep = GateLoginStep.QR
+    private var gateLoginStep = GateLoginStep.PHONE
     private var gatePhone = ""
     private var gateLoginTokenId = ""
     private var gate2faHint: String? = null
