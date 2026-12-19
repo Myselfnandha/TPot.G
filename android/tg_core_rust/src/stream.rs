@@ -683,10 +683,8 @@ impl StreamEngine {
         let peer_id = PeerId::from_bot_api_dialog_id(chat_id)
             .ok_or_else(|| format!("Invalid chat_id: {chat_id}"))?;
         let peer_ref = slot0
-            .session
-            .peer_ref(peer_id)
-            .await
-            .map_err(|e| e.to_string())?
+            .resolve_cached_peer_ref(chat_id)
+            .await?
             .unwrap_or_else(|| peer_id.to_ambient_ref());
         let msgs = slot0
             .express_client

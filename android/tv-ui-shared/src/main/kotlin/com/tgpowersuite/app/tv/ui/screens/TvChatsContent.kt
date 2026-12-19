@@ -65,6 +65,7 @@ fun TvChatsContent(
     onRefreshDialogs: () -> Unit,
     onSelectDialog: (TvDialogItem) -> Unit,
     onSendMessage: (Long, String) -> Unit,
+    selfUserId: Long? = null,
 ) {
     val p = LocalTPotPalette.current
     var searchQuery by remember { mutableStateOf("") }
@@ -81,7 +82,7 @@ fun TvChatsContent(
                 TvChatFilter.CHATS -> d.kind == "user" || d.kind == "private"
                 TvChatFilter.GROUPS -> d.kind == "group" || d.kind == "supergroup"
                 TvChatFilter.BOTS -> d.kind == "bot"
-                TvChatFilter.SAVED -> d.kind == "saved_messages"
+                TvChatFilter.SAVED -> d.kind == "saved_messages" || d.kind == "saved" || (selfUserId != null && d.chatId == selfUserId)
             }
             matchesQuery && matchesType
         }

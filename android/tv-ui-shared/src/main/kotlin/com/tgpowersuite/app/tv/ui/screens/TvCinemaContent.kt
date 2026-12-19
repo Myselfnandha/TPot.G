@@ -13,6 +13,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -180,6 +181,7 @@ fun TvCinemaContent(
     onSortChange: (TvCinemaSort) -> Unit = {},
     onViewModeChange: (TvCinemaViewMode) -> Unit = {},
     onToggleChatDock: (Boolean) -> Unit = {},
+    selfUserId: Long? = null,
 ) {
     val p = LocalTPotPalette.current
 
@@ -506,7 +508,7 @@ fun TvCinemaContent(
                     }
                 } else {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().focusGroup(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -624,7 +626,9 @@ fun TvCinemaContent(
                 val dockDialogs = remember(dialogs, dockSearch, dockFilter) {
                     val q = dockSearch.trim().lowercase(Locale.US)
                     dialogs.filter { d ->
-                        if (d.kind == "saved_messages") return@filter false
+                        if (d.kind == "saved_messages" || d.kind == "saved" || (selfUserId != null && d.chatId == selfUserId)) {
+                            return@filter false
+                        }
                         val matchesQuery = q.isEmpty() ||
                             d.title.lowercase(Locale.US).contains(q) ||
                             (d.username?.lowercase(Locale.US)?.contains(q) == true)
@@ -640,7 +644,12 @@ fun TvCinemaContent(
                         matchesQuery && matchesType
                     }
                 }
-                val savedDialog = remember(dialogs) { dialogs.firstOrNull { it.kind == "saved_messages" } }
+                val savedDialog = remember(dialogs, selfUserId) {
+                    dialogs.firstOrNull {
+                        it.kind == "saved_messages" || it.kind == "saved" || (selfUserId != null && it.chatId == selfUserId)
+                    }
+                }
+                val resolvedSavedChatId = savedDialog?.chatId ?: selfUserId
 
                 Column(
                     modifier = panelModifier
@@ -819,7 +828,7 @@ fun TvCinemaContent(
                     ) {
                         if (dockFilter == DockChatFilter.ALL || dockFilter == DockChatFilter.SAVED) {
                             item(key = "saved_messages") {
-                                val isSelected = selectedChatId == null || selectedChatId == savedDialog?.chatId
+                                val isSelected = selectedChatId == null || (resolvedSavedChatId != null && selectedChatId == resolvedSavedChatId)
                                 val savedInteraction = remember { MutableInteractionSource() }
                                 val savedFocused by savedInteraction.collectIsFocusedAsState()
                                 val savedPressed by savedInteraction.collectIsPressedAsState()
@@ -845,7 +854,7 @@ fun TvCinemaContent(
                                             shape = RoundedCornerShape(10.dp),
                                         )
                                         .clickable(interactionSource = savedInteraction, indication = null) {
-                                            onSelectChat(savedDialog?.chatId, savedDialog?.title ?: "Saved Messages")
+                                            onSelectChat(resolvedSavedChatId, savedDialog?.title ?: "Saved Messages")
                                             if (isCompact) {
                                                 showChatDock = false
                                                 onToggleChatDock(false)

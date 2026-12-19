@@ -9,6 +9,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -61,6 +62,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
@@ -146,7 +148,7 @@ private fun TvGlassInteractiveButton(
 
     val borderColor = when {
         focused && isInteractive && filled -> Color.White.copy(alpha = 0.94f)
-        focused && isInteractive -> p.accentBright
+        focused && isInteractive -> if (p.isDark) Color.White.copy(alpha = 0.92f) else p.textPrimary
         filled -> activeAccent.copy(alpha = 0.92f)
         accentColor != null -> accentColor.copy(alpha = 0.55f)
         else -> p.borderSubtle.copy(alpha = 0.85f)
@@ -616,10 +618,13 @@ fun TvTopHeader(
     onClickUpdateBadge: (() -> Unit)? = null,
 ) {
     val p = LocalTPotPalette.current
+    val tabRequesters = remember { List(TvNavTab.entries.size) { FocusRequester() } }
+    val updateFocus = remember { FocusRequester() }
+    val hasUpdate = updateBadgeLabel != null && onClickUpdateBadge != null
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth().background(p.bgSurface.copy(alpha = 0.88f))) {
         val isCompact = maxWidth < 700.dp
-        Column(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.fillMaxWidth().focusGroup()) {
             if (isCompact) {
                 Row(
                     modifier = Modifier
@@ -632,12 +637,19 @@ fun TvTopHeader(
 
                     Spacer(Modifier.weight(1f))
 
-                    if (updateBadgeLabel != null && onClickUpdateBadge != null) {
+                    if (hasUpdate) {
                         TvPrimaryButton(
-                            label = updateBadgeLabel,
+                            label = updateBadgeLabel!!,
                             icon = Icons.Rounded.Download,
                             compact = true,
-                            onClick = onClickUpdateBadge,
+                            onClick = onClickUpdateBadge!!,
+                            modifier = Modifier
+                                .focusRequester(updateFocus)
+                                .focusProperties {
+                                    left = FocusRequester.Cancel
+                                    right = FocusRequester.Cancel
+                                    down = tabRequesters.last()
+                                },
                         )
                     }
 
@@ -684,11 +696,12 @@ fun TvTopHeader(
                         .clip(RoundedCornerShape(20.dp))
                         .background(p.bgRoot.copy(alpha = 0.72f))
                         .border(1.dp, p.borderSubtle.copy(alpha = 0.8f), RoundedCornerShape(20.dp))
-                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                        .padding(horizontal = 4.dp, vertical = 4.dp)
+                        .focusGroup(),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TvNavTab.entries.forEach { tab ->
+                    TvNavTab.entries.forEachIndexed { idx, tab ->
                         TvFocusPill(
                             label = tab.label,
                             icon = tab.icon,
@@ -696,7 +709,14 @@ fun TvTopHeader(
                             badgeCount = if (tab == TvNavTab.DASHBOARD) activeTransfers else 0,
                             failedCount = if (tab == TvNavTab.DASHBOARD) failedTransfers else 0,
                             onClick = { onSelectTab(tab) },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(tabRequesters[idx])
+                                .focusProperties {
+                                    left = if (idx > 0) tabRequesters[idx - 1] else FocusRequester.Cancel
+                                    right = if (idx < TvNavTab.entries.lastIndex) tabRequesters[idx + 1] else FocusRequester.Cancel
+                                    if (hasUpdate) up = updateFocus
+                                },
                         )
                     }
                 }
@@ -718,11 +738,12 @@ fun TvTopHeader(
                             .clip(RoundedCornerShape(24.dp))
                             .background(p.bgRoot.copy(alpha = 0.72f))
                             .border(1.dp, p.borderSubtle.copy(alpha = 0.8f), RoundedCornerShape(24.dp))
-                            .padding(horizontal = 5.dp, vertical = 4.dp),
+                            .padding(horizontal = 5.dp, vertical = 4.dp)
+                            .focusGroup(),
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        TvNavTab.entries.forEach { tab ->
+                        TvNavTab.entries.forEachIndexed { idx, tab ->
                             TvFocusPill(
                                 label = tab.label,
                                 icon = tab.icon,
@@ -730,18 +751,34 @@ fun TvTopHeader(
                                 badgeCount = if (tab == TvNavTab.DASHBOARD) activeTransfers else 0,
                                 failedCount = if (tab == TvNavTab.DASHBOARD) failedTransfers else 0,
                                 onClick = { onSelectTab(tab) },
+                                modifier = Modifier
+                                    .focusRequester(tabRequesters[idx])
+                                    .focusProperties {
+                                        left = if (idx > 0) tabRequesters[idx - 1] else FocusRequester.Cancel
+                                        right = when {
+                                            idx < TvNavTab.entries.lastIndex -> tabRequesters[idx + 1]
+                                            hasUpdate -> updateFocus
+                                            else -> FocusRequester.Cancel
+                                        }
+                                    },
                             )
                         }
                     }
 
                     Spacer(Modifier.weight(1f))
 
-                    if (updateBadgeLabel != null && onClickUpdateBadge != null) {
+                    if (hasUpdate) {
                         TvPrimaryButton(
-                            label = updateBadgeLabel,
+                            label = updateBadgeLabel!!,
                             icon = Icons.Rounded.Download,
                             compact = true,
-                            onClick = onClickUpdateBadge,
+                            onClick = onClickUpdateBadge!!,
+                            modifier = Modifier
+                                .focusRequester(updateFocus)
+                                .focusProperties {
+                                    left = tabRequesters.last()
+                                    right = FocusRequester.Cancel
+                                },
                         )
                     }
 

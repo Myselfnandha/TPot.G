@@ -1117,13 +1117,15 @@ async fn dialogs_handler(
     State(state): State<Arc<AppState>>,
     Query(q): Query<DialogsQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let client = state.pool.primary_client().await.ok_or_else(|| {
+    let slot0 = state.pool.primary_slot().await.ok_or_else(|| {
         api_err(
             StatusCode::SERVICE_UNAVAILABLE,
             "NO_PRIMARY_ACCOUNT",
             "Slot 0 primary account not connected",
         )
     })?;
+    let client = slot0.express_client.clone();
+    let self_user_id = slot0.self_user_id().await;
 
     let limit = q.query_limit();
     let filter_q = q
@@ -1146,20 +1148,36 @@ async fn dialogs_handler(
             continue;
         };
         let peer = dialog.peer();
+        let is_self = match peer {
+            Peer::User(u) => u.is_self() || self_user_id == Some(chat_id),
+            _ => false,
+        };
         let title = match peer {
             Peer::User(u) => {
-                let full = u.full_name();
-                if full.trim().is_empty() {
-                    u.username().unwrap_or("User").to_string()
+                if is_self {
+                    "Saved Messages".to_string()
                 } else {
-                    full
+                    let full = u.full_name();
+                    if full.trim().is_empty() {
+                        u.username().unwrap_or("User").to_string()
+                    } else {
+                        full
+                    }
                 }
             }
             _ => peer.name().unwrap_or("Chat").to_string(),
         };
         let username = peer.username().map(|s| s.to_string());
         let kind = match peer {
-            Peer::User(_) => "user",
+            Peer::User(u) => {
+                if is_self {
+                    "saved_messages"
+                } else if u.is_bot() {
+                    "bot"
+                } else {
+                    "user"
+                }
+            }
             Peer::Group(_) => "group",
             Peer::Channel(_) | Peer::Community(_) => "channel",
         };
@@ -1218,7 +1236,7 @@ async fn resolve_peer_ref(
             format!("Invalid chat_id: {chat_id}"),
         )
     })?;
-    if let Ok(Some(r)) = slot0.session.peer_ref(peer_id).await {
+    if let Ok(Some(r)) = slot0.resolve_cached_peer_ref(chat_id).await {
         return Ok((slot0, r));
     }
 

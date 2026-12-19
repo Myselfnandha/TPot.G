@@ -89,16 +89,21 @@ fun TvCinemaScreen(
                     }
                 }
             }
+            val selfUserId = TgPowerApp.instance.credentialStore.getAccountMetadata(0)?.userId?.takeIf { it > 0L }
             var targetId = selectedChatId
-            if (targetId == null && dialogs.isNotEmpty()) {
-                val me = dialogs.firstOrNull { it.kind == "saved_messages" } ?: dialogs.firstOrNull()
-                if (me != null) {
-                    targetId = me.chatId
-                    selectedChatId = me.chatId
-                    selectedChatName = me.title
+            if (targetId == null) {
+                val me = dialogs.firstOrNull {
+                    it.kind == "saved_messages" || it.kind == "saved" || (selfUserId != null && it.chatId == selfUserId)
+                }
+                val resolvedId = me?.chatId ?: selfUserId
+                if (resolvedId != null) {
+                    val resolvedTitle = me?.title?.takeIf { it.isNotBlank() } ?: "Saved Messages"
+                    targetId = resolvedId
+                    selectedChatId = resolvedId
+                    selectedChatName = resolvedTitle
                     tvPrefs.edit()
-                        .putLong("selected_chat_id", me.chatId)
-                        .putString("selected_chat_name", me.title)
+                        .putLong("selected_chat_id", resolvedId)
+                        .putString("selected_chat_name", resolvedTitle)
                         .apply()
                 }
             }
@@ -195,13 +200,15 @@ fun TvCinemaScreen(
         continueItems = continueItems,
         loading = loading,
         onSelectChat = { id, name ->
-            selectedChatId = id
+            val resolvedId = id ?: TgPowerApp.instance.credentialStore.getAccountMetadata(0)?.userId?.takeIf { it > 0L }
+            selectedChatId = resolvedId
             selectedChatName = name
             tvPrefs.edit()
-                .putLong("selected_chat_id", id ?: -1L)
+                .putLong("selected_chat_id", resolvedId ?: -1L)
                 .putString("selected_chat_name", name)
                 .apply()
         },
+        selfUserId = TgPowerApp.instance.credentialStore.getAccountMetadata(0)?.userId?.takeIf { it > 0L },
         initialFilter = initialFilter,
         initialSort = initialSort,
         initialViewMode = initialViewMode,

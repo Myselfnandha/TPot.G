@@ -4,7 +4,7 @@ use grammers_client::client::{LoginToken, PasswordToken};
 use grammers_client::Client;
 use grammers_mtsender::{ConnectionParams, NoRetries, SenderPool};
 use grammers_session::types::{
-    ChannelState, DcOption, PeerId, PeerInfo, UpdateState, UpdatesState,
+    ChannelState, DcOption, PeerId, PeerInfo, PeerRef, UpdateState, UpdatesState,
 };
 use grammers_session::{BoxFuture, Session};
 use serde::{Deserialize, Serialize};
@@ -654,6 +654,30 @@ impl SlotEntry {
         }
         let idx = self.next_lane.fetch_add(1, Ordering::Relaxed);
         self.bulk_clients[idx % self.bulk_clients.len()].clone()
+    }
+
+    pub async fn self_user_id(&self) -> Option<i64> {
+        if let Some(id) = self.profile.read().await.as_ref().map(|p| p.user_id) {
+            return Some(id);
+        }
+        self.session
+            .peer(PeerId::self_user())
+            .await
+            .ok()
+            .flatten()
+            .and_then(|p| p.id().bare_id())
+    }
+
+    pub async fn resolve_cached_peer_ref(&self, chat_id: i64) -> Result<Option<PeerRef>, String> {
+        if self.self_user_id().await == Some(chat_id) {
+            return Ok(Some(PeerId::self_user().to_ambient_ref()));
+        }
+        let peer_id = PeerId::from_bot_api_dialog_id(chat_id)
+            .ok_or_else(|| format!("Invalid chat_id: {chat_id}"))?;
+        self.session
+            .peer_ref(peer_id)
+            .await
+            .map_err(|e| e.to_string())
     }
 }
 

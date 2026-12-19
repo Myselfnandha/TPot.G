@@ -36,9 +36,24 @@ fun TvChatsScreen() {
                     TvDialogItem(it.chatId, it.title, it.username, it.kind, it.unreadCount)
                 }
             }
-            dialogs = loaded
-            if (selectedDialog == null && loaded.isNotEmpty()) {
-                selectedDialog = loaded.firstOrNull { it.kind == "saved_messages" } ?: loaded.first()
+            val selfUserId = TgPowerApp.instance.credentialStore.getAccountMetadata(0)?.userId?.takeIf { it > 0L }
+            val existingSaved = loaded.firstOrNull {
+                it.kind == "saved_messages" || it.kind == "saved" || (selfUserId != null && it.chatId == selfUserId)
+            }
+            val merged = when {
+                existingSaved != null && existingSaved.kind != "saved_messages" ->
+                    listOf(existingSaved.copy(kind = "saved_messages", title = existingSaved.title.ifBlank { "Saved Messages" })) +
+                        loaded.filterNot { it.chatId == existingSaved.chatId }
+                existingSaved == null && selfUserId != null ->
+                    listOf(TvDialogItem(chatId = selfUserId, title = "Saved Messages", username = null, kind = "saved_messages", unreadCount = 0)) +
+                        loaded
+                else -> loaded
+            }
+            dialogs = merged
+            if (selectedDialog == null) {
+                selectedDialog = merged.firstOrNull {
+                    it.kind == "saved_messages" || (selfUserId != null && it.chatId == selfUserId)
+                }
             }
             loadingDialogs = false
         }
@@ -70,6 +85,7 @@ fun TvChatsScreen() {
         loadingMessages = loadingMessages,
         onRefreshDialogs = { loadDialogs() },
         onSelectDialog = { selectedDialog = it },
+        selfUserId = TgPowerApp.instance.credentialStore.getAccountMetadata(0)?.userId?.takeIf { it > 0L },
         onSendMessage = { chatId, txt ->
             scope.launch {
                 val sent = withContext(Dispatchers.IO) {
