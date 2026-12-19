@@ -120,6 +120,41 @@ fun TvCinemaScreen(
         }
     }
 
+    fun launchStream(item: TvMediaItem, resumeMs: Long, useVlc: Boolean) {
+        val msg = rawMessages.firstOrNull { it.chatId == item.chatId && it.messageId == item.messageId } ?: return
+        val media = msg.media ?: return
+        scope.launch {
+            val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrNull()
+            if (api == null) {
+                Toast.makeText(context, "Core not ready", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            val stream = withContext(Dispatchers.IO) {
+                runCatching { api.getStreamUrl(chatId = msg.chatId, messageId = msg.messageId) }.getOrNull()
+            }
+            if (stream == null) {
+                Toast.makeText(context, "Failed to resolve stream URL", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            if (useVlc) {
+                onPlayExternalVlc(msg, stream.url)
+            } else {
+                onPlayMedia3(
+                    TvPlayerRequest(
+                        title = item.title,
+                        streamUrl = stream.url,
+                        chatId = msg.chatId,
+                        messageId = msg.messageId,
+                        durationSec = media.durationSecs,
+                        resumePositionMs = resumeMs,
+                        fileSize = media.sizeBytes,
+                        mimeType = media.mimeType,
+                    ),
+                )
+            }
+        }
+    }
+
     TvCinemaContent(
         dialogs = dialogs,
         selectedChatId = selectedChatId,
@@ -144,40 +179,8 @@ fun TvCinemaScreen(
         onViewModeChange = { tvPrefs.edit().putString("cinema_view_mode", it.name).apply() },
         onToggleChatDock = { tvPrefs.edit().putBoolean("show_chat_dock", it).apply() },
         onRefresh = { loadCinema(forceRefresh = true) },
-        onPlay = { item, resumeMs ->
-            val msg = rawMessages.firstOrNull { it.chatId == item.chatId && it.messageId == item.messageId } ?: return@TvCinemaContent
-            val media = msg.media ?: return@TvCinemaContent
-            scope.launch {
-                val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrNull()
-                if (api == null) {
-                    Toast.makeText(context, "Core not ready", Toast.LENGTH_SHORT).show()
-                    return@launch
-                }
-                val stream = withContext(Dispatchers.IO) {
-                    runCatching { api.getStreamUrl(chatId = msg.chatId, messageId = msg.messageId) }.getOrNull()
-                }
-                if (stream == null) {
-                    Toast.makeText(context, "Failed to resolve stream URL", Toast.LENGTH_SHORT).show()
-                    return@launch
-                }
-                if (TgPowerApp.instance.credentialStore.preferredPlayerPackage != null) {
-                    onPlayExternalVlc(msg, stream.url)
-                } else {
-                    onPlayMedia3(
-                        TvPlayerRequest(
-                            title = item.title,
-                            streamUrl = stream.url,
-                            chatId = msg.chatId,
-                            messageId = msg.messageId,
-                            durationSec = media.durationSecs,
-                            resumePositionMs = resumeMs,
-                            fileSize = media.sizeBytes,
-                            mimeType = media.mimeType,
-                        ),
-                    )
-                }
-            }
-        },
+        onPlay = { item, resumeMs -> launchStream(item, resumeMs, useVlc = false) },
+        onPlayVlc = { item, resumeMs -> launchStream(item, resumeMs, useVlc = true) },
         onDownload = { item ->
             val msg = rawMessages.firstOrNull { it.chatId == item.chatId && it.messageId == item.messageId } ?: return@TvCinemaContent
             val media = msg.media ?: return@TvCinemaContent

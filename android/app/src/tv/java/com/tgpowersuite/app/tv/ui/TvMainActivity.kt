@@ -145,8 +145,84 @@ class TvMainActivity : ComponentActivity() {
                 val p = LocalTPotPalette.current
                 val activePlayer = playerRequest
 
-                when {
-                    activePlayer != null -> {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    when {
+                        gateState is GateState.Checking || gateState is GateState.StartingCore -> {
+                            TvMtprotoBootingScreen(
+                                statusText = if (gateState is GateState.Checking) "Restoring Telegram session..." else "Booting MTProto Engine...",
+                            )
+                        }
+
+                        gateState !is GateState.Ready -> {
+                            TvAuthGateScreen(
+                                gateState = gateState,
+                                sessionVm = sessionVm,
+                            )
+                        }
+
+                        else -> {
+                            val slot0 = creds.getAccountMetadata(0)
+                            val userLabel = slot0?.username?.let { "@$it" }
+                                ?: slot0?.name?.takeIf { it.isNotBlank() }
+                                ?: "Authorized"
+                            val userStatus = when (activeTab) {
+                                TvNavTab.CINEMA -> "4K Cinema Vault"
+                                TvNavTab.DASHBOARD -> "Sniffer · History"
+                                TvNavTab.SETTINGS -> "Keystore Active"
+                            }
+
+                            Column(modifier = Modifier.fillMaxSize().background(p.bgRoot)) {
+                                TvTopHeader(
+                                    activeTab = activeTab,
+                                    onSelectTab = {
+                                        activeTab = it
+                                        tvPrefs.edit().putString("active_tab", it.name).apply()
+                                    },
+                                    userLabel = userLabel,
+                                    userStatus = userStatus,
+                                    activeTransfers = svcState.activeTransfers.size,
+                                    failedTransfers = failedCount,
+                                )
+
+                                Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+                                    when (activeTab) {
+                                        TvNavTab.CINEMA -> TvCinemaScreen(
+                                            onPlayMedia3 = { playerRequest = it },
+                                            onPlayExternalVlc = { msg, url -> launchVlc(msg, url) },
+                                        )
+                                        TvNavTab.DASHBOARD -> TvDashboardScreen()
+                                        TvNavTab.SETTINGS -> TvSettingsScreen(
+                                            currentTheme = effectiveTheme,
+                                            onSelectTheme = { mode ->
+                                                autoTimeTheme = false
+                                                tvPrefs.edit().putBoolean("auto_time_theme", false).apply()
+                                                themeMode = mode
+                                                creds.suiteTheme = mode.key
+                                            },
+                                            sessionVm = sessionVm,
+                                            autoTimeTheme = autoTimeTheme,
+                                            dayTheme = dayTheme,
+                                            nightTheme = nightTheme,
+                                            onToggleAutoTimeTheme = { enabled ->
+                                                autoTimeTheme = enabled
+                                                tvPrefs.edit().putBoolean("auto_time_theme", enabled).apply()
+                                            },
+                                            onSelectDayTheme = { mode ->
+                                                dayTheme = mode
+                                                tvPrefs.edit().putString("day_theme", mode.key).apply()
+                                            },
+                                            onSelectNightTheme = { mode ->
+                                                nightTheme = mode
+                                                tvPrefs.edit().putString("night_theme", mode.key).apply()
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (activePlayer != null) {
                         TvPlayerScreen(
                             request = activePlayer,
                             onClose = { playerRequest = null },
@@ -164,80 +240,6 @@ class TvMainActivity : ComponentActivity() {
                                 launchVlc(fakeMsg, activePlayer.streamUrl)
                             },
                         )
-                    }
-
-                    gateState is GateState.Checking || gateState is GateState.StartingCore -> {
-                        TvMtprotoBootingScreen(
-                            statusText = if (gateState is GateState.Checking) "Restoring Telegram session..." else "Booting MTProto Engine...",
-                        )
-                    }
-
-                    gateState !is GateState.Ready -> {
-                        TvAuthGateScreen(
-                            gateState = gateState,
-                            sessionVm = sessionVm,
-                        )
-                    }
-
-                    else -> {
-                        val slot0 = creds.getAccountMetadata(0)
-                        val userLabel = slot0?.username?.let { "@$it" }
-                            ?: slot0?.name?.takeIf { it.isNotBlank() }
-                            ?: "Authorized"
-                        val userStatus = when (activeTab) {
-                            TvNavTab.CINEMA -> "4K Cinema Vault"
-                            TvNavTab.DASHBOARD -> "Sniffer · History"
-                            TvNavTab.SETTINGS -> "Keystore Active"
-                        }
-
-                        Column(modifier = Modifier.fillMaxSize().background(p.bgRoot)) {
-                            TvTopHeader(
-                                activeTab = activeTab,
-                                onSelectTab = {
-                                    activeTab = it
-                                    tvPrefs.edit().putString("active_tab", it.name).apply()
-                                },
-                                userLabel = userLabel,
-                                userStatus = userStatus,
-                                activeTransfers = svcState.activeTransfers.size,
-                                failedTransfers = failedCount,
-                            )
-
-                            Box(modifier = Modifier.weight(1f).fillMaxSize()) {
-                                when (activeTab) {
-                                    TvNavTab.CINEMA -> TvCinemaScreen(
-                                        onPlayMedia3 = { playerRequest = it },
-                                        onPlayExternalVlc = { msg, url -> launchVlc(msg, url) },
-                                    )
-                                    TvNavTab.DASHBOARD -> TvDashboardScreen()
-                                    TvNavTab.SETTINGS -> TvSettingsScreen(
-                                        currentTheme = effectiveTheme,
-                                        onSelectTheme = { mode ->
-                                            autoTimeTheme = false
-                                            tvPrefs.edit().putBoolean("auto_time_theme", false).apply()
-                                            themeMode = mode
-                                            creds.suiteTheme = mode.key
-                                        },
-                                        sessionVm = sessionVm,
-                                        autoTimeTheme = autoTimeTheme,
-                                        dayTheme = dayTheme,
-                                        nightTheme = nightTheme,
-                                        onToggleAutoTimeTheme = { enabled ->
-                                            autoTimeTheme = enabled
-                                            tvPrefs.edit().putBoolean("auto_time_theme", enabled).apply()
-                                        },
-                                        onSelectDayTheme = { mode ->
-                                            dayTheme = mode
-                                            tvPrefs.edit().putString("day_theme", mode.key).apply()
-                                        },
-                                        onSelectNightTheme = { mode ->
-                                            nightTheme = mode
-                                            tvPrefs.edit().putString("night_theme", mode.key).apply()
-                                        },
-                                    )
-                                }
-                            }
-                        }
                     }
                 }
                 }

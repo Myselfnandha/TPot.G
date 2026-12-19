@@ -40,6 +40,7 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -55,12 +56,15 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Window
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
@@ -160,6 +164,7 @@ fun TvCinemaContent(
     onSelectChat: (Long?, String) -> Unit,
     onRefresh: () -> Unit,
     onPlay: (TvMediaItem, Long) -> Unit,
+    onPlayVlc: (TvMediaItem, Long) -> Unit = onPlay,
     onDownload: (TvMediaItem) -> Unit,
     thumbProvider: @Composable (Long, Long) -> ImageBitmap? = { _, _ -> null },
     chatPhotoProvider: @Composable (Long) -> ImageBitmap? = { null },
@@ -180,6 +185,8 @@ fun TvCinemaContent(
     var searchExpanded by remember { mutableStateOf(false) }
     var viewMode by remember { mutableStateOf(initialViewMode) }
     var showChatDock by remember { mutableStateOf(initialShowChatDock) }
+    val dockListState = rememberLazyListState()
+    val bentoListState = rememberLazyListState()
 
     var selectedSeriesTitle by remember { mutableStateOf<String?>(null) }
     var selectedSeasonNum by remember { mutableStateOf<Int?>(null) }
@@ -660,7 +667,10 @@ fun TvCinemaContent(
                         }
                     }
 
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    LazyColumn(
+                        state = dockListState,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         if (dockFilter == DockChatFilter.ALL || dockFilter == DockChatFilter.SAVED) {
                             item(key = "saved_messages") {
                                 val isSelected = selectedChatId == null || selectedChatId == savedDialog?.chatId
@@ -679,29 +689,29 @@ fun TvCinemaContent(
                                                     else -> p.bgSurfaceAlt.copy(alpha = 0.5f)
                                                 },
                                             )
-                                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                                            .padding(horizontal = 8.dp, vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
                                         Box(
                                             modifier = Modifier
-                                                .size(32.dp)
+                                                .size(28.dp)
                                                 .clip(CircleShape)
                                                 .background(p.bgRoot.copy(alpha = 0.85f))
                                                 .border(1.dp, p.accentBlue.copy(alpha = 0.45f), CircleShape),
                                             contentAlignment = Alignment.Center,
                                         ) {
-                                            Icon(Icons.Rounded.Bookmark, contentDescription = null, tint = p.accentBlue, modifier = Modifier.size(16.dp))
+                                            Icon(Icons.Rounded.Bookmark, contentDescription = null, tint = p.accentBlue, modifier = Modifier.size(14.dp))
                                         }
                                         Column(modifier = Modifier.weight(1f)) {
                                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                Text("Saved Messages (Personal Cloud)", color = p.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                                                Icon(Icons.Rounded.PushPin, contentDescription = null, tint = p.textSecondary, modifier = Modifier.size(12.dp))
+                                                Text("Saved Messages (Personal Cloud)", color = p.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                                Icon(Icons.Rounded.PushPin, contentDescription = null, tint = p.textSecondary, modifier = Modifier.size(11.dp))
                                             }
-                                            Text(savedDialog?.username?.let { "@$it" } ?: "Personal Cloud", color = p.textSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                                            Text(savedDialog?.username?.let { "@$it" } ?: "Personal Cloud", color = p.textSecondary, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
                                         }
                                         if (isSelected) {
-                                            Icon(Icons.Rounded.Check, contentDescription = null, tint = p.textPrimary, modifier = Modifier.size(16.dp))
+                                            Icon(Icons.Rounded.Check, contentDescription = null, tint = p.textPrimary, modifier = Modifier.size(14.dp))
                                         }
                                     }
                                 }
@@ -749,21 +759,21 @@ fun TvCinemaContent(
                                     Box(
                                         modifier = Modifier
                                             .width(3.dp)
-                                            .height(48.dp)
+                                            .height(36.dp)
                                             .background(p.accentBlue),
                                     )
                                 }
                                 Row(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .padding(horizontal = if (hasUnread) 8.dp else 10.dp, vertical = 9.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        .padding(horizontal = if (hasUnread) 7.dp else 8.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     val chatPhoto = chatPhotoProvider(dlg.chatId)
                                     Box(
                                         modifier = Modifier
-                                            .size(34.dp)
+                                            .size(28.dp)
                                             .clip(CircleShape)
                                             .background(p.bgSurfaceAlt)
                                             .border(1.dp, p.borderSubtle, CircleShape),
@@ -777,18 +787,18 @@ fun TvCinemaContent(
                                                 modifier = Modifier.fillMaxSize(),
                                             )
                                         } else {
-                                            Text(avatarLabel, color = p.accentBright, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                            Text(avatarLabel, color = p.accentBright, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                         }
                                     }
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                             if (hasUnread) {
-                                                Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(p.accentBlue))
+                                                Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(p.accentBlue))
                                             }
                                             Text(
                                                 text = dlg.title,
                                                 color = p.textPrimary,
-                                                fontSize = 12.sp,
+                                                fontSize = 11.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
@@ -808,7 +818,7 @@ fun TvCinemaContent(
                                         Text(
                                             text = dlg.username?.let { "@$it" } ?: dlg.kind,
                                             color = p.textMuted,
-                                            fontSize = 10.sp,
+                                            fontSize = 9.sp,
                                             fontFamily = FontFamily.Monospace,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
@@ -819,9 +829,9 @@ fun TvCinemaContent(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(999.dp))
                                                 .background(p.accentBlue)
-                                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                                                .padding(horizontal = 7.dp, vertical = 1.dp),
                                         ) {
-                                            Text(dlg.unreadCount.toString(), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                            Text(dlg.unreadCount.toString(), color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                                         }
                                     }
                                 }
@@ -889,6 +899,7 @@ fun TvCinemaContent(
                                             isGrid = true,
                                             columns = splitCols,
                                             onPlay = { onPlay(it, 0L) },
+                                            onPlayVlc = { onPlayVlc(it, 0L) },
                                             onDownload = onDownload,
                                             thumbProvider = thumbProvider,
                                         )
@@ -923,6 +934,7 @@ fun TvCinemaContent(
                                             isGrid = true,
                                             columns = splitCols,
                                             onPlay = { onPlay(it, 0L) },
+                                            onPlayVlc = { onPlayVlc(it, 0L) },
                                             onDownload = onDownload,
                                             thumbProvider = thumbProvider,
                                         )
@@ -936,6 +948,7 @@ fun TvCinemaContent(
                             val cols = adaptiveGridCols(mediaWidth, viewMode)
                             val bentoRows = remember(grouped, cols) { packBentoDateRows(grouped, cols) }
                             LazyColumn(
+                                state = bentoListState,
                                 contentPadding = PaddingValues(bottom = 20.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                                 modifier = Modifier.fillMaxSize(),
@@ -979,6 +992,7 @@ fun TvCinemaContent(
                                                                     isGrid = true,
                                                                     thumb = thumbProvider(item.chatId, item.messageId),
                                                                     onPlay = { onPlay(item, 0L) },
+                                                                    onPlayVlc = { onPlayVlc(item, 0L) },
                                                                     onDownload = { onDownload(item) },
                                                                 )
                                                             }
@@ -1011,6 +1025,7 @@ private fun CinemaCardsArea(
     isGrid: Boolean,
     columns: Int,
     onPlay: (TvMediaItem) -> Unit,
+    onPlayVlc: (TvMediaItem) -> Unit,
     onDownload: (TvMediaItem) -> Unit,
     thumbProvider: @Composable (Long, Long) -> ImageBitmap?,
 ) {
@@ -1028,6 +1043,7 @@ private fun CinemaCardsArea(
                 isGrid = isGrid,
                 thumb = thumbProvider(item.chatId, item.messageId),
                 onPlay = { onPlay(item) },
+                onPlayVlc = { onPlayVlc(item) },
                 onDownload = { onDownload(item) },
             )
         }
@@ -1040,6 +1056,7 @@ private fun TvCinemaMediaCard(
     isGrid: Boolean,
     thumb: ImageBitmap?,
     onPlay: () -> Unit,
+    onPlayVlc: () -> Unit,
     onDownload: () -> Unit,
 ) {
     val p = LocalTPotPalette.current
@@ -1122,11 +1139,15 @@ private fun TvCinemaMediaCard(
                 }
                 Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(item.title, color = p.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                         val playInteraction = remember { MutableInteractionSource() }
                         val playFocused by playInteraction.collectIsFocusedAsState()
-                        val dlInteraction = remember { MutableInteractionSource() }
-                        val dlFocused by dlInteraction.collectIsFocusedAsState()
+                        val vlcInteraction = remember { MutableInteractionSource() }
+                        val vlcFocused by vlcInteraction.collectIsFocusedAsState()
+                        val moreInteraction = remember { MutableInteractionSource() }
+                        val moreFocused by moreInteraction.collectIsFocusedAsState()
+                        var menuOpen by remember { mutableStateOf(false) }
+
                         Row(
                             modifier = Modifier
                                 .weight(1f)
@@ -1146,34 +1167,69 @@ private fun TvCinemaMediaCard(
                         ) {
                             Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = p.accentBright, modifier = Modifier.size(13.dp))
                             Spacer(Modifier.width(3.dp))
-                            Text("Preview", color = p.accentBright, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            Text("Play", color = p.accentBright, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                         }
+
                         Row(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(30.dp)
-                                .scale(if (dlFocused) 1.04f else 1f)
+                                .scale(if (vlcFocused) 1.04f else 1f)
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(
                                     when {
-                                        dlFocused -> p.accentBlue.copy(alpha = 0.25f)
-                                        p.isDark -> Color(0xFF0A2233)
-                                        else -> p.accentBlue.copy(alpha = 0.12f)
+                                        vlcFocused -> p.accentAmber.copy(alpha = 0.25f)
+                                        p.isDark -> Color(0xFF261A06)
+                                        else -> p.accentAmber.copy(alpha = 0.14f)
                                     },
                                 )
                                 .border(
-                                    width = if (dlFocused) TvTokens.FocusRingWidth else 1.dp,
-                                    color = if (dlFocused) p.accentBright else p.accentBlue.copy(alpha = 0.4f),
+                                    width = if (vlcFocused) TvTokens.FocusRingWidth else 1.dp,
+                                    color = if (vlcFocused) p.accentBright else p.accentAmber.copy(alpha = 0.45f),
                                     shape = RoundedCornerShape(6.dp),
                                 )
-                                .clickable(interactionSource = dlInteraction, indication = null, onClick = onDownload)
-                                .focusable(interactionSource = dlInteraction),
+                                .clickable(interactionSource = vlcInteraction, indication = null, onClick = onPlayVlc)
+                                .focusable(interactionSource = vlcInteraction),
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(Icons.Rounded.Download, contentDescription = null, tint = p.accentBlue, modifier = Modifier.size(13.dp))
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = p.accentAmber, modifier = Modifier.size(13.dp))
                             Spacer(Modifier.width(3.dp))
-                            Text("Download", color = p.accentBlue, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            Text("VLC", color = p.accentAmber, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
+
+                        Box {
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .scale(if (moreFocused) 1.06f else 1f)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(p.bgSurfaceAlt.copy(alpha = 0.8f))
+                                    .border(
+                                        width = if (moreFocused) TvTokens.FocusRingWidth else 1.dp,
+                                        color = if (moreFocused) p.accentBright else p.borderSubtle,
+                                        shape = RoundedCornerShape(6.dp),
+                                    )
+                                    .clickable(interactionSource = moreInteraction, indication = null) { menuOpen = true }
+                                    .focusable(interactionSource = moreInteraction),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Rounded.MoreVert, contentDescription = "More actions", tint = p.textSecondary, modifier = Modifier.size(15.dp))
+                            }
+                            DropdownMenu(
+                                expanded = menuOpen,
+                                onDismissRequest = { menuOpen = false },
+                                containerColor = p.bgSurface,
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Download", color = p.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
+                                    leadingIcon = { Icon(Icons.Rounded.Download, contentDescription = null, tint = p.accentBlue, modifier = Modifier.size(16.dp)) },
+                                    onClick = {
+                                        menuOpen = false
+                                        onDownload()
+                                    },
+                                )
+                            }
                         }
                     }
                 }
