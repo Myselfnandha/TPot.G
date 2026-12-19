@@ -510,7 +510,7 @@ fun TvCinemaContent(
                     Row(
                         modifier = Modifier.fillMaxWidth().focusGroup(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         TvActionButton(
                             label = if (showChatDock) "Close Chat" else "Chats",
@@ -537,19 +537,26 @@ fun TvCinemaContent(
                                 },
                             )
                         }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         if (searchExpanded) {
                             Row(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(34.dp)
+                                    .height(38.dp)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(p.bgRoot)
                                     .border(1.dp, p.accent, RoundedCornerShape(8.dp))
                                     .padding(horizontal = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Icon(Icons.Rounded.Search, contentDescription = null, tint = p.textSecondary, modifier = Modifier.size(15.dp))
+                                Icon(Icons.Rounded.Search, contentDescription = null, tint = p.textSecondary, modifier = Modifier.size(16.dp))
                                 Box(modifier = Modifier.weight(1f)) {
                                     if (searchQuery.isEmpty()) {
                                         Text("Search archive...", color = p.textMuted, fontSize = 12.sp)
@@ -649,8 +656,8 @@ fun TvCinemaContent(
                         .clip(RoundedCornerShape(10.dp))
                         .background(p.bgSurface.copy(alpha = if (isCompact) 0.98f else 0.92f))
                         .border(1.dp, p.borderSubtle, RoundedCornerShape(10.dp))
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                        .padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     // Replicated Web Chat Dock Header (no close dock button inside dock; non-squishing compact controls)
                     Row(
@@ -667,12 +674,12 @@ fun TvCinemaContent(
                                 imageVector = Icons.AutoMirrored.Rounded.Send,
                                 contentDescription = null,
                                 tint = p.accentBlue,
-                                modifier = Modifier.size(14.dp).rotate(-12f),
+                                modifier = Modifier.size(13.dp).rotate(-12f),
                             )
                             Text(
                                 text = "Telegram Chats",
                                 color = p.textPrimary,
-                                fontSize = 12.sp,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -683,7 +690,7 @@ fun TvCinemaContent(
                                     .clip(RoundedCornerShape(999.dp))
                                     .background(p.accentDim.copy(alpha = 0.7f))
                                     .border(1.dp, p.accent.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    .padding(horizontal = 5.dp, vertical = 1.dp),
                             ) {
                                 Text(dialogs.size.toString(), color = p.accentBright, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                             }
@@ -778,21 +785,20 @@ fun TvCinemaContent(
                         }
                     }
 
-                    // Wrap category selector so All, Channels, Chats, Groups, Bots, Saved, Contacts stay visible like web UI
-                    @OptIn(ExperimentalLayoutApi::class)
-                    FlowRow(
+                    // Small, minimal one-line category selector (All, Channels, Chats, Groups, Bots, Saved, Contacts)
+                    LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        DockChatFilter.entries.forEach { f ->
+                        items(DockChatFilter.entries, key = { it.name }) { f ->
                             val selected = dockFilter == f
                             val chipInteraction = remember { MutableInteractionSource() }
                             val chipFocused by chipInteraction.collectIsFocusedAsState()
                             val chipPressed by chipInteraction.collectIsPressedAsState()
                             Box(
                                 modifier = Modifier
-                                    .height(24.dp)
+                                    .height(26.dp)
                                     .scale(if (chipPressed) TvTokens.PressScale else if (chipFocused) TvTokens.FocusScale else 1f)
                                     .clip(RoundedCornerShape(TvTokens.PillRadius))
                                     .background(if (selected) p.accent else p.bgRoot.copy(alpha = 0.55f))
@@ -806,7 +812,7 @@ fun TvCinemaContent(
                                         shape = RoundedCornerShape(TvTokens.PillRadius),
                                     )
                                     .clickable(interactionSource = chipInteraction, indication = null) { dockFilter = f }
-                                    .padding(horizontal = 8.dp),
+                                    .padding(horizontal = 9.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
@@ -823,7 +829,7 @@ fun TvCinemaContent(
                     LazyColumn(
                         state = dockListState,
                         modifier = Modifier.weight(1f).fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         if (dockFilter == DockChatFilter.ALL || dockFilter == DockChatFilter.SAVED) {
                             item(key = "saved_messages") {
@@ -859,44 +865,44 @@ fun TvCinemaContent(
                                                 onToggleChatDock(false)
                                             }
                                         }
-                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(32.dp)
-                                            .clip(RoundedCornerShape(8.dp))
+                                            .size(26.dp)
+                                            .clip(RoundedCornerShape(7.dp))
                                             .background(p.accentDim.copy(alpha = 0.85f))
-                                            .border(1.dp, p.accent.copy(alpha = 0.45f), RoundedCornerShape(8.dp)),
+                                            .border(1.dp, p.accent.copy(alpha = 0.45f), RoundedCornerShape(7.dp)),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        Icon(Icons.Rounded.Bookmark, contentDescription = null, tint = p.accentBright, modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Rounded.Bookmark, contentDescription = null, tint = p.accentBright, modifier = Modifier.size(14.dp))
                                     }
                                     Column(modifier = Modifier.weight(1f)) {
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                             Text(
                                                 text = "Saved Messages (Personal Cloud)",
                                                 color = if (isSelected) p.accentBright else p.textPrimary,
-                                                fontSize = 12.sp,
+                                                fontSize = 11.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f, fill = false),
                                             )
-                                            Icon(Icons.Rounded.PushPin, contentDescription = null, tint = p.textSecondary, modifier = Modifier.size(11.dp))
+                                            Icon(Icons.Rounded.PushPin, contentDescription = null, tint = p.textSecondary, modifier = Modifier.size(10.dp))
                                         }
                                         Text(
                                             text = savedDialog?.username?.let { "@$it" } ?: "Personal Cloud",
                                             color = p.textSecondary,
-                                            fontSize = 10.sp,
+                                            fontSize = 9.sp,
                                             fontFamily = FontFamily.Monospace,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                     if (isSelected) {
-                                        Icon(Icons.Rounded.Check, contentDescription = null, tint = p.accentBright, modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Rounded.Check, contentDescription = null, tint = p.accentBright, modifier = Modifier.size(14.dp))
                                     }
                                 }
                             }
@@ -943,13 +949,13 @@ fun TvCinemaContent(
                                             onToggleChatDock(false)
                                         }
                                     }
-                                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(32.dp)
+                                        .size(26.dp)
                                         .clip(CircleShape)
                                         .background(p.bgSurfaceAlt)
                                         .border(1.dp, p.borderSubtle, CircleShape),
@@ -963,18 +969,18 @@ fun TvCinemaContent(
                                             modifier = Modifier.fillMaxSize(),
                                         )
                                     } else {
-                                        Text(avatarLabel, color = p.accentBright, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        Text(avatarLabel, color = p.accentBright, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                     }
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                         if (hasUnread) {
-                                            Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(p.accentBlue))
+                                            Box(modifier = Modifier.size(5.dp).clip(CircleShape).background(p.accentBlue))
                                         }
                                         Text(
                                             text = dlg.title,
                                             color = p.textPrimary,
-                                            fontSize = 12.sp,
+                                            fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
@@ -1295,7 +1301,7 @@ fun TvCinemaContent(
             } else {
                 Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     AnimatedVisibility(visible = showChatDock) {
-                        val dockWidth = (this@BoxWithConstraints.maxWidth * 0.22f).coerceIn(245.dp, 280.dp)
+                        val dockWidth = (this@BoxWithConstraints.maxWidth * 0.22f).coerceIn(235.dp, 265.dp)
                         renderChatDock(
                             Modifier
                                 .width(dockWidth)
@@ -1600,9 +1606,9 @@ private fun adaptiveGridCols(availableWidth: Dp, mode: TvCinemaViewMode): Int {
         return (availableWidth / targetCardWidth).toInt().coerceIn(1, 2)
     }
     val targetCardWidth = when (mode) {
-        TvCinemaViewMode.LARGE -> 230.dp
-        TvCinemaViewMode.STANDARD -> 175.dp
-        TvCinemaViewMode.COMPACT -> 150.dp
+        TvCinemaViewMode.LARGE -> 305.dp
+        TvCinemaViewMode.STANDARD -> 230.dp
+        TvCinemaViewMode.COMPACT -> 185.dp
     }
     return (availableWidth / targetCardWidth).toInt().coerceIn(1, 7)
 }

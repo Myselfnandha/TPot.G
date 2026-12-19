@@ -84,7 +84,7 @@ fun TvCinemaScreen(
             val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrNull()
             if (api != null && (dialogs.isEmpty() || forceRefresh)) {
                 dialogs = withContext(Dispatchers.IO) {
-                    runCatching { api.getDialogs(limit = 60) }.getOrDefault(emptyList()).map {
+                    runCatching { api.getDialogs(limit = 500) }.getOrDefault(emptyList()).map {
                         TvDialogItem(it.chatId, it.title, it.username, it.kind, it.unreadCount)
                     }
                 }

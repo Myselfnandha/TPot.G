@@ -32,7 +32,7 @@ fun TvChatsScreen() {
             loadingDialogs = true
             val loaded = withContext(Dispatchers.IO) {
                 val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrNull() ?: return@withContext emptyList()
-                runCatching { api.getDialogs(limit = 100) }.getOrDefault(emptyList()).map {
+                runCatching { api.getDialogs(limit = 500) }.getOrDefault(emptyList()).map {
                     TvDialogItem(it.chatId, it.title, it.username, it.kind, it.unreadCount)
                 }
             }
