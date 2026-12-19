@@ -886,8 +886,8 @@ jobs:
             "TPot.G-${VER}-macos-x86_64.dmg" \
             "TPot.G-${VER}-windows-x86_64-portable.zip" \
             "TPot.G-${VER}-windows-x86_64-setup.exe" \
-            "TPot.G-${VER}-android-phone-arm64-v8a.apk" \
-            "TPot.G-${VER}-android-tv-arm64-v8a.apk"
+            "TPot.G-${VER}-android-phone-universal.apk" \
+            "TPot.G-${VER}-android-tv-universal.apk"
           do
             test -s "${expected}" || { echo "Missing or empty release artifact: ${expected}" >&2; exit 1; }
           done
