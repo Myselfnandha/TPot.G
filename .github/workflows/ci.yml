@@ -326,7 +326,7 @@ jobs:
           BUILD_DESKTOP="false"
           BUILD_DOCKER="false"
 
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]] || [[ "${DISPATCH_TARGET}" == "all" ]] || [[ -z "${PREV_TAG}" ]]; then
+          if [[ "${DISPATCH_TARGET}" == "all" ]] || [[ -z "${PREV_TAG}" ]]; then
             BUILD_ANDROID="true"
             BUILD_DESKTOP="true"
             BUILD_DOCKER="true"
