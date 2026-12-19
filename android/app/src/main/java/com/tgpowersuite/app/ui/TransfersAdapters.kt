@@ -300,12 +300,17 @@ object SnifferGroupingHelper {
     }
 
     suspend fun saveDetection(det: SnifferDetection, dialogs: List<CoreDialog>): Result<String> = runCatching {
-        val savedDialog = dialogs.firstOrNull { it.kind == MainSessionViewModel.KIND_SAVED_MESSAGES }
-        if (savedDialog != null) {
+        val selfUserId = TgPowerApp.instance.credentialStore.getAccountMetadata(0)?.userId?.takeIf { it > 0L }
+        val savedChatId = dialogs.firstOrNull {
+            it.kind == MainSessionViewModel.KIND_SAVED_MESSAGES ||
+                it.kind == "saved_messages" ||
+                (selfUserId != null && it.chatId == selfUserId)
+        }?.chatId ?: selfUserId
+        if (savedChatId != null && savedChatId != 0L) {
             val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrThrow()
             val label = det.filename.ifBlank { det.title }
             api.sendMessage(
-                chatId = savedDialog.chatId,
+                chatId = savedChatId,
                 text = "Saved release: $label (chat ${det.chatId}, msg #${det.messageId})",
             )
             "Saved to Saved Messages"

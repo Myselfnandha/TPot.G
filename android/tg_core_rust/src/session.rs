@@ -669,16 +669,17 @@ impl SlotEntry {
     }
 
     pub async fn resolve_cached_peer_ref(&self, chat_id: i64) -> Result<Option<PeerRef>, String> {
-        if self.self_user_id().await == Some(chat_id) {
-            return Ok(Some(PeerId::self_user().to_ambient_ref()));
-        }
-        let peer_id = PeerId::from_bot_api_dialog_id(chat_id)
-            .ok_or_else(|| format!("Invalid chat_id: {chat_id}"))?;
-        self.session
-            .peer_ref(peer_id)
-            .await
-            .map_err(|e| e.to_string())
+        resolve_session_peer_ref(&self.session, chat_id).await
     }
+}
+
+pub async fn resolve_session_peer_ref(
+    session: &FileSession,
+    chat_id: i64,
+) -> Result<Option<PeerRef>, String> {
+    let peer_id = PeerId::from_bot_api_dialog_id(chat_id)
+        .ok_or_else(|| format!("Invalid chat_id: {chat_id}"))?;
+    session.peer_ref(peer_id).await.map_err(|e| e.to_string())
 }
 
 pub struct PendingLogin {
@@ -948,6 +949,7 @@ impl MultiAccountPool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use grammers_session::types::PeerAuth;
 
     fn temp_session_path(name: &str) -> PathBuf {
         let dir =
@@ -1170,5 +1172,33 @@ mod tests {
         let mut secret = "0123456789abcdef".to_string();
         zeroize_string(&mut secret);
         assert!(secret.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_resolve_session_peer_ref_for_self_user() {
+        let path = temp_session_path("self_user_ref");
+        let key = Arc::new(SessionKey::new([0x66u8; 32]));
+        let self_id = 6_161_427_514_i64;
+        let auth = PeerAuth::from_hash(99_999);
+
+        let sess = FileSession::new_staged(path.clone(), key);
+        sess.cache_peer(PeerInfo::User {
+            id: self_id,
+            auth: Some(auth),
+            bot: Some(false),
+            is_self: Some(true),
+        })
+        .await
+        .unwrap();
+
+        let resolved = resolve_session_peer_ref(&sess, self_id)
+            .await
+            .unwrap()
+            .expect("self user peer ref should be cached");
+        assert_eq!(resolved.id, PeerId::user(self_id).unwrap());
+        assert_ne!(resolved.id, PeerId::self_user());
+        assert_eq!(resolved.auth, auth);
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

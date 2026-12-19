@@ -56,7 +56,13 @@ fun TvCinemaScreen(
     var rawMessages by remember { mutableStateOf<List<CoreMessage>>(emptyList()) }
     var dialogs by remember { mutableStateOf<List<TvDialogItem>>(emptyList()) }
     var selectedChatId by remember {
-        mutableStateOf<Long?>(if (tvPrefs.contains("selected_chat_id")) tvPrefs.getLong("selected_chat_id", -1L).takeIf { it != -1L } else null)
+        mutableStateOf<Long?>(
+            if (tvPrefs.contains("selected_chat_id")) {
+                tvPrefs.getLong("selected_chat_id", -1L).takeIf { it != -1L && it != 0L }
+            } else {
+                null
+            }
+        )
     }
     var selectedChatName by remember { mutableStateOf(tvPrefs.getString("selected_chat_name", "Saved Messages") ?: "Saved Messages") }
     val initialFilter = remember {
@@ -97,13 +103,20 @@ fun TvCinemaScreen(
                     }
                 }
             }
-            val selfUserId = TgPowerApp.instance.credentialStore.getAccountMetadata(0)?.userId?.takeIf { it > 0L }
-            var targetId = selectedChatId
+            var selfUserId = TgPowerApp.instance.credentialStore.getAccountMetadata(0)?.userId?.takeIf { it > 0L }
+            if (selfUserId == null && api != null) {
+                selfUserId = withContext(Dispatchers.IO) {
+                    runCatching {
+                        api.getAccounts().firstOrNull { it.slot == 0 && it.authorized }?.userId?.takeIf { it > 0L }
+                    }.getOrNull()
+                }
+            }
+            var targetId = selectedChatId?.takeIf { it != 0L }
             if (targetId == null) {
                 val me = dialogs.firstOrNull {
                     it.kind == "saved_messages" || it.kind == "saved" || (selfUserId != null && it.chatId == selfUserId)
                 }
-                val resolvedId = me?.chatId ?: selfUserId
+                val resolvedId = me?.chatId?.takeIf { it != 0L } ?: selfUserId
                 if (resolvedId != null) {
                     val resolvedTitle = me?.title?.takeIf { it.isNotBlank() } ?: "Saved Messages"
                     targetId = resolvedId
@@ -180,12 +193,16 @@ fun TvCinemaScreen(
                     Toast.makeText(context, "Core not ready", Toast.LENGTH_SHORT).show()
                     return@launch
                 }
+                val effectiveChatId = msg.chatId.takeIf { it != 0L }
+                    ?: selectedChatId?.takeIf { it != 0L }
+                    ?: TgPowerApp.instance.credentialStore.getAccountMetadata(0)?.userId?.takeIf { it > 0L }
+                    ?: 0L
                 val streamResult = withContext(Dispatchers.IO) {
                     runCatching {
-                        api.getStreamUrl(chatId = msg.chatId, messageId = msg.messageId, filename = fileName)
+                        api.getStreamUrl(chatId = effectiveChatId, messageId = msg.messageId, filename = fileName)
                     }.recoverCatching {
                         val refreshedApi = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = true).getOrThrow()
-                        refreshedApi.getStreamUrl(chatId = msg.chatId, messageId = msg.messageId, filename = fileName)
+                        refreshedApi.getStreamUrl(chatId = effectiveChatId, messageId = msg.messageId, filename = fileName)
                     }
                 }
                 val stream = streamResult.getOrElse { err ->
@@ -231,7 +248,8 @@ fun TvCinemaScreen(
         continueItems = continueItems,
         loading = loading,
         onSelectChat = { id, name ->
-            val resolvedId = id ?: TgPowerApp.instance.credentialStore.getAccountMetadata(0)?.userId?.takeIf { it > 0L }
+            val resolvedId = id?.takeIf { it != 0L }
+                ?: TgPowerApp.instance.credentialStore.getAccountMetadata(0)?.userId?.takeIf { it > 0L }
             selectedChatId = resolvedId
             selectedChatName = name
             tvPrefs.edit()

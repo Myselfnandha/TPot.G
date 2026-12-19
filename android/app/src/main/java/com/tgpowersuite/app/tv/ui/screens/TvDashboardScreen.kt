@@ -58,8 +58,9 @@ fun TvDashboardScreen() {
     LaunchedEffect(Unit) { reloadAll() }
 
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
+        val selfUserId = TgPowerApp.instance.credentialStore.getAccountMetadata(0)?.userId?.takeIf { it > 0L } ?: 0L
         uris.forEach { uri ->
-            StreamingForegroundService.enqueueUpload(context = context, chatId = 0L, sourceUriOrPath = uri.toString())
+            StreamingForegroundService.enqueueUpload(context = context, chatId = selfUserId, sourceUriOrPath = uri.toString())
         }
         if (uris.isNotEmpty()) {
             Toast.makeText(context, "Queued ${uris.size} upload(s) to Saved Messages", Toast.LENGTH_SHORT).show()

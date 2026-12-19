@@ -108,7 +108,12 @@ class StreamingForegroundService : Service() {
             }
 
             ACTION_ENQUEUE_DOWNLOAD -> {
-                val chatId = intent.getLongExtra(EXTRA_CHAT_ID, 0L)
+                val rawChatId = intent.getLongExtra(EXTRA_CHAT_ID, 0L)
+                val chatId = if (rawChatId != 0L) {
+                    rawChatId
+                } else {
+                    TgPowerApp.instance.credentialStore.getAccountMetadata(0)?.userId?.takeIf { it > 0L } ?: 0L
+                }
                 val messageId = intent.getLongExtra(EXTRA_MESSAGE_ID, 0L)
                 val filename = intent.getStringExtra(EXTRA_FILENAME).orEmpty().ifBlank { "media_$messageId" }
                 val mimeType = intent.getStringExtra(EXTRA_MIME_TYPE).orEmpty().ifBlank { "application/octet-stream" }
@@ -121,7 +126,12 @@ class StreamingForegroundService : Service() {
             }
 
             ACTION_ENQUEUE_UPLOAD -> {
-                val chatId = intent.getLongExtra(EXTRA_CHAT_ID, 0L)
+                val rawChatId = intent.getLongExtra(EXTRA_CHAT_ID, 0L)
+                val chatId = if (rawChatId != 0L) {
+                    rawChatId
+                } else {
+                    TgPowerApp.instance.credentialStore.getAccountMetadata(0)?.userId?.takeIf { it > 0L } ?: 0L
+                }
                 val source = intent.getStringExtra(EXTRA_SOURCE_URI_OR_PATH).orEmpty()
                 val filename = intent.getStringExtra(EXTRA_FILENAME).orEmpty()
                 val mimeType = intent.getStringExtra(EXTRA_MIME_TYPE).orEmpty().ifBlank { "application/octet-stream" }
