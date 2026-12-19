@@ -109,7 +109,7 @@ dpkg-deb --build "${DEB_STAGE}" "${OUT_DIR}/TPot.G-${VERSION}-linux-${ARCHIVE_AR
 # 3. Build AppImage
 APPDIR="${OUT_DIR}/tpot.g.AppDir"
 rm -rf "${APPDIR}"
-mkdir -p "${APPDIR}/usr/bin" "${APPDIR}/usr/share/applications" "${APPDIR}/usr/share/icons/hicolor/256x256/apps"
+mkdir -p "${APPDIR}/usr/bin" "${APPDIR}/usr/share/applications" "${APPDIR}/usr/share/icons/hicolor/256x256/apps" "${APPDIR}/usr/share/metainfo"
 cp -a "${OUT_DIR}/pyi-dist/tpot.g/." "${APPDIR}/usr/bin/"
 [ -f "${ROOT_DIR}/assets/tg-power-suite.png" ] && cp "${ROOT_DIR}/assets/tg-power-suite.png" "${APPDIR}/tpot.g.png" && cp "${ROOT_DIR}/assets/tg-power-suite.png" "${APPDIR}/usr/share/icons/hicolor/256x256/apps/tpot.g.png" || true
 
@@ -124,6 +124,19 @@ Type=Application
 Categories=AudioVideo;Network;
 EOF
 cp "${APPDIR}/tpot.g.desktop" "${APPDIR}/usr/share/applications/tpot.g.desktop"
+
+cat > "${APPDIR}/usr/share/metainfo/tpot.g.appdata.xml" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>tpot.g.desktop</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <name>TPot.G</name>
+  <summary>Local-first Telegram Media Streaming &amp; Turbo Suite</summary>
+  <launchable type="desktop-id">tpot.g.desktop</launchable>
+  <url type="homepage">https://github.com/Myselfnandha/TPot.G</url>
+</component>
+EOF
 
 cat > "${APPDIR}/AppRun" <<'EOF'
 #!/usr/bin/env bash
