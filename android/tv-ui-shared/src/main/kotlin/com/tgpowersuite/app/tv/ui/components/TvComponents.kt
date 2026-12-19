@@ -1,15 +1,17 @@
 package com.tgpowersuite.app.tv.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -39,11 +41,13 @@ import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -51,6 +55,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
@@ -63,13 +68,17 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -88,69 +97,141 @@ enum class TvNavTab(val label: String, val icon: ImageVector) {
 }
 
 @Composable
-fun TvFocusPill(
+private fun TvGlassInteractiveButton(
     label: String,
-    selected: Boolean,
+    filled: Boolean,
     onClick: () -> Unit,
+    cornerRadius: Dp,
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
     contentDescription: String? = null,
+    enabled: Boolean = true,
+    loading: Boolean = false,
+    compact: Boolean = false,
     badgeCount: Int = 0,
     failedCount: Int = 0,
     accentColor: Color? = null,
+    unfilledGlassAlpha: Float = 0.72f,
 ) {
     val p = LocalTPotPalette.current
+    val haptic = LocalHapticFeedback.current
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
-    val scale by animateFloatAsState(if (focused) TvTokens.FocusScale else 1f, label = "pillScale")
+    val pressed by interactionSource.collectIsPressedAsState()
+    val isInteractive = enabled && !loading
+    val scale by animateFloatAsState(
+        targetValue = when {
+            !isInteractive -> 1f
+            pressed -> TvTokens.PressScale
+            focused -> TvTokens.FocusScale
+            else -> 1f
+        },
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "tvBtnScale",
+    )
     val activeAccent = accentColor ?: p.accent
 
-    val bg by animateColorAsState(
-        when {
-            selected -> activeAccent
-            focused -> p.bgSurfaceAlt
-            else -> p.bgSurface
-        },
-        label = "pillBg",
-    )
-    val borderColor = when {
-        focused -> p.accentBright
-        selected -> activeAccent
-        else -> p.borderSubtle
+    val targetBg = when {
+        filled && pressed && isInteractive -> activeAccent.copy(alpha = 0.78f)
+        filled && focused && isInteractive -> activeAccent
+        filled -> activeAccent.copy(alpha = 0.88f)
+        pressed && isInteractive -> p.bgSurfaceAlt.copy(alpha = 0.92f)
+        focused && isInteractive -> p.bgSurfaceAlt.copy(alpha = 0.90f)
+        else -> p.bgSurface.copy(alpha = unfilledGlassAlpha)
     }
-    val contentColor = if (selected) p.onAccent else p.textPrimary
-    val isIconOnly = label.isBlank() && icon != null
+    val bg by animateColorAsState(targetBg, label = "tvBtnBg")
+
+    val borderColor = when {
+        focused && isInteractive && filled -> Color.White.copy(alpha = 0.94f)
+        focused && isInteractive -> p.accentBright
+        filled -> activeAccent.copy(alpha = 0.92f)
+        accentColor != null -> accentColor.copy(alpha = 0.55f)
+        else -> p.borderSubtle.copy(alpha = 0.85f)
+    }
+    val borderWidth = when {
+        focused && isInteractive && filled -> TvTokens.FocusRingWidthFilled
+        focused && isInteractive -> TvTokens.FocusRingWidth
+        else -> TvTokens.BorderThin
+    }
+    val elevation = when {
+        focused && isInteractive && filled -> 12.dp
+        focused && isInteractive -> 8.dp
+        else -> 0.dp
+    }
+    val contentColor = when {
+        filled -> p.onAccent
+        accentColor != null -> accentColor
+        else -> p.textPrimary
+    }
+    val isIconOnly = label.isBlank() && (icon != null || loading)
+    val shape = RoundedCornerShape(cornerRadius)
+    val minHeight = if (compact) 34.dp else TvTokens.MinButtonHeight
+    val hPad = when {
+        isIconOnly && compact -> 8.dp
+        isIconOnly -> 11.dp
+        compact -> 9.dp
+        else -> 14.dp
+    }
+    val vPad = if (compact) 6.dp else 8.dp
 
     Surface(
         modifier = modifier
-            .defaultMinSize(minHeight = TvTokens.MinButtonHeight)
+            .defaultMinSize(minHeight = minHeight)
             .scale(scale)
-            .clip(RoundedCornerShape(TvTokens.PillRadius))
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
-            .focusable(interactionSource = interactionSource),
-        shape = RoundedCornerShape(TvTokens.PillRadius),
+            .alpha(if (enabled) 1f else 0.48f)
+            .clip(shape)
+            .then(if (isInteractive) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
+            .clickable(
+                enabled = isInteractive,
+                interactionSource = interactionSource,
+                indication = ripple(color = if (filled) p.onAccent else p.accentBright),
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                },
+            ),
+        shape = shape,
         color = bg,
-        shadowElevation = if (focused) 8.dp else 0.dp,
-        border = BorderStroke(if (focused) TvTokens.FocusRingWidth else TvTokens.BorderThin, borderColor),
+        shadowElevation = elevation,
+        border = BorderStroke(
+            width = borderWidth,
+            color = borderColor,
+        ),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = if (isIconOnly) 11.dp else 14.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = hPad, vertical = vPad),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(if (isIconOnly) 0.dp else 6.dp, Alignment.CenterHorizontally),
+            horizontalArrangement = Arrangement.spacedBy(
+                space = when {
+                    isIconOnly -> 0.dp
+                    compact -> 4.dp
+                    else -> 6.dp
+                },
+                alignment = Alignment.CenterHorizontally,
+            ),
         ) {
-            if (icon != null) {
+            if (loading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(if (compact) 14.dp else 16.dp),
+                    strokeWidth = 2.dp,
+                    color = contentColor,
+                )
+            } else if (icon != null) {
                 Icon(
                     imageVector = icon,
                     contentDescription = contentDescription ?: label.ifBlank { null },
                     tint = contentColor,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(if (compact) 15.dp else 16.dp),
                 )
             }
             if (label.isNotBlank()) {
                 Text(
                     text = label,
                     color = contentColor,
-                    fontSize = 13.sp,
+                    fontSize = if (compact) 12.sp else 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -160,12 +241,12 @@ fun TvFocusPill(
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(if (selected) p.onAccent.copy(alpha = 0.2f) else p.accentDim)
+                        .background(if (filled) p.onAccent.copy(alpha = 0.2f) else p.accentDim)
                         .padding(horizontal = 6.dp, vertical = 1.dp),
                 ) {
                     Text(
                         text = badgeCount.toString(),
-                        color = if (selected) p.onAccent else p.accentBright,
+                        color = if (filled) p.onAccent else p.accentBright,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                     )
@@ -184,12 +265,83 @@ fun TvFocusPill(
 }
 
 @Composable
+fun TvFocusPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    contentDescription: String? = null,
+    badgeCount: Int = 0,
+    failedCount: Int = 0,
+    accentColor: Color? = null,
+    enabled: Boolean = true,
+    loading: Boolean = false,
+) = TvGlassInteractiveButton(
+    label = label,
+    filled = selected,
+    onClick = onClick,
+    cornerRadius = TvTokens.PillRadius,
+    modifier = modifier,
+    icon = icon,
+    contentDescription = contentDescription,
+    enabled = enabled,
+    loading = loading,
+    compact = false,
+    badgeCount = badgeCount,
+    failedCount = failedCount,
+    accentColor = accentColor,
+    unfilledGlassAlpha = 0.85f,
+)
+
+@Composable
+fun TvActionButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    contentDescription: String? = null,
+    primary: Boolean = false,
+    enabled: Boolean = true,
+    loading: Boolean = false,
+    compact: Boolean = false,
+    accentColor: Color? = null,
+) = TvGlassInteractiveButton(
+    label = label,
+    filled = primary,
+    onClick = onClick,
+    cornerRadius = if (compact) TvTokens.ButtonRadiusSmall else TvTokens.ButtonRadius,
+    modifier = modifier,
+    icon = icon,
+    contentDescription = contentDescription,
+    enabled = enabled,
+    loading = loading,
+    compact = compact,
+    accentColor = accentColor,
+    unfilledGlassAlpha = 0.72f,
+)
+
+@Composable
 fun TvPrimaryButton(
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
-) = TvFocusPill(label = label, selected = true, onClick = onClick, modifier = modifier, icon = icon)
+    enabled: Boolean = true,
+    loading: Boolean = false,
+    compact: Boolean = false,
+    accentColor: Color? = null,
+) = TvActionButton(
+    label = label,
+    onClick = onClick,
+    modifier = modifier,
+    icon = icon,
+    primary = true,
+    enabled = enabled,
+    loading = loading,
+    compact = compact,
+    accentColor = accentColor,
+)
 
 @Composable
 fun TvSecondaryButton(
@@ -197,7 +349,45 @@ fun TvSecondaryButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
-) = TvFocusPill(label = label, selected = false, onClick = onClick, modifier = modifier, icon = icon)
+    enabled: Boolean = true,
+    loading: Boolean = false,
+    compact: Boolean = false,
+    accentColor: Color? = null,
+) = TvActionButton(
+    label = label,
+    onClick = onClick,
+    modifier = modifier,
+    icon = icon,
+    primary = false,
+    enabled = enabled,
+    loading = loading,
+    compact = compact,
+    accentColor = accentColor,
+)
+
+@Composable
+fun TvIconButton(
+    icon: ImageVector,
+    contentDescription: String?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    primary: Boolean = false,
+    enabled: Boolean = true,
+    loading: Boolean = false,
+    compact: Boolean = false,
+    accentColor: Color? = null,
+) = TvActionButton(
+    label = "",
+    onClick = onClick,
+    modifier = modifier,
+    icon = icon,
+    contentDescription = contentDescription,
+    primary = primary,
+    enabled = enabled,
+    loading = loading,
+    compact = compact,
+    accentColor = accentColor,
+)
 
 @Composable
 fun TvSurfaceCard(
@@ -210,23 +400,33 @@ fun TvSurfaceCard(
     val p = LocalTPotPalette.current
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
+    val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        if (focused && onClick != null) TvTokens.FocusScale else 1f,
+        when {
+            onClick == null -> 1f
+            pressed -> TvTokens.PressScale
+            focused -> TvTokens.FocusScale
+            else -> 1f
+        },
         label = "cardScale",
     )
 
     val borderColor = when {
-        focused -> p.accentBright
+        focused && onClick != null -> p.accentBright
         selected -> p.accent
         else -> p.borderSubtle
     }
-    val borderWidth = if (focused) TvTokens.FocusRingWidth else TvTokens.BorderThin
+    val borderWidth = if (focused && onClick != null) TvTokens.FocusRingWidth else TvTokens.BorderThin
+    val cardBg = when {
+        selected -> p.accentDim.copy(alpha = if (pressed && onClick != null) 0.45f else 0.55f)
+        pressed && onClick != null -> p.bgSurfaceAlt.copy(alpha = 0.88f)
+        else -> p.bgSurface.copy(alpha = 0.80f)
+    }
 
     val clickMod = if (onClick != null) {
         Modifier
             .scale(scale)
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
-            .focusable(interactionSource = interactionSource)
     } else {
         Modifier
     }
@@ -235,12 +435,10 @@ fun TvSurfaceCard(
         modifier = modifier
             .then(clickMod)
             .clip(RoundedCornerShape(cornerRadius))
-            .background(
-                if (selected) p.accentDim.copy(alpha = 0.55f) else p.bgSurface.copy(alpha = 0.80f),
-            )
+            .background(cardBg)
             .border(
                 borderWidth,
-                if (focused || selected) borderColor else p.borderSubtle.copy(alpha = 0.75f),
+                if ((focused && onClick != null) || selected) borderColor else p.borderSubtle.copy(alpha = 0.75f),
                 RoundedCornerShape(cornerRadius),
             ),
         content = content,
@@ -343,11 +541,21 @@ fun TvBrandLogo(
     val p = LocalTPotPalette.current
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        when {
+            onClick == null -> 1f
+            pressed -> TvTokens.PressScale
+            focused -> TvTokens.FocusScale
+            else -> 1f
+        },
+        label = "brandScale",
+    )
     val mod = if (onClick != null) {
         Modifier
+            .scale(scale)
             .clip(RoundedCornerShape(12.dp))
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
-            .focusable(interactionSource = interactionSource)
             .then(
                 if (focused) Modifier.border(TvTokens.FocusRingWidth, p.accentBright, RoundedCornerShape(12.dp))
                 else Modifier,
@@ -409,88 +617,173 @@ fun TvTopHeader(
 ) {
     val p = LocalTPotPalette.current
 
-    Column(modifier = modifier.fillMaxWidth().background(p.bgSurface.copy(alpha = 0.88f))) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(TvTokens.HeaderHeight)
-                .padding(horizontal = TvTokens.ScreenPadding),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            TvBrandLogo()
-
-            Spacer(Modifier.weight(1f))
-
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(p.bgRoot.copy(alpha = 0.72f))
-                    .border(1.dp, p.borderSubtle.copy(alpha = 0.8f), RoundedCornerShape(24.dp))
-                    .padding(horizontal = 5.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TvNavTab.entries.forEach { tab ->
-                    TvFocusPill(
-                        label = tab.label,
-                        icon = tab.icon,
-                        selected = activeTab == tab,
-                        badgeCount = if (tab == TvNavTab.DASHBOARD) activeTransfers else 0,
-                        failedCount = if (tab == TvNavTab.DASHBOARD) failedTransfers else 0,
-                        onClick = { onSelectTab(tab) },
-                    )
-                }
-            }
-
-            Spacer(Modifier.weight(1f))
-
-            if (updateBadgeLabel != null && onClickUpdateBadge != null) {
-                TvFocusPill(
-                    label = updateBadgeLabel,
-                    icon = Icons.Rounded.Download,
-                    selected = true,
-                    onClick = onClickUpdateBadge,
-                )
-            }
-
-            // Telegram Account Badge (profile icon + username badge, non-status-button)
-            Row(
-                modifier = Modifier
-                    .widthIn(max = 200.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(p.bgRoot.copy(alpha = 0.72f))
-                    .border(1.dp, p.borderSubtle.copy(alpha = 0.85f), RoundedCornerShape(999.dp))
-                    .padding(start = 6.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Box(
+    BoxWithConstraints(modifier = modifier.fillMaxWidth().background(p.bgSurface.copy(alpha = 0.88f))) {
+        val isCompact = maxWidth < 700.dp
+        Column(modifier = Modifier.fillMaxWidth()) {
+            if (isCompact) {
+                Row(
                     modifier = Modifier
-                        .size(26.dp)
-                        .clip(CircleShape)
-                        .background(p.accentDim)
-                        .border(1.dp, p.accent.copy(alpha = 0.5f), CircleShape),
-                    contentAlignment = Alignment.Center,
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Person,
-                        contentDescription = "Telegram Account",
-                        tint = p.accentBright,
-                        modifier = Modifier.size(15.dp),
-                    )
+                    TvBrandLogo(size = 28.dp, titleSizeSp = 15)
+
+                    Spacer(Modifier.weight(1f))
+
+                    if (updateBadgeLabel != null && onClickUpdateBadge != null) {
+                        TvPrimaryButton(
+                            label = updateBadgeLabel,
+                            icon = Icons.Rounded.Download,
+                            compact = true,
+                            onClick = onClickUpdateBadge,
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .widthIn(max = 150.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(p.bgRoot.copy(alpha = 0.72f))
+                            .border(1.dp, p.borderSubtle.copy(alpha = 0.85f), RoundedCornerShape(999.dp))
+                            .padding(start = 4.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(p.accentDim)
+                                .border(1.dp, p.accent.copy(alpha = 0.5f), CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Person,
+                                contentDescription = "Telegram Account",
+                                tint = p.accentBright,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
+                        Text(
+                            text = userLabel,
+                            color = p.textPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
-                Text(
-                    text = userLabel,
-                    color = p.textPrimary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, bottom = 8.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(p.bgRoot.copy(alpha = 0.72f))
+                        .border(1.dp, p.borderSubtle.copy(alpha = 0.8f), RoundedCornerShape(20.dp))
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TvNavTab.entries.forEach { tab ->
+                        TvFocusPill(
+                            label = tab.label,
+                            icon = tab.icon,
+                            selected = activeTab == tab,
+                            badgeCount = if (tab == TvNavTab.DASHBOARD) activeTransfers else 0,
+                            failedCount = if (tab == TvNavTab.DASHBOARD) failedTransfers else 0,
+                            onClick = { onSelectTab(tab) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(TvTokens.HeaderHeight)
+                        .padding(horizontal = TvTokens.ScreenPadding),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    TvBrandLogo()
+
+                    Spacer(Modifier.weight(1f))
+
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(p.bgRoot.copy(alpha = 0.72f))
+                            .border(1.dp, p.borderSubtle.copy(alpha = 0.8f), RoundedCornerShape(24.dp))
+                            .padding(horizontal = 5.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TvNavTab.entries.forEach { tab ->
+                            TvFocusPill(
+                                label = tab.label,
+                                icon = tab.icon,
+                                selected = activeTab == tab,
+                                badgeCount = if (tab == TvNavTab.DASHBOARD) activeTransfers else 0,
+                                failedCount = if (tab == TvNavTab.DASHBOARD) failedTransfers else 0,
+                                onClick = { onSelectTab(tab) },
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.weight(1f))
+
+                    if (updateBadgeLabel != null && onClickUpdateBadge != null) {
+                        TvPrimaryButton(
+                            label = updateBadgeLabel,
+                            icon = Icons.Rounded.Download,
+                            compact = true,
+                            onClick = onClickUpdateBadge,
+                        )
+                    }
+
+                    // Telegram Account Badge (profile icon + username badge, non-status-button)
+                    Row(
+                        modifier = Modifier
+                            .widthIn(max = 200.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(p.bgRoot.copy(alpha = 0.72f))
+                            .border(1.dp, p.borderSubtle.copy(alpha = 0.85f), RoundedCornerShape(999.dp))
+                            .padding(start = 6.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(p.accentDim)
+                                .border(1.dp, p.accent.copy(alpha = 0.5f), CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Person,
+                                contentDescription = "Telegram Account",
+                                tint = p.accentBright,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                        Text(
+                            text = userLabel,
+                            color = p.textPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
+            Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(p.borderSubtle.copy(alpha = 0.65f)))
         }
-        Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(p.borderSubtle.copy(alpha = 0.65f)))
     }
 }
 

@@ -40,10 +40,12 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -74,7 +76,9 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import com.tgpowersuite.app.TgPowerApp
-import com.tgpowersuite.app.tv.ui.components.TvFocusPill
+import com.tgpowersuite.app.tv.ui.components.TvActionButton
+import com.tgpowersuite.app.tv.ui.components.TvPrimaryButton
+import com.tgpowersuite.app.tv.ui.components.TvSecondaryButton
 import com.tgpowersuite.app.tv.ui.theme.LocalTPotPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -134,10 +138,12 @@ fun TvPlayerScreen(
     var currentPosMs by remember { mutableLongStateOf(request.resumePositionMs) }
     var totalDurationMs by remember { mutableLongStateOf((request.durationSec * 1000L).coerceAtLeast(1L)) }
     var hudVisible by remember { mutableStateOf(true) }
+    var hudInteractionTick by remember { mutableIntStateOf(0) }
     var playbackSpeed by remember { mutableFloatStateOf(1f) }
     var showAudioDialog by remember { mutableStateOf(false) }
     var showSubtitleDialog by remember { mutableStateOf(false) }
     var tracksSnapshot by remember { mutableStateOf<Tracks>(Tracks.EMPTY) }
+    val rootFocus = remember { FocusRequester() }
     val playPauseFocus = remember { FocusRequester() }
 
     fun snapshotPosAndDur(): Pair<Long, Long> {
@@ -206,10 +212,20 @@ fun TvPlayerScreen(
     }
 
     // Auto-hide HUD after 5s when playing
-    LaunchedEffect(hudVisible, isPlaying, showAudioDialog, showSubtitleDialog) {
+    LaunchedEffect(hudVisible, isPlaying, showAudioDialog, showSubtitleDialog, hudInteractionTick) {
         if (hudVisible && isPlaying && !showAudioDialog && !showSubtitleDialog) {
             delay(5_000L)
             hudVisible = false
+        }
+    }
+
+    // Transfer D-pad focus reliably when HUD visibility changes
+    LaunchedEffect(hudVisible) {
+        withFrameNanos {}
+        if (hudVisible) {
+            runCatching { playPauseFocus.requestFocus() }
+        } else {
+            runCatching { rootFocus.requestFocus() }
         }
     }
 
@@ -226,9 +242,11 @@ fun TvPlayerScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .focusRequester(rootFocus)
             .focusable()
             .onPreviewKeyEvent { ev ->
                 if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                hudInteractionTick++
                 when (ev.nativeKeyEvent.keyCode) {
                     KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
                         if (!hudVisible) {
@@ -250,6 +268,16 @@ fun TvPlayerScreen(
                             true
                         } else false
                     }
+                    KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                        player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
+                        hudVisible = true
+                        true
+                    }
+                    KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                        player.seekTo((player.currentPosition + 10_000L).coerceAtMost(totalDurationMs))
+                        hudVisible = true
+                        true
+                    }
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_SPACE -> {
                         if (player.isPlaying) player.pause() else player.play()
                         hudVisible = true
@@ -270,6 +298,9 @@ fun TvPlayerScreen(
             factory = { ctx ->
                 PlayerView(ctx).apply {
                     useController = false
+                    isFocusable = false
+                    isFocusableInTouchMode = false
+                    descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
                     this.player = player
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -286,10 +317,6 @@ fun TvPlayerScreen(
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize(),
         ) {
-            LaunchedEffect(Unit) {
-                runCatching { playPauseFocus.requestFocus() }
-            }
-
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -310,14 +337,15 @@ fun TvPlayerScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    TvFocusPill(
+                    TvSecondaryButton(
                         label = "Back",
                         icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                        selected = false,
                         onClick = {
+                            hudInteractionTick++
                             saveProgressNow()
                             onClose()
                         },
+                        compact = true,
                     )
                     Text(
                         text = request.title,
@@ -328,15 +356,16 @@ fun TvPlayerScreen(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    TvFocusPill(
+                    TvSecondaryButton(
                         label = "Open in VLC",
                         icon = Icons.AutoMirrored.Rounded.OpenInNew,
-                        selected = false,
                         onClick = {
+                            hudInteractionTick++
                             saveProgressNow()
                             player.pause()
                             onOpenExternalVlc()
                         },
+                        compact = true,
                     )
                 }
 
@@ -375,43 +404,57 @@ fun TvPlayerScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        TvFocusPill(
+                        TvSecondaryButton(
                             label = "-10s",
                             icon = Icons.Rounded.FastRewind,
-                            selected = false,
-                            onClick = { player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L)) },
+                            onClick = {
+                                hudInteractionTick++
+                                player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
+                            },
+                            compact = true,
                         )
-                        TvFocusPill(
+                        TvPrimaryButton(
                             label = if (isPlaying) "Pause" else "Play",
                             icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            selected = true,
-                            onClick = { if (player.isPlaying) player.pause() else player.play() },
+                            onClick = {
+                                hudInteractionTick++
+                                if (player.isPlaying) player.pause() else player.play()
+                            },
                             modifier = Modifier.focusRequester(playPauseFocus),
                         )
-                        TvFocusPill(
+                        TvSecondaryButton(
                             label = "+10s",
                             icon = Icons.Rounded.FastForward,
-                            selected = false,
-                            onClick = { player.seekTo((player.currentPosition + 10_000L).coerceAtMost(totalDurationMs)) },
+                            onClick = {
+                                hudInteractionTick++
+                                player.seekTo((player.currentPosition + 10_000L).coerceAtMost(totalDurationMs))
+                            },
+                            compact = true,
                         )
                         Spacer(Modifier.weight(1f))
-                        TvFocusPill(
+                        TvSecondaryButton(
                             label = "Audio",
                             icon = Icons.Rounded.Audiotrack,
-                            selected = false,
-                            onClick = { showAudioDialog = true },
+                            onClick = {
+                                hudInteractionTick++
+                                showAudioDialog = true
+                            },
+                            compact = true,
                         )
-                        TvFocusPill(
+                        TvSecondaryButton(
                             label = "Subtitles",
                             icon = Icons.Rounded.Subtitles,
-                            selected = false,
-                            onClick = { showSubtitleDialog = true },
+                            onClick = {
+                                hudInteractionTick++
+                                showSubtitleDialog = true
+                            },
+                            compact = true,
                         )
-                        TvFocusPill(
+                        TvSecondaryButton(
                             label = "${playbackSpeed}x",
                             icon = Icons.Rounded.Speed,
-                            selected = false,
                             onClick = {
+                                hudInteractionTick++
                                 val next = when (playbackSpeed) {
                                     1f -> 1.25f
                                     1.25f -> 1.5f
@@ -421,6 +464,7 @@ fun TvPlayerScreen(
                                 playbackSpeed = next
                                 player.playbackParameters = PlaybackParameters(next)
                             },
+                            compact = true,
                         )
                     }
                 }
@@ -499,6 +543,11 @@ private fun TrackPickerDialog(
     onDismiss: () -> Unit,
 ) {
     val p = LocalTPotPalette.current
+    val firstFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        withFrameNanos {}
+        runCatching { firstFocus.requestFocus() }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = p.bgSurface,
@@ -507,24 +556,41 @@ private fun TrackPickerDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (onDisable != null) {
-                    TvFocusPill(label = "Off (Disable Subtitles)", selected = options.none { it.selected }, onClick = onDisable)
+                    TvActionButton(
+                        label = "Off (Disable Subtitles)",
+                        primary = options.none { it.selected },
+                        onClick = onDisable,
+                        modifier = Modifier.fillMaxWidth().focusRequester(firstFocus),
+                        compact = true,
+                    )
                 }
                 if (options.isEmpty()) {
                     Text("No tracks detected in this stream.", color = p.textSecondary, fontSize = 13.sp)
                 } else {
-                    options.forEach { opt ->
-                        TvFocusPill(
+                    options.forEachIndexed { idx, opt ->
+                        val itemModifier = if (onDisable == null && idx == 0) {
+                            Modifier.fillMaxWidth().focusRequester(firstFocus)
+                        } else {
+                            Modifier.fillMaxWidth()
+                        }
+                        TvActionButton(
                             label = opt.label,
-                            selected = opt.selected,
+                            primary = opt.selected,
                             onClick = { onSelect(opt) },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = itemModifier,
+                            compact = true,
                         )
                     }
                 }
             }
         },
         confirmButton = {
-            TvFocusPill(label = "Close", selected = false, onClick = onDismiss)
+            val closeModifier = if (onDisable == null && options.isEmpty()) {
+                Modifier.focusRequester(firstFocus)
+            } else {
+                Modifier
+            }
+            TvSecondaryButton(label = "Close", onClick = onDismiss, modifier = closeModifier, compact = true)
         },
     )
 }

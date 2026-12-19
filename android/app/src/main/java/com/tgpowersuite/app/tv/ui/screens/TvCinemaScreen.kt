@@ -179,7 +179,10 @@ fun TvCinemaScreen(
         onViewModeChange = { tvPrefs.edit().putString("cinema_view_mode", it.name).apply() },
         onToggleChatDock = { tvPrefs.edit().putBoolean("show_chat_dock", it).apply() },
         onRefresh = { loadCinema(forceRefresh = true) },
-        onPlay = { item, resumeMs -> launchStream(item, resumeMs, useVlc = false) },
+        onPlay = { item, resumeMs ->
+            val preferVlc = TgPowerApp.instance.credentialStore.preferredPlayerPackage != null
+            launchStream(item, resumeMs, useVlc = preferVlc)
+        },
         onPlayVlc = { item, resumeMs -> launchStream(item, resumeMs, useVlc = true) },
         onDownload = { item ->
             val msg = rawMessages.firstOrNull { it.chatId == item.chatId && it.messageId == item.messageId } ?: return@TvCinemaContent

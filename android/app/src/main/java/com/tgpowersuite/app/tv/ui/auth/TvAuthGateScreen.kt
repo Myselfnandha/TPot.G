@@ -227,7 +227,7 @@ fun TvAuthGateScreen(
                 }
             }
         },
-        onChangePhone = { authStep = TvAuthStep.PHONE },
+        onChangePhone = { errorMsg = null; authStep = TvAuthStep.PHONE },
         twoFaText = twoFaText,
         twoFaHint = twoFaHint,
         onTwoFaChange = { twoFaText = it },
@@ -255,7 +255,7 @@ fun TvAuthGateScreen(
             }
         },
         backToQrLabel = if (twoFactorOrigin == TvAuthStep.QR) "Back to QR Login" else "Back to Phone Login",
-        onBackFromTwoFa = { authStep = twoFactorOrigin },
+        onBackFromTwoFa = { errorMsg = null; authStep = twoFactorOrigin },
         onSwitchToQr = { errorMsg = null; authStep = TvAuthStep.QR },
         onSwitchToPhone = { errorMsg = null; authStep = TvAuthStep.PHONE },
         onRetry = { sessionVm.evaluateStartupGate() },

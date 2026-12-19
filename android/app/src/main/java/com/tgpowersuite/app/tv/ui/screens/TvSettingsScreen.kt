@@ -128,7 +128,9 @@ fun TvSettingsScreen(
         onLogout = {
             scope.launch {
                 withContext(Dispatchers.IO) {
-                    TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrNull()?.logout(0)
+                    runCatching {
+                        TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrNull()?.logout(0)
+                    }
                     creds.clearAccountMetadata(0)
                 }
                 sessionVm.evaluateStartupGate()
@@ -136,10 +138,22 @@ fun TvSettingsScreen(
         },
         onClearCache = {
             scope.launch {
-                withContext(Dispatchers.IO) {
-                    TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrNull()?.clearCache()
+                val cleared = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrNull()
+                        if (api != null) {
+                            api.clearCache()
+                            true
+                        } else {
+                            false
+                        }
+                    }.getOrDefault(false)
                 }
-                Toast.makeText(context, "Stream cache cleared", Toast.LENGTH_SHORT).show()
+                Toast.makeText(
+                    context,
+                    if (cleared) "Stream cache cleared" else "Core unavailable; cache not cleared",
+                    Toast.LENGTH_SHORT,
+                ).show()
             }
         },
         onSaveLanConfig = { url, token ->

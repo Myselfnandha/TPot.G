@@ -42,6 +42,8 @@ import androidx.compose.ui.unit.sp
 import com.tgpowersuite.app.tv.ui.components.TvBrandLogo
 import com.tgpowersuite.app.tv.ui.components.TvDpadTextField
 import com.tgpowersuite.app.tv.ui.components.TvFocusPill
+import com.tgpowersuite.app.tv.ui.components.TvPrimaryButton
+import com.tgpowersuite.app.tv.ui.components.TvSecondaryButton
 import com.tgpowersuite.app.tv.ui.components.TvSurfaceCard
 import com.tgpowersuite.app.tv.ui.theme.LocalTPotPalette
 
@@ -156,7 +158,7 @@ fun TvAuthGateContent(
                             Text("my.telegram.org · api_id & api_hash", color = p.textMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                             TvDpadTextField(value = apiIdText, onValueChange = onApiIdChange, label = "API ID (numeric)", keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next))
                             TvDpadTextField(value = apiHashText, onValueChange = onApiHashChange, label = "API Hash", keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Done))
-                            TvFocusPill(label = "Save API Keys & Continue", selected = true, onClick = onSaveApiCreds, modifier = Modifier.fillMaxWidth())
+                            TvPrimaryButton(label = "Save API Keys & Continue", onClick = onSaveApiCreds, enabled = !busy, loading = busy, modifier = Modifier.fillMaxWidth())
                         }
 
                         TvAuthPhase.QR -> {
@@ -174,7 +176,7 @@ fun TvAuthGateContent(
                                     }
                                 }
                                 Text(qrStatus, color = p.textSecondary, fontSize = 12.sp, textAlign = TextAlign.Center)
-                                TvFocusPill(label = "Refresh QR", icon = Icons.Rounded.Refresh, selected = true, onClick = onRefreshQr, modifier = Modifier.fillMaxWidth())
+                                TvPrimaryButton(label = "Refresh QR", icon = Icons.Rounded.Refresh, onClick = onRefreshQr, enabled = !busy, loading = busy, modifier = Modifier.fillMaxWidth())
                             }
                         }
 
@@ -182,15 +184,15 @@ fun TvAuthGateContent(
                             Text("Phone Sign In", color = p.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                             Text("Enter your Telegram phone number with country code.", color = p.textMuted, fontSize = 12.sp)
                             TvDpadTextField(value = phoneText, onValueChange = onPhoneChange, label = "Phone Number", placeholder = "+1 555 014 8820", keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone, imeAction = ImeAction.Done))
-                            TvFocusPill(label = if (busy) "Sending Code..." else "Send Verification Code", selected = true, onClick = onSendPhoneCode, modifier = Modifier.fillMaxWidth())
+                            TvPrimaryButton(label = if (busy) "Sending Code..." else "Send Verification Code", onClick = onSendPhoneCode, enabled = !busy, loading = busy, modifier = Modifier.fillMaxWidth())
                         }
 
                         TvAuthPhase.OTP -> {
                             Text("Verification Code", color = p.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                             Text("Sent to $phoneText", color = p.textMuted, fontSize = 12.sp)
                             TvDpadTextField(value = otpText, onValueChange = onOtpChange, label = "OTP Code", keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done))
-                            TvFocusPill(label = if (busy) "Signing In..." else "Verify & Sign In", selected = true, onClick = onVerifyOtp, modifier = Modifier.fillMaxWidth())
-                            TvFocusPill(label = "Change Phone", selected = false, onClick = onChangePhone, modifier = Modifier.fillMaxWidth())
+                            TvPrimaryButton(label = if (busy) "Signing In..." else "Verify & Sign In", onClick = onVerifyOtp, enabled = !busy, loading = busy, modifier = Modifier.fillMaxWidth())
+                            TvSecondaryButton(label = "Change Phone", onClick = onChangePhone, enabled = !busy, modifier = Modifier.fillMaxWidth())
                         }
 
                         TvAuthPhase.TWO_FACTOR -> {
@@ -200,13 +202,13 @@ fun TvAuthGateContent(
                                 Text("Hint: $twoFaHint", color = p.accent, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
                             }
                             TvDpadTextField(value = twoFaText, onValueChange = onTwoFaChange, label = "2FA Cloud Password", visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done))
-                            TvFocusPill(label = if (busy) "Verifying..." else "Verify 2FA Password", selected = true, onClick = onVerifyTwoFa, modifier = Modifier.fillMaxWidth())
-                            TvFocusPill(label = backToQrLabel, selected = false, onClick = onBackFromTwoFa, modifier = Modifier.fillMaxWidth())
+                            TvPrimaryButton(label = if (busy) "Verifying..." else "Verify 2FA Password", onClick = onVerifyTwoFa, enabled = !busy, loading = busy, modifier = Modifier.fillMaxWidth())
+                            TvSecondaryButton(label = backToQrLabel, onClick = onBackFromTwoFa, enabled = !busy, modifier = Modifier.fillMaxWidth())
                         }
 
                         TvAuthPhase.ERROR -> {
                             Text("Connection Error", color = p.danger, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                            TvFocusPill(label = "Retry", selected = true, onClick = onRetry, modifier = Modifier.fillMaxWidth())
+                            TvPrimaryButton(label = "Retry", onClick = onRetry, enabled = !busy, loading = busy, modifier = Modifier.fillMaxWidth())
                         }
                     }
 

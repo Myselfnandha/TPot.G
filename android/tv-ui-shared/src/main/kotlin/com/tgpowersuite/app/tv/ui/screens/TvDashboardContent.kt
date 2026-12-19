@@ -40,9 +40,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tgpowersuite.app.tv.ui.components.TvActionButton
 import com.tgpowersuite.app.tv.ui.components.TvBadge
 import com.tgpowersuite.app.tv.ui.components.TvDpadTextField
 import com.tgpowersuite.app.tv.ui.components.TvFocusPill
+import com.tgpowersuite.app.tv.ui.components.TvIconButton
+import com.tgpowersuite.app.tv.ui.components.TvPrimaryButton
+import com.tgpowersuite.app.tv.ui.components.TvSecondaryButton
 import com.tgpowersuite.app.tv.ui.components.TvSurfaceCard
 import com.tgpowersuite.app.tv.ui.models.TvDetectionItem
 import com.tgpowersuite.app.tv.ui.models.TvFormatters
@@ -134,14 +138,14 @@ private fun SnifferTabContent(
                             Text("Channel Sniffer & Auto-Catch Engine", color = p.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                             TvBadge("Listening", p.accentDim, p.accentBright)
                         }
-                        TvFocusPill(label = "Scan Now", icon = Icons.Rounded.Refresh, selected = true, onClick = onScanSniffer)
+                        TvPrimaryButton(label = "Scan Now", icon = Icons.Rounded.Refresh, onClick = onScanSniffer, compact = true)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                         TvDpadTextField(value = keywordInput, onValueChange = { keywordInput = it }, label = "Add watched @channel or show keyword", modifier = Modifier.weight(1f))
-                        TvFocusPill(
+                        TvPrimaryButton(
                             label = "Add",
                             icon = Icons.Rounded.Add,
-                            selected = true,
+                            enabled = keywordInput.trim().isNotEmpty(),
                             onClick = {
                                 val kw = keywordInput.trim()
                                 if (kw.isNotEmpty()) {
@@ -158,7 +162,7 @@ private fun SnifferTabContent(
         item {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("Auto Watch Series (${rules.size})", color = p.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                TvFocusPill(label = "+ Track Show", icon = Icons.Rounded.Add, selected = true, onClick = { showTrackDialog = true })
+                TvPrimaryButton(label = "Track Show", icon = Icons.Rounded.Add, onClick = { showTrackDialog = true }, compact = true)
             }
         }
 
@@ -177,8 +181,8 @@ private fun SnifferTabContent(
                         }
                         Text("${rule.chatTitle} · Last watched: S%02dE%02d".format(rule.lastSeason, rule.lastEpisode), color = p.textSecondary, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
                     }
-                    TvFocusPill(label = if (rule.enabled) "Pause" else "Resume", icon = if (rule.enabled) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, selected = false, onClick = { onToggleRule(rule) })
-                    TvFocusPill(label = "Delete", icon = Icons.Rounded.Delete, selected = false, onClick = { onDeleteRule(rule) })
+                    TvSecondaryButton(label = if (rule.enabled) "Pause" else "Resume", icon = if (rule.enabled) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, onClick = { onToggleRule(rule) }, compact = true)
+                    TvSecondaryButton(label = "Delete", icon = Icons.Rounded.Delete, onClick = { onDeleteRule(rule) }, compact = true, accentColor = p.danger)
                 }
             }
         }
@@ -208,9 +212,9 @@ private fun SnifferTabContent(
             title = { Text("Track New Series", fontWeight = FontWeight.Bold) },
             text = { TvDpadTextField(value = showName, onValueChange = { showName = it }, label = "Show Keyword") },
             confirmButton = {
-                TvFocusPill(
+                TvPrimaryButton(
                     label = "Save Rule",
-                    selected = true,
+                    enabled = showName.trim().isNotEmpty(),
                     onClick = {
                         val kw = showName.trim()
                         if (kw.isNotEmpty()) {
@@ -218,9 +222,10 @@ private fun SnifferTabContent(
                             showTrackDialog = false
                         }
                     },
+                    compact = true,
                 )
             },
-            dismissButton = { TvFocusPill(label = "Cancel", selected = false, onClick = { showTrackDialog = false }) },
+            dismissButton = { TvSecondaryButton(label = "Cancel", onClick = { showTrackDialog = false }, compact = true) },
         )
     }
 }
@@ -248,12 +253,12 @@ private fun UploadTabContent(
                         Text("Saved Messages (Personal Cloud)", color = p.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                         Text("Turbo Upload Pool · Auto-splits files >2 GB", color = p.textSecondary, fontSize = 12.sp)
                     }
-                    TvFocusPill(label = "Select Files", icon = Icons.Rounded.Upload, selected = true, onClick = { onSelectUploadFiles(sendAsMedia) })
+                    TvPrimaryButton(label = "Select Files", icon = Icons.Rounded.Upload, onClick = { onSelectUploadFiles(sendAsMedia) }, compact = true)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TvFocusPill(label = "Concurrent: ${concurrency}x", selected = false, onClick = { concurrency = if (concurrency >= 3) 1 else concurrency + 1 })
-                    TvFocusPill(label = if (sendAsMedia) "Format: Streaming" else "Format: File", selected = false, onClick = { sendAsMedia = !sendAsMedia })
-                    TvFocusPill(label = if (silent) "Silent: ON" else "Silent: OFF", selected = silent, onClick = { silent = !silent })
+                    TvActionButton(label = "Concurrent: ${concurrency}x", onClick = { concurrency = if (concurrency >= 3) 1 else concurrency + 1 }, compact = true)
+                    TvActionButton(label = if (sendAsMedia) "Format: Streaming" else "Format: File", onClick = { sendAsMedia = !sendAsMedia }, compact = true)
+                    TvActionButton(label = if (silent) "Silent: ON" else "Silent: OFF", primary = silent, onClick = { silent = !silent }, compact = true)
                 }
             }
         }
@@ -283,7 +288,7 @@ private fun UploadTabContent(
                             )
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Text("${item.progressPercent}% · ${TvFormatters.formatBytes(item.progressBytes)} / ${TvFormatters.formatBytes(item.totalBytes)}", color = p.textSecondary, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                                TvFocusPill(label = "Stop All", icon = Icons.Rounded.Close, selected = false, onClick = onStopAllTransfers)
+                                TvSecondaryButton(label = "Stop All", icon = Icons.Rounded.Close, onClick = onStopAllTransfers, compact = true, accentColor = p.danger)
                             }
                         }
                     }
@@ -325,7 +330,7 @@ private fun HistoryTabContent(
                 TvFocusPill(label = f.label, selected = filter == f, onClick = { filter = f })
             }
             TvDpadTextField(value = search, onValueChange = { search = it }, label = "Search history...", modifier = Modifier.weight(1f).widthIn(min = 160.dp))
-            TvFocusPill(label = "", icon = Icons.Rounded.Refresh, contentDescription = "Refresh history", selected = false, onClick = onRefreshHistory)
+            TvIconButton(icon = Icons.Rounded.Refresh, contentDescription = "Refresh history", onClick = onRefreshHistory)
         }
 
         if (filtered.isEmpty()) {

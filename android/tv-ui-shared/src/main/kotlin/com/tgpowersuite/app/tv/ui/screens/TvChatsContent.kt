@@ -37,6 +37,8 @@ import androidx.compose.ui.unit.sp
 import com.tgpowersuite.app.tv.ui.components.TvBadge
 import com.tgpowersuite.app.tv.ui.components.TvDpadTextField
 import com.tgpowersuite.app.tv.ui.components.TvFocusPill
+import com.tgpowersuite.app.tv.ui.components.TvIconButton
+import com.tgpowersuite.app.tv.ui.components.TvPrimaryButton
 import com.tgpowersuite.app.tv.ui.components.TvSurfaceCard
 import com.tgpowersuite.app.tv.ui.models.TvChatMsgItem
 import com.tgpowersuite.app.tv.ui.models.TvDialogItem
@@ -104,7 +106,13 @@ fun TvChatsContent(
                     Text("Telegram Chats", color = p.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                     TvBadge(dialogs.size.toString(), p.accentDim, p.accentBright)
                 }
-                TvFocusPill(label = "", icon = Icons.Rounded.Refresh, contentDescription = "Refresh chats", selected = false, onClick = onRefreshDialogs)
+                TvIconButton(
+                    icon = Icons.Rounded.Refresh,
+                    contentDescription = "Refresh chats",
+                    onClick = onRefreshDialogs,
+                    compact = true,
+                    loading = loadingDialogs,
+                )
             }
 
             TvDpadTextField(value = searchQuery, onValueChange = { searchQuery = it }, label = "Search chats or @user")
@@ -116,11 +124,18 @@ fun TvChatsContent(
             }
 
             if (loadingDialogs && dialogs.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = p.accent)
                 }
+            } else if (filteredDialogs.isEmpty()) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Text("No matching chats", color = p.textMuted, fontSize = 12.sp)
+                }
             } else {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     items(filteredDialogs, key = { it.chatId }) { dlg ->
                         TvSurfaceCard(
                             selected = selectedDialog?.chatId == dlg.chatId,
@@ -192,13 +207,13 @@ fun TvChatsContent(
                     label = "Message...",
                     modifier = Modifier.weight(1f),
                 )
-                TvFocusPill(
+                TvPrimaryButton(
                     label = "Send",
                     icon = Icons.AutoMirrored.Rounded.Send,
-                    selected = true,
+                    enabled = selectedDialog != null && composerText.isNotBlank(),
                     onClick = {
                         val txt = composerText.trim()
-                        val chatId = selectedDialog?.chatId ?: return@TvFocusPill
+                        val chatId = selectedDialog?.chatId ?: return@TvPrimaryButton
                         if (txt.isNotEmpty()) {
                             onSendMessage(chatId, txt)
                             composerText = ""

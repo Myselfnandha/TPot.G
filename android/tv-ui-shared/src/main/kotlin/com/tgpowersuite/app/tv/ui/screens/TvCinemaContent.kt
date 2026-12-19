@@ -13,9 +13,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -95,9 +95,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tgpowersuite.app.tv.ui.components.TvActionButton
 import com.tgpowersuite.app.tv.ui.components.TvBadge
 import com.tgpowersuite.app.tv.ui.components.TvDpadTextField
 import com.tgpowersuite.app.tv.ui.components.TvFocusPill
+import com.tgpowersuite.app.tv.ui.components.TvIconButton
+import com.tgpowersuite.app.tv.ui.components.TvPrimaryButton
+import com.tgpowersuite.app.tv.ui.components.TvSecondaryButton
 import com.tgpowersuite.app.tv.ui.components.TvSurfaceCard
 import com.tgpowersuite.app.tv.ui.components.TvThumbBox
 import com.tgpowersuite.app.tv.ui.models.TvContinueItem
@@ -184,7 +188,6 @@ fun TvCinemaContent(
     var searchQuery by remember { mutableStateOf("") }
     var searchExpanded by remember { mutableStateOf(false) }
     var viewMode by remember { mutableStateOf(initialViewMode) }
-    var showChatDock by remember { mutableStateOf(initialShowChatDock) }
     val dockListState = rememberLazyListState()
     val bentoListState = rememberLazyListState()
 
@@ -211,15 +214,17 @@ fun TvCinemaContent(
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(p.bgRoot)) {
+        val isCompact = maxWidth < 700.dp
         val isWideDesktop = maxWidth >= 1200.dp
+        var showChatDock by remember(isCompact) { mutableStateOf(if (isCompact) false else initialShowChatDock) }
 
         Column(modifier = Modifier.fillMaxSize()) {
-            // Responsive Toolbar: 1-row Web UI layout at >=1200dp (1920x1080), 2-row at <1200dp (960x540)
+            // Responsive Toolbar: 1-row Web UI layout at >=1200dp (1920x1080), 2-row at <1200dp (960x540), compact at <700dp
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(p.bgSurface.copy(alpha = 0.88f))
-                    .padding(horizontal = TvTokens.ScreenPadding, vertical = 8.dp),
+                    .padding(horizontal = if (isCompact) 12.dp else TvTokens.ScreenPadding, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (isWideDesktop) {
@@ -228,10 +233,11 @@ fun TvCinemaContent(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        TvFocusPill(
+                        TvActionButton(
                             label = if (showChatDock) "Close Chat" else "Open Chat",
                             icon = Icons.AutoMirrored.Rounded.Chat,
-                            selected = showChatDock,
+                            primary = showChatDock,
+                            compact = true,
                             onClick = {
                                 showChatDock = !showChatDock
                                 onToggleChatDock(showChatDock)
@@ -269,9 +275,21 @@ fun TvCinemaContent(
                             TvCinemaFilter.entries.forEach { f ->
                                 val active = filter == f
                                 val label = if (f == TvCinemaFilter.SERIES) "Series" else f.label
+                                val tabInteraction = remember { MutableInteractionSource() }
+                                val tabFocused by tabInteraction.collectIsFocusedAsState()
+                                val tabPressed by tabInteraction.collectIsPressedAsState()
+                                val tabScale by animateFloatAsState(
+                                    targetValue = when {
+                                        tabPressed -> TvTokens.PressScale
+                                        tabFocused -> TvTokens.FocusScale
+                                        else -> 1f
+                                    },
+                                    label = "cinemaFilterTabScale",
+                                )
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
+                                        .scale(tabScale)
+                                        .clip(RoundedCornerShape(TvTokens.PillRadius))
                                         .background(
                                             when {
                                                 active && p.isDark -> Color.White
@@ -279,11 +297,15 @@ fun TvCinemaContent(
                                                 else -> Color.Transparent
                                             },
                                         )
-                                        .clickable {
+                                        .border(
+                                            width = if (tabFocused) TvTokens.FocusRingWidth else 0.dp,
+                                            color = if (tabFocused) p.accentBright else Color.Transparent,
+                                            shape = RoundedCornerShape(TvTokens.PillRadius),
+                                        )
+                                        .clickable(interactionSource = tabInteraction, indication = null) {
                                             filter = f
                                             onFilterChange(f)
                                         }
-                                        .focusable()
                                         .padding(horizontal = 10.dp, vertical = 4.dp),
                                 ) {
                                     Text(
@@ -299,10 +321,10 @@ fun TvCinemaContent(
                                 }
                             }
                         }
-                        TvFocusPill(
+                        TvSecondaryButton(
                             label = "Date: ${sort.label}",
                             icon = Icons.AutoMirrored.Rounded.Sort,
-                            selected = false,
+                            compact = true,
                             onClick = {
                                 val entries = TvCinemaSort.entries
                                 sort = entries[(sort.ordinal + 1) % entries.size]
@@ -335,11 +357,10 @@ fun TvCinemaContent(
                                         modifier = Modifier.fillMaxWidth(),
                                     )
                                 }
-                                TvFocusPill(
-                                    label = "",
+                                TvIconButton(
                                     icon = Icons.Rounded.Close,
                                     contentDescription = "Close search",
-                                    selected = false,
+                                    compact = true,
                                     onClick = {
                                         searchQuery = ""
                                         searchExpanded = false
@@ -347,19 +368,18 @@ fun TvCinemaContent(
                                 )
                             }
                         } else {
-                            TvFocusPill(
-                                label = "",
+                            TvIconButton(
                                 icon = Icons.Rounded.Search,
                                 contentDescription = "Search archive",
-                                selected = false,
+                                compact = true,
                                 onClick = { searchExpanded = true },
                             )
                         }
-                        TvFocusPill(
-                            label = "",
+                        TvIconButton(
                             icon = Icons.Rounded.Refresh,
                             contentDescription = "Refresh Cinema",
-                            selected = false,
+                            compact = true,
+                            loading = loading,
                             onClick = onRefresh,
                         )
                         Spacer(Modifier.weight(1f))
@@ -371,17 +391,134 @@ fun TvCinemaContent(
                             },
                         )
                     }
+                } else if (isCompact) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (searchExpanded) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(36.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(p.bgRoot)
+                                    .border(1.dp, p.accent, RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(Icons.Rounded.Search, contentDescription = null, tint = p.textSecondary, modifier = Modifier.size(16.dp))
+                                Box(modifier = Modifier.weight(1f)) {
+                                    if (searchQuery.isEmpty()) {
+                                        Text("Search archive...", color = p.textMuted, fontSize = 12.sp)
+                                    }
+                                    BasicTextField(
+                                        value = searchQuery,
+                                        onValueChange = { searchQuery = it },
+                                        singleLine = true,
+                                        textStyle = TextStyle(color = p.textPrimary, fontSize = 12.sp),
+                                        cursorBrush = SolidColor(p.accentBright),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                                TvIconButton(
+                                    icon = Icons.Rounded.Close,
+                                    contentDescription = "Close search",
+                                    compact = true,
+                                    onClick = {
+                                        searchQuery = ""
+                                        searchExpanded = false
+                                    },
+                                )
+                            }
+                        } else {
+                            TvActionButton(
+                                label = if (showChatDock) "Close" else "Chats",
+                                icon = Icons.AutoMirrored.Rounded.Chat,
+                                primary = showChatDock,
+                                compact = true,
+                                onClick = {
+                                    showChatDock = !showChatDock
+                                    onToggleChatDock(showChatDock)
+                                },
+                            )
+                            Box(modifier = Modifier.weight(1f)) {
+                                TvBadge(
+                                    text = "# $selectedChatName · ${filteredVideos.size}",
+                                    bgColor = p.accentDim,
+                                    textColor = p.accentBright,
+                                )
+                            }
+                            TvIconButton(
+                                icon = Icons.Rounded.Search,
+                                contentDescription = "Search archive",
+                                compact = true,
+                                onClick = { searchExpanded = true },
+                            )
+                        }
+                        TvIconButton(
+                            icon = Icons.Rounded.Refresh,
+                            contentDescription = "Refresh Cinema",
+                            compact = true,
+                            loading = loading,
+                            onClick = onRefresh,
+                        )
+                    }
+
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(TvCinemaFilter.entries, key = { it.name }) { f ->
+                            TvFocusPill(
+                                label = if (f == TvCinemaFilter.SERIES) "Series" else f.label,
+                                selected = filter == f,
+                                onClick = {
+                                    filter = f
+                                    onFilterChange(f)
+                                },
+                            )
+                        }
+                        item(key = "sort_pill") {
+                            TvSecondaryButton(
+                                label = sort.label,
+                                icon = Icons.AutoMirrored.Rounded.Sort,
+                                compact = true,
+                                onClick = {
+                                    val entries = TvCinemaSort.entries
+                                    sort = entries[(sort.ordinal + 1) % entries.size]
+                                    onSortChange(sort)
+                                },
+                            )
+                        }
+                        item(key = "view_switcher") {
+                            CinemaViewSwitcher(
+                                viewMode = viewMode,
+                                onSelect = {
+                                    viewMode = it
+                                    onViewModeChange(it)
+                                },
+                            )
+                        }
+                    }
                 } else {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        TvFocusPill(
+                        TvActionButton(
                             label = if (showChatDock) "Close Chat" else "Chats",
                             icon = Icons.AutoMirrored.Rounded.Chat,
-                            selected = showChatDock,
-                            onClick = { showChatDock = !showChatDock },
+                            primary = showChatDock,
+                            compact = true,
+                            onClick = {
+                                showChatDock = !showChatDock
+                                onToggleChatDock(showChatDock)
+                            },
                         )
                         TvBadge(
                             text = "# $selectedChatName · ${filteredVideos.size}",
@@ -389,7 +526,14 @@ fun TvCinemaContent(
                             textColor = p.accentBright,
                         )
                         TvCinemaFilter.entries.forEach { f ->
-                            TvFocusPill(label = f.label, selected = filter == f, onClick = { filter = f })
+                            TvFocusPill(
+                                label = f.label,
+                                selected = filter == f,
+                                onClick = {
+                                    filter = f
+                                    onFilterChange(f)
+                                },
+                            )
                         }
                     }
 
@@ -424,11 +568,10 @@ fun TvCinemaContent(
                                         modifier = Modifier.fillMaxWidth(),
                                     )
                                 }
-                                TvFocusPill(
-                                    label = "",
+                                TvIconButton(
                                     icon = Icons.Rounded.Close,
                                     contentDescription = "Close search",
-                                    selected = false,
+                                    compact = true,
                                     onClick = {
                                         searchQuery = ""
                                         searchExpanded = false
@@ -437,21 +580,21 @@ fun TvCinemaContent(
                             }
                         } else {
                             Spacer(Modifier.weight(1f))
-                            TvFocusPill(
-                                label = "",
+                            TvIconButton(
                                 icon = Icons.Rounded.Search,
                                 contentDescription = "Search archive",
-                                selected = false,
+                                compact = true,
                                 onClick = { searchExpanded = true },
                             )
                         }
-                        TvFocusPill(
+                        TvSecondaryButton(
                             label = sort.label,
                             icon = Icons.AutoMirrored.Rounded.Sort,
-                            selected = false,
+                            compact = true,
                             onClick = {
                                 val entries = TvCinemaSort.entries
                                 sort = entries[(sort.ordinal + 1) % entries.size]
+                                onSortChange(sort)
                             },
                         )
                         CinemaViewSwitcher(
@@ -461,11 +604,11 @@ fun TvCinemaContent(
                                 onViewModeChange(it)
                             },
                         )
-                        TvFocusPill(
-                            label = "",
+                        TvIconButton(
                             icon = Icons.Rounded.Refresh,
                             contentDescription = "Refresh Cinema",
-                            selected = false,
+                            compact = true,
+                            loading = loading,
                             onClick = onRefresh,
                         )
                     }
@@ -473,8 +616,7 @@ fun TvCinemaContent(
             }
             Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(p.borderSubtle))
 
-        Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            AnimatedVisibility(visible = showChatDock) {
+            val renderChatDock: @Composable (Modifier) -> Unit = { panelModifier ->
                 var dockSearch by remember { mutableStateOf("") }
                 var dockSearchExpanded by remember { mutableStateOf(false) }
                 var dockFilter by remember { mutableStateOf(DockChatFilter.ALL) }
@@ -500,14 +642,10 @@ fun TvCinemaContent(
                 }
                 val savedDialog = remember(dialogs) { dialogs.firstOrNull { it.kind == "saved_messages" } }
 
-                val dockWidth = (this@BoxWithConstraints.maxWidth * 0.24f).coerceIn(276.dp, 325.dp)
                 Column(
-                    modifier = Modifier
-                        .width(dockWidth)
-                        .fillMaxHeight()
-                        .padding(start = 12.dp, top = 12.dp, bottom = 12.dp)
+                    modifier = panelModifier
                         .clip(RoundedCornerShape(10.dp))
-                        .background(p.bgSurface.copy(alpha = 0.92f))
+                        .background(p.bgSurface.copy(alpha = if (isCompact) 0.98f else 0.92f))
                         .border(1.dp, p.borderSubtle, RoundedCornerShape(10.dp))
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -543,45 +681,36 @@ fun TvCinemaContent(
                             Text(dialogs.size.toString(), color = p.accentBright, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         }
                         Spacer(Modifier.weight(1f))
-                        Box(
-                            modifier = Modifier
-                                .size(26.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (dockSearchExpanded) p.accentDim else p.bgRoot.copy(alpha = 0.55f))
-                                .border(1.dp, if (dockSearchExpanded) p.accent else p.borderSubtle, RoundedCornerShape(8.dp))
-                                .clickable {
-                                    if (dockSearchExpanded) {
-                                        dockSearch = ""
-                                        dockSearchExpanded = false
-                                    } else {
-                                        dockSearchExpanded = true
-                                    }
+                        TvIconButton(
+                            icon = if (dockSearchExpanded) Icons.Rounded.Close else Icons.Rounded.Search,
+                            contentDescription = if (dockSearchExpanded) "Close chat search" else "Search chats",
+                            primary = dockSearchExpanded,
+                            compact = true,
+                            onClick = {
+                                if (dockSearchExpanded) {
+                                    dockSearch = ""
+                                    dockSearchExpanded = false
+                                } else {
+                                    dockSearchExpanded = true
                                 }
-                                .focusable(),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = if (dockSearchExpanded) Icons.Rounded.Close else Icons.Rounded.Search,
-                                contentDescription = if (dockSearchExpanded) "Close chat search" else "Search chats",
-                                tint = if (dockSearchExpanded) p.accentBright else p.textSecondary,
-                                modifier = Modifier.size(14.dp),
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(26.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(p.bgRoot.copy(alpha = 0.55f))
-                                .border(1.dp, p.borderSubtle, RoundedCornerShape(8.dp))
-                                .clickable(onClick = onRefresh)
-                                .focusable(),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = "Refresh chats",
-                                tint = p.textSecondary,
-                                modifier = Modifier.size(14.dp),
+                            },
+                        )
+                        TvIconButton(
+                            icon = Icons.Rounded.Refresh,
+                            contentDescription = "Refresh chats",
+                            compact = true,
+                            loading = loading,
+                            onClick = onRefresh,
+                        )
+                        if (isCompact) {
+                            TvIconButton(
+                                icon = Icons.Rounded.Close,
+                                contentDescription = "Close chats",
+                                compact = true,
+                                onClick = {
+                                    showChatDock = false
+                                    onToggleChatDock(false)
+                                },
                             )
                         }
                     }
@@ -613,17 +742,32 @@ fun TvCinemaContent(
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                             }
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Close search",
-                                tint = p.textSecondary,
+                            val clearInteraction = remember { MutableInteractionSource() }
+                            val clearFocused by clearInteraction.collectIsFocusedAsState()
+                            val clearPressed by clearInteraction.collectIsPressedAsState()
+                            Box(
                                 modifier = Modifier
-                                    .size(15.dp)
-                                    .clickable {
+                                    .size(24.dp)
+                                    .scale(if (clearPressed) TvTokens.PressScale else if (clearFocused) TvTokens.FocusScale else 1f)
+                                    .clip(RoundedCornerShape(TvTokens.ButtonRadiusSmall))
+                                    .border(
+                                        width = if (clearFocused) TvTokens.FocusRingWidth else 0.dp,
+                                        color = if (clearFocused) p.accentBright else Color.Transparent,
+                                        shape = RoundedCornerShape(TvTokens.ButtonRadiusSmall),
+                                    )
+                                    .clickable(interactionSource = clearInteraction, indication = null) {
                                         dockSearch = ""
                                         dockSearchExpanded = false
                                     },
-                            )
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Close search",
+                                    tint = if (clearFocused) p.accentBright else p.textSecondary,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
                         }
                     }
 
@@ -637,23 +781,24 @@ fun TvCinemaContent(
                             val selected = dockFilter == f
                             val chipInteraction = remember { MutableInteractionSource() }
                             val chipFocused by chipInteraction.collectIsFocusedAsState()
+                            val chipPressed by chipInteraction.collectIsPressedAsState()
                             Box(
                                 modifier = Modifier
-                                    .height(24.dp)
-                                    .clip(RoundedCornerShape(999.dp))
+                                    .height(26.dp)
+                                    .scale(if (chipPressed) TvTokens.PressScale else if (chipFocused) TvTokens.FocusScale else 1f)
+                                    .clip(RoundedCornerShape(TvTokens.PillRadius))
                                     .background(if (selected) p.accent else p.bgRoot.copy(alpha = 0.55f))
                                     .border(
-                                        width = if (chipFocused) 1.5.dp else 1.dp,
+                                        width = if (chipFocused) TvTokens.FocusRingWidth else 1.dp,
                                         color = when {
                                             chipFocused -> p.accentBright
                                             selected -> p.accent
                                             else -> p.borderSubtle
                                         },
-                                        shape = RoundedCornerShape(999.dp),
+                                        shape = RoundedCornerShape(TvTokens.PillRadius),
                                     )
                                     .clickable(interactionSource = chipInteraction, indication = null) { dockFilter = f }
-                                    .focusable(interactionSource = chipInteraction)
-                                    .padding(horizontal = 8.dp),
+                                    .padding(horizontal = 9.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
@@ -669,6 +814,7 @@ fun TvCinemaContent(
 
                     LazyColumn(
                         state = dockListState,
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         if (dockFilter == DockChatFilter.ALL || dockFilter == DockChatFilter.SAVED) {
@@ -676,7 +822,13 @@ fun TvCinemaContent(
                                 val isSelected = selectedChatId == null || selectedChatId == savedDialog?.chatId
                                 TvSurfaceCard(
                                     selected = isSelected,
-                                    onClick = { onSelectChat(null, "Saved Messages") },
+                                    onClick = {
+                                        onSelectChat(null, "Saved Messages")
+                                        if (isCompact) {
+                                            showChatDock = false
+                                            onToggleChatDock(false)
+                                        }
+                                    },
                                     cornerRadius = TvTokens.CardRadiusSmall,
                                 ) {
                                     Row(
@@ -727,9 +879,11 @@ fun TvCinemaContent(
                             }
                             val interaction = remember { MutableInteractionSource() }
                             val focused by interaction.collectIsFocusedAsState()
+                            val pressed by interaction.collectIsPressedAsState()
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .scale(if (pressed) TvTokens.PressScale else 1f)
                                     .clip(RoundedCornerShape(TvTokens.CardRadiusSmall))
                                     .background(
                                         when {
@@ -740,7 +894,7 @@ fun TvCinemaContent(
                                         },
                                     )
                                     .border(
-                                        width = if (focused) 2.dp else if (hasUnread || isSelected) 1.dp else 0.dp,
+                                        width = if (focused) TvTokens.FocusRingWidth else if (hasUnread || isSelected) 1.dp else 0.dp,
                                         color = when {
                                             focused -> p.accentBright
                                             isSelected -> p.borderSubtle
@@ -751,8 +905,11 @@ fun TvCinemaContent(
                                     )
                                     .clickable(interactionSource = interaction, indication = null) {
                                         onSelectChat(dlg.chatId, dlg.title)
-                                    }
-                                    .focusable(interactionSource = interaction),
+                                        if (isCompact) {
+                                            showChatDock = false
+                                            onToggleChatDock(false)
+                                        }
+                                    },
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 if (hasUnread) {
@@ -841,171 +998,238 @@ fun TvCinemaContent(
                 }
             }
 
-            BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxHeight().padding(14.dp)) {
-                val mediaWidth = maxWidth
+            val renderMediaBody: @Composable (Dp) -> Unit = { mediaWidth ->
                 val sidebarWidth = (mediaWidth * 0.19f).coerceIn(190.dp, 260.dp)
-                val splitCols = adaptiveGridCols((mediaWidth - sidebarWidth - 14.dp).coerceAtLeast(320.dp), viewMode)
-                if (loading && filteredVideos.isEmpty()) {
-                    CinemaSkeletonGrid(columns = adaptiveGridCols(mediaWidth, viewMode))
-                } else if (filteredVideos.isEmpty()) {
-                    Column(
-                        modifier = Modifier.align(Alignment.Center),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text("No videos found in this view", color = p.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                        Text("Switch chat or press Refresh to scan Telegram media.", color = p.textSecondary, fontSize = 13.sp)
-                    }
+                val splitCols = if (isCompact) {
+                    adaptiveGridCols(mediaWidth, viewMode)
                 } else {
-                    when (filter) {
-                        TvCinemaFilter.SERIES -> {
-                            val seriesGroups = remember(filteredVideos) { buildSeriesGroups(filteredVideos) }
-                            val activeSeries = seriesGroups.firstOrNull { it.showTitle == selectedSeriesTitle } ?: seriesGroups.firstOrNull()
-                            val activeSeason = activeSeries?.seasons?.keys?.sorted()?.let { keys ->
-                                if (selectedSeasonNum in keys) selectedSeasonNum else keys.firstOrNull()
-                            }
-                            Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                                LazyColumn(modifier = Modifier.width(sidebarWidth).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    item { Text("Web Series (${seriesGroups.size})", color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
-                                    items(seriesGroups, key = { it.showTitle }) { show ->
-                                        TvSurfaceCard(
-                                            selected = activeSeries?.showTitle == show.showTitle,
-                                            onClick = {
-                                                selectedSeriesTitle = show.showTitle
-                                                selectedSeasonNum = show.seasons.keys.minOrNull()
-                                            },
-                                        ) {
-                                            Column(modifier = Modifier.fillMaxWidth().padding(11.dp)) {
-                                                Text(show.showTitle, color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                Text("${show.seasons.size} Seasons · ${show.totalCount} Ep", color = p.accent, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                                            }
-                                        }
-                                    }
+                    adaptiveGridCols((mediaWidth - sidebarWidth - 14.dp).coerceAtLeast(320.dp), viewMode)
+                }
+                Box(modifier = Modifier.fillMaxSize()) {
+                    if (loading && filteredVideos.isEmpty()) {
+                        CinemaSkeletonGrid(columns = adaptiveGridCols(mediaWidth, viewMode))
+                    } else if (filteredVideos.isEmpty()) {
+                        Column(
+                            modifier = Modifier.align(Alignment.Center),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text("No videos found in this view", color = p.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                            Text("Switch chat or press Refresh to scan Telegram media.", color = p.textSecondary, fontSize = 13.sp)
+                        }
+                    } else {
+                        when (filter) {
+                            TvCinemaFilter.SERIES -> {
+                                val seriesGroups = remember(filteredVideos) { buildSeriesGroups(filteredVideos) }
+                                val activeSeries = seriesGroups.firstOrNull { it.showTitle == selectedSeriesTitle } ?: seriesGroups.firstOrNull()
+                                val activeSeason = activeSeries?.seasons?.keys?.sorted()?.let { keys ->
+                                    if (selectedSeasonNum in keys) selectedSeasonNum else keys.firstOrNull()
                                 }
-                                Column(modifier = Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    if (activeSeries != null) {
+                                if (isCompact) {
+                                    Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            item { Text(activeSeries.showTitle, color = p.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold) }
-                                            items(activeSeries.seasons.keys.sorted()) { sNum ->
+                                            items(seriesGroups, key = { it.showTitle }) { show ->
                                                 TvFocusPill(
-                                                    label = "S%02d (%d)".format(sNum, activeSeries.seasons[sNum]?.size ?: 0),
-                                                    selected = activeSeason == sNum,
-                                                    onClick = { selectedSeasonNum = sNum },
+                                                    label = "${show.showTitle} (${show.totalCount})",
+                                                    selected = activeSeries?.showTitle == show.showTitle,
+                                                    onClick = {
+                                                        selectedSeriesTitle = show.showTitle
+                                                        selectedSeasonNum = show.seasons.keys.minOrNull()
+                                                    },
                                                 )
                                             }
                                         }
-                                        CinemaCardsArea(
-                                            videos = activeSeries.seasons[activeSeason].orEmpty(),
-                                            isGrid = true,
-                                            columns = splitCols,
-                                            onPlay = { onPlay(it, 0L) },
-                                            onPlayVlc = { onPlayVlc(it, 0L) },
-                                            onDownload = onDownload,
-                                            thumbProvider = thumbProvider,
-                                        )
+                                        if (activeSeries != null) {
+                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                items(activeSeries.seasons.keys.sorted()) { sNum ->
+                                                    TvFocusPill(
+                                                        label = "S%02d (%d)".format(sNum, activeSeries.seasons[sNum]?.size ?: 0),
+                                                        selected = activeSeason == sNum,
+                                                        onClick = { selectedSeasonNum = sNum },
+                                                    )
+                                                }
+                                            }
+                                            CinemaCardsArea(
+                                                videos = activeSeries.seasons[activeSeason].orEmpty(),
+                                                isGrid = true,
+                                                columns = splitCols,
+                                                onPlay = { onPlay(it, 0L) },
+                                                onPlayVlc = { onPlayVlc(it, 0L) },
+                                                onDownload = onDownload,
+                                                thumbProvider = thumbProvider,
+                                            )
+                                        }
                                     }
-                                }
-                            }
-                        }
-
-                        TvCinemaFilter.MOVIES -> {
-                            val yearGroups = remember(filteredVideos) { buildMovieYearGroups(filteredVideos) }
-                            val activeYear = yearGroups.firstOrNull { it.yearLabel == selectedYearLabel } ?: yearGroups.firstOrNull()
-                            Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                                LazyColumn(modifier = Modifier.width(sidebarWidth).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    item { Text("Movie Catalog (${yearGroups.size})", color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
-                                    items(yearGroups, key = { it.yearLabel }) { yg ->
-                                        TvSurfaceCard(
-                                            selected = activeYear?.yearLabel == yg.yearLabel,
-                                            onClick = { selectedYearLabel = yg.yearLabel },
-                                        ) {
-                                            Column(modifier = Modifier.fillMaxWidth().padding(11.dp)) {
-                                                Text("${yg.yearLabel} Movies", color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                                Text("${yg.videos.size} titles · ${TvFormatters.formatBytes(yg.totalBytes)}", color = p.accent, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                                } else {
+                                    Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                        LazyColumn(modifier = Modifier.width(sidebarWidth).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            item { Text("Web Series (${seriesGroups.size})", color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+                                            items(seriesGroups, key = { it.showTitle }) { show ->
+                                                TvSurfaceCard(
+                                                    selected = activeSeries?.showTitle == show.showTitle,
+                                                    onClick = {
+                                                        selectedSeriesTitle = show.showTitle
+                                                        selectedSeasonNum = show.seasons.keys.minOrNull()
+                                                    },
+                                                ) {
+                                                    Column(modifier = Modifier.fillMaxWidth().padding(11.dp)) {
+                                                        Text(show.showTitle, color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                        Text("${show.seasons.size} Seasons · ${show.totalCount} Ep", color = p.accent, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Column(modifier = Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            if (activeSeries != null) {
+                                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                    item { Text(activeSeries.showTitle, color = p.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold) }
+                                                    items(activeSeries.seasons.keys.sorted()) { sNum ->
+                                                        TvFocusPill(
+                                                            label = "S%02d (%d)".format(sNum, activeSeries.seasons[sNum]?.size ?: 0),
+                                                            selected = activeSeason == sNum,
+                                                            onClick = { selectedSeasonNum = sNum },
+                                                        )
+                                                    }
+                                                }
+                                                CinemaCardsArea(
+                                                    videos = activeSeries.seasons[activeSeason].orEmpty(),
+                                                    isGrid = true,
+                                                    columns = splitCols,
+                                                    onPlay = { onPlay(it, 0L) },
+                                                    onPlayVlc = { onPlayVlc(it, 0L) },
+                                                    onDownload = onDownload,
+                                                    thumbProvider = thumbProvider,
+                                                )
                                             }
                                         }
                                     }
                                 }
-                                Column(modifier = Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    if (activeYear != null) {
-                                        Text("${activeYear.yearLabel} Movies", color = p.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                                        CinemaCardsArea(
-                                            videos = activeYear.videos,
-                                            isGrid = true,
-                                            columns = splitCols,
-                                            onPlay = { onPlay(it, 0L) },
-                                            onPlayVlc = { onPlayVlc(it, 0L) },
-                                            onDownload = onDownload,
-                                            thumbProvider = thumbProvider,
-                                        )
+                            }
+
+                            TvCinemaFilter.MOVIES -> {
+                                val yearGroups = remember(filteredVideos) { buildMovieYearGroups(filteredVideos) }
+                                val activeYear = yearGroups.firstOrNull { it.yearLabel == selectedYearLabel } ?: yearGroups.firstOrNull()
+                                if (isCompact) {
+                                    Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            items(yearGroups, key = { it.yearLabel }) { yg ->
+                                                TvFocusPill(
+                                                    label = "${yg.yearLabel} (${yg.videos.size})",
+                                                    selected = activeYear?.yearLabel == yg.yearLabel,
+                                                    onClick = { selectedYearLabel = yg.yearLabel },
+                                                )
+                                            }
+                                        }
+                                        if (activeYear != null) {
+                                            CinemaCardsArea(
+                                                videos = activeYear.videos,
+                                                isGrid = true,
+                                                columns = splitCols,
+                                                onPlay = { onPlay(it, 0L) },
+                                                onPlayVlc = { onPlayVlc(it, 0L) },
+                                                onDownload = onDownload,
+                                                thumbProvider = thumbProvider,
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                        LazyColumn(modifier = Modifier.width(sidebarWidth).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            item { Text("Movie Catalog (${yearGroups.size})", color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+                                            items(yearGroups, key = { it.yearLabel }) { yg ->
+                                                TvSurfaceCard(
+                                                    selected = activeYear?.yearLabel == yg.yearLabel,
+                                                    onClick = { selectedYearLabel = yg.yearLabel },
+                                                ) {
+                                                    Column(modifier = Modifier.fillMaxWidth().padding(11.dp)) {
+                                                        Text("${yg.yearLabel} Movies", color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                                        Text("${yg.videos.size} titles · ${TvFormatters.formatBytes(yg.totalBytes)}", color = p.accent, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Column(modifier = Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            if (activeYear != null) {
+                                                Text("${activeYear.yearLabel} Movies", color = p.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                                CinemaCardsArea(
+                                                    videos = activeYear.videos,
+                                                    isGrid = true,
+                                                    columns = splitCols,
+                                                    onPlay = { onPlay(it, 0L) },
+                                                    onPlayVlc = { onPlayVlc(it, 0L) },
+                                                    onDownload = onDownload,
+                                                    thumbProvider = thumbProvider,
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
-                        }
 
-                        TvCinemaFilter.ALL -> {
-                            val grouped = remember(filteredVideos) { groupByDateLabel(filteredVideos) }
-                            val cols = adaptiveGridCols(mediaWidth, viewMode)
-                            val bentoRows = remember(grouped, cols) { packBentoDateRows(grouped, cols) }
-                            LazyColumn(
-                                state = bentoListState,
-                                contentPadding = PaddingValues(bottom = 20.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier.fillMaxSize(),
-                            ) {
-                                items(bentoRows, key = { row -> row.joinToString("_") { "${it.first.first}_${it.second}" } }) { bentoRow ->
-                                    val usedCols = bentoRow.sumOf { it.second }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    ) {
-                                        bentoRow.forEach { (group, groupSpan) ->
-                                            val (dateLabel, dateSubtitle, itemsInGroup) = group
-                                            Column(
-                                                modifier = Modifier
-                                                    .weight(groupSpan.toFloat())
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .background(p.bgSurface.copy(alpha = 0.48f))
-                                                    .border(1.dp, p.borderSubtle, RoundedCornerShape(10.dp))
-                                                    .padding(12.dp),
-                                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                                            ) {
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            TvCinemaFilter.ALL -> {
+                                val grouped = remember(filteredVideos) { groupByDateLabel(filteredVideos) }
+                                val cols = adaptiveGridCols(mediaWidth, viewMode)
+                                val bentoRows = remember(grouped, cols) { packBentoDateRows(grouped, cols) }
+                                LazyColumn(
+                                    state = bentoListState,
+                                    contentPadding = PaddingValues(bottom = 20.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier.fillMaxSize(),
+                                ) {
+                                    items(bentoRows, key = { row -> row.joinToString("_") { "${it.first.first}_${it.second}" } }) { bentoRow ->
+                                        val usedCols = bentoRow.sumOf { it.second }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        ) {
+                                            bentoRow.forEach { (group, groupSpan) ->
+                                                val (dateLabel, dateSubtitle, itemsInGroup) = group
+                                                Column(
+                                                    modifier = Modifier
+                                                        .weight(groupSpan.toFloat())
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .background(p.bgSurface.copy(alpha = 0.48f))
+                                                        .border(1.dp, p.borderSubtle, RoundedCornerShape(10.dp))
+                                                        .padding(12.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(10.dp),
                                                 ) {
-                                                    Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(p.accentBright))
-                                                    Text(dateLabel, color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                    if (dateSubtitle.isNotBlank() && dateSubtitle != dateLabel) {
-                                                        Text(dateSubtitle, color = p.textMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
-                                                    }
-                                                }
-                                                itemsInGroup.chunked(groupSpan).forEach { rowItems ->
                                                     Row(
-                                                        modifier = Modifier.fillMaxWidth(),
-                                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                     ) {
-                                                        rowItems.forEach { item ->
-                                                            Box(modifier = Modifier.weight(1f)) {
-                                                                TvCinemaMediaCard(
-                                                                    item = item,
-                                                                    isGrid = true,
-                                                                    thumb = thumbProvider(item.chatId, item.messageId),
-                                                                    onPlay = { onPlay(item, 0L) },
-                                                                    onPlayVlc = { onPlayVlc(item, 0L) },
-                                                                    onDownload = { onDownload(item) },
-                                                                )
+                                                        Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(p.accentBright))
+                                                        Text(dateLabel, color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                        if (dateSubtitle.isNotBlank() && dateSubtitle != dateLabel) {
+                                                            Text(dateSubtitle, color = p.textMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
+                                                        }
+                                                    }
+                                                    itemsInGroup.chunked(groupSpan).forEach { rowItems ->
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                        ) {
+                                                            rowItems.forEach { item ->
+                                                                Box(modifier = Modifier.weight(1f)) {
+                                                                    TvCinemaMediaCard(
+                                                                        item = item,
+                                                                        isGrid = true,
+                                                                        thumb = thumbProvider(item.chatId, item.messageId),
+                                                                        onPlay = { onPlay(item, 0L) },
+                                                                        onPlayVlc = { onPlayVlc(item, 0L) },
+                                                                        onDownload = { onDownload(item) },
+                                                                    )
+                                                                }
+                                                            }
+                                                            repeat(groupSpan - rowItems.size) {
+                                                                Spacer(Modifier.weight(1f))
                                                             }
                                                         }
-                                                        repeat(groupSpan - rowItems.size) {
-                                                            Spacer(Modifier.weight(1f))
-                                                        }
                                                     }
                                                 }
                                             }
-                                        }
-                                        if (usedCols < cols) {
-                                            Spacer(Modifier.weight((cols - usedCols).toFloat()))
+                                            if (usedCols < cols) {
+                                                Spacer(Modifier.weight((cols - usedCols).toFloat()))
+                                            }
                                         }
                                     }
                                 }
@@ -1014,8 +1238,59 @@ fun TvCinemaContent(
                     }
                 }
             }
+
+            if (isCompact) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    BoxWithConstraints(modifier = Modifier.fillMaxSize().padding(12.dp)) {
+                        renderMediaBody(maxWidth)
+                    }
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showChatDock,
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.55f))
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                ) {
+                                    showChatDock = false
+                                    onToggleChatDock(false)
+                                },
+                        ) {
+                            renderChatDock(
+                                Modifier
+                                    .fillMaxSize()
+                                    .padding(10.dp)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = {},
+                                    ),
+                            )
+                        }
+                    }
+                }
+            } else {
+                Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    AnimatedVisibility(visible = showChatDock) {
+                        val dockWidth = (this@BoxWithConstraints.maxWidth * 0.24f).coerceIn(276.dp, 325.dp)
+                        renderChatDock(
+                            Modifier
+                                .width(dockWidth)
+                                .fillMaxHeight()
+                                .padding(start = 12.dp, top = 12.dp, bottom = 12.dp),
+                        )
+                    }
+
+                    BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxHeight().padding(14.dp)) {
+                        renderMediaBody(maxWidth)
+                    }
+                }
+            }
         }
-    }
     }
 }
 
@@ -1131,99 +1406,12 @@ private fun TvCinemaMediaCard(
                 }
                 Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(item.title, color = p.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                        val playInteraction = remember { MutableInteractionSource() }
-                        val playFocused by playInteraction.collectIsFocusedAsState()
-                        val vlcInteraction = remember { MutableInteractionSource() }
-                        val vlcFocused by vlcInteraction.collectIsFocusedAsState()
-                        val moreInteraction = remember { MutableInteractionSource() }
-                        val moreFocused by moreInteraction.collectIsFocusedAsState()
-                        var menuOpen by remember { mutableStateOf(false) }
-
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(30.dp)
-                                .scale(if (playFocused) 1.04f else 1f)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(if (playFocused) p.accent.copy(alpha = 0.28f) else p.accentDim.copy(alpha = 0.5f))
-                                .border(
-                                    width = if (playFocused) TvTokens.FocusRingWidth else 1.dp,
-                                    color = if (playFocused) p.accentBright else p.accent.copy(alpha = 0.45f),
-                                    shape = RoundedCornerShape(6.dp),
-                                )
-                                .clickable(interactionSource = playInteraction, indication = null, onClick = onPlay)
-                                .focusable(interactionSource = playInteraction),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = p.accentBright, modifier = Modifier.size(13.dp))
-                            Spacer(Modifier.width(3.dp))
-                            Text("Play", color = p.accentBright, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(30.dp)
-                                .scale(if (vlcFocused) 1.04f else 1f)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(
-                                    when {
-                                        vlcFocused -> p.accentAmber.copy(alpha = 0.25f)
-                                        p.isDark -> Color(0xFF261A06)
-                                        else -> p.accentAmber.copy(alpha = 0.14f)
-                                    },
-                                )
-                                .border(
-                                    width = if (vlcFocused) TvTokens.FocusRingWidth else 1.dp,
-                                    color = if (vlcFocused) p.accentBright else p.accentAmber.copy(alpha = 0.45f),
-                                    shape = RoundedCornerShape(6.dp),
-                                )
-                                .clickable(interactionSource = vlcInteraction, indication = null, onClick = onPlayVlc)
-                                .focusable(interactionSource = vlcInteraction),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = p.accentAmber, modifier = Modifier.size(13.dp))
-                            Spacer(Modifier.width(3.dp))
-                            Text("VLC", color = p.accentAmber, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                        }
-
-                        Box {
-                            Box(
-                                modifier = Modifier
-                                    .size(30.dp)
-                                    .scale(if (moreFocused) 1.06f else 1f)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(p.bgSurfaceAlt.copy(alpha = 0.8f))
-                                    .border(
-                                        width = if (moreFocused) TvTokens.FocusRingWidth else 1.dp,
-                                        color = if (moreFocused) p.accentBright else p.borderSubtle,
-                                        shape = RoundedCornerShape(6.dp),
-                                    )
-                                    .clickable(interactionSource = moreInteraction, indication = null) { menuOpen = true }
-                                    .focusable(interactionSource = moreInteraction),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(Icons.Rounded.MoreVert, contentDescription = "More actions", tint = p.textSecondary, modifier = Modifier.size(15.dp))
-                            }
-                            DropdownMenu(
-                                expanded = menuOpen,
-                                onDismissRequest = { menuOpen = false },
-                                containerColor = p.bgSurface,
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("Download", color = p.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
-                                    leadingIcon = { Icon(Icons.Rounded.Download, contentDescription = null, tint = p.accentBlue, modifier = Modifier.size(16.dp)) },
-                                    onClick = {
-                                        menuOpen = false
-                                        onDownload()
-                                    },
-                                )
-                            }
-                        }
-                    }
+                    CinemaCardActionButtons(
+                        onPlay = onPlay,
+                        onPlayVlc = onPlayVlc,
+                        onDownload = onDownload,
+                        isGrid = true,
+                    )
                 }
             }
         } else {
@@ -1236,8 +1424,67 @@ private fun TvCinemaMediaCard(
                 Text(item.title, color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 Text(TvFormatters.formatDurationSecs(item.durationSecs), color = p.textSecondary, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                 Text(TvFormatters.formatBytes(item.sizeBytes), color = p.textSecondary, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                TvFocusPill(label = "Stream", icon = Icons.Rounded.PlayArrow, selected = true, onClick = onPlay)
-                TvFocusPill(label = "DL", icon = Icons.Rounded.Download, selected = false, onClick = onDownload)
+                CinemaCardActionButtons(
+                    onPlay = onPlay,
+                    onPlayVlc = onPlayVlc,
+                    onDownload = onDownload,
+                    isGrid = false,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CinemaCardActionButtons(
+    onPlay: () -> Unit,
+    onPlayVlc: () -> Unit,
+    onDownload: () -> Unit,
+    isGrid: Boolean,
+) {
+    val p = LocalTPotPalette.current
+    var menuOpen by remember { mutableStateOf(false) }
+
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TvPrimaryButton(
+            label = "Play",
+            icon = Icons.Rounded.PlayArrow,
+            compact = true,
+            onClick = onPlay,
+            modifier = if (isGrid) Modifier.weight(1f) else Modifier,
+        )
+        TvActionButton(
+            label = "VLC",
+            icon = Icons.Rounded.PlayArrow,
+            primary = false,
+            compact = true,
+            accentColor = p.accentAmber,
+            onClick = onPlayVlc,
+            modifier = if (isGrid) Modifier.weight(1f) else Modifier,
+        )
+        Box {
+            TvIconButton(
+                icon = Icons.Rounded.MoreVert,
+                contentDescription = "More actions",
+                compact = true,
+                onClick = { menuOpen = true },
+            )
+            DropdownMenu(
+                expanded = menuOpen,
+                onDismissRequest = { menuOpen = false },
+                containerColor = p.bgSurface,
+            ) {
+                DropdownMenuItem(
+                    text = { Text("Download", color = p.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
+                    leadingIcon = { Icon(Icons.Rounded.Download, contentDescription = null, tint = p.accentBlue, modifier = Modifier.size(16.dp)) },
+                    onClick = {
+                        menuOpen = false
+                        onDownload()
+                    },
+                )
             }
         }
     }
@@ -1325,6 +1572,14 @@ private fun packBentoDateRows(
 }
 
 private fun adaptiveGridCols(availableWidth: Dp, mode: TvCinemaViewMode): Int {
+    if (availableWidth < 700.dp) {
+        val targetCardWidth = when (mode) {
+            TvCinemaViewMode.LARGE -> 305.dp
+            TvCinemaViewMode.STANDARD -> 230.dp
+            TvCinemaViewMode.COMPACT -> 170.dp
+        }
+        return (availableWidth / targetCardWidth).toInt().coerceIn(1, 2)
+    }
     val targetCardWidth = when (mode) {
         TvCinemaViewMode.LARGE -> 305.dp
         TvCinemaViewMode.STANDARD -> 230.dp
@@ -1341,9 +1596,9 @@ private fun CinemaViewSwitcher(
     val p = LocalTPotPalette.current
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(TvTokens.ButtonRadiusSmall))
             .background(p.bgRoot.copy(alpha = 0.92f))
-            .border(1.dp, p.borderSubtle, RoundedCornerShape(8.dp))
+            .border(1.dp, p.borderSubtle, RoundedCornerShape(TvTokens.ButtonRadiusSmall))
             .padding(3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -1352,6 +1607,15 @@ private fun CinemaViewSwitcher(
             val selected = viewMode == mode
             val interaction = remember { MutableInteractionSource() }
             val focused by interaction.collectIsFocusedAsState()
+            val pressed by interaction.collectIsPressedAsState()
+            val scale by animateFloatAsState(
+                targetValue = when {
+                    pressed -> TvTokens.PressScale
+                    focused -> TvTokens.FocusScale
+                    else -> 1f
+                },
+                label = "viewSwitchScale",
+            )
             val tint = when {
                 selected && p.isDark -> Color(0xFF09131A)
                 selected -> p.bgSurface
@@ -1360,7 +1624,8 @@ private fun CinemaViewSwitcher(
             Box(
                 modifier = Modifier
                     .size(30.dp)
-                    .clip(RoundedCornerShape(6.dp))
+                    .scale(scale)
+                    .clip(RoundedCornerShape(TvTokens.ButtonRadiusSmall))
                     .background(
                         when {
                             selected && p.isDark -> Color(0xFFEDEDED)
@@ -1369,12 +1634,11 @@ private fun CinemaViewSwitcher(
                         },
                     )
                     .border(
-                        width = if (focused) 1.5.dp else 0.dp,
+                        width = if (focused) TvTokens.FocusRingWidth else 0.dp,
                         color = if (focused) p.accentBright else Color.Transparent,
-                        shape = RoundedCornerShape(6.dp),
+                        shape = RoundedCornerShape(TvTokens.ButtonRadiusSmall),
                     )
-                    .clickable(interactionSource = interaction, indication = null) { onSelect(mode) }
-                    .focusable(interactionSource = interaction),
+                    .clickable(interactionSource = interaction, indication = null) { onSelect(mode) },
                 contentAlignment = Alignment.Center,
             ) {
                 Canvas(modifier = Modifier.size(15.dp)) {

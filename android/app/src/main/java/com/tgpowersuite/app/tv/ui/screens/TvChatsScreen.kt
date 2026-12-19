@@ -1,5 +1,6 @@
 package com.tgpowersuite.app.tv.ui.screens
 
+import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -7,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import com.tgpowersuite.app.TgPowerApp
 import com.tgpowersuite.app.tv.ui.models.TvChatMsgItem
 import com.tgpowersuite.app.tv.ui.models.TvDialogItem
@@ -17,6 +19,7 @@ import java.util.Locale
 
 @Composable
 fun TvChatsScreen() {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var dialogs by remember { mutableStateOf<List<TvDialogItem>>(emptyList()) }
     var selectedDialog by remember { mutableStateOf<TvDialogItem?>(null) }
@@ -86,6 +89,8 @@ fun TvChatsScreen() {
                             }
                         }
                     }
+                } else {
+                    Toast.makeText(context, "Failed to send message", Toast.LENGTH_SHORT).show()
                 }
             }
         },

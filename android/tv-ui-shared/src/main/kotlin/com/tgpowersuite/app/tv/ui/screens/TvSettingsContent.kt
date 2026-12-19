@@ -1,13 +1,15 @@
 package com.tgpowersuite.app.tv.ui.screens
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -20,6 +22,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -55,14 +59,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tgpowersuite.app.tv.ui.components.TvActionButton
 import com.tgpowersuite.app.tv.ui.components.TvBadge
 import com.tgpowersuite.app.tv.ui.components.TvDpadTextField
 import com.tgpowersuite.app.tv.ui.components.TvFocusPill
+import com.tgpowersuite.app.tv.ui.components.TvPrimaryButton
+import com.tgpowersuite.app.tv.ui.components.TvSecondaryButton
 import com.tgpowersuite.app.tv.ui.theme.LocalTPotPalette
 import com.tgpowersuite.app.tv.ui.theme.TPotThemeMode
 import com.tgpowersuite.app.tv.ui.theme.TvTokens
@@ -130,84 +138,114 @@ fun TvSettingsContent(
     var lanToken by remember(initialLanToken) { mutableStateOf(initialLanToken) }
     var pairingCode by remember { mutableStateOf<String?>(null) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = TvTokens.ScreenPadding, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        // Web UI Settings Header
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(p.bgSurfaceAlt)
-                    .border(1.dp, p.borderSubtle, RoundedCornerShape(8.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Rounded.Settings, contentDescription = null, tint = p.textSecondary, modifier = Modifier.size(18.dp))
-            }
-            Column {
-                Text("Application Settings", color = p.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                Text(
-                    "Configure playback, Telegram accounts, offline storage, LAN devices, appearance, and diagnostics.",
-                    color = p.textSecondary,
-                    fontSize = 11.sp,
-                )
-            }
-        }
-        Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(p.borderSubtle))
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isCompact = maxWidth < 700.dp
 
-        Row(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(24.dp),
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = if (isCompact) 12.dp else TvTokens.ScreenPadding, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // Left Sidebar
-            Column(modifier = Modifier.width(210.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                TvSettingsCategory.entries.forEach { cat ->
-                    val selected = category == cat
-                    val interaction = remember { MutableInteractionSource() }
-                    val focused by interaction.collectIsFocusedAsState()
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(if (selected) p.bgSurfaceAlt else Color.Transparent)
-                            .border(
-                                width = if (focused) 1.5.dp else if (selected) 1.dp else 0.dp,
-                                color = when {
-                                    focused -> p.accentBright
-                                    selected -> p.borderSubtle
-                                    else -> Color.Transparent
-                                },
-                                shape = RoundedCornerShape(999.dp),
-                            )
-                            .clickable(interactionSource = interaction, indication = null) { category = cat }
-                            .focusable(interactionSource = interaction)
-                            .padding(horizontal = 14.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(cat.icon, contentDescription = null, tint = if (selected) p.textPrimary else p.textSecondary, modifier = Modifier.size(16.dp))
-                        Text(
-                            text = cat.label,
-                            color = if (selected) p.textPrimary else p.textSecondary,
-                            fontSize = 12.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            // Web UI Settings Header
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(p.bgSurfaceAlt)
+                        .border(1.dp, p.borderSubtle, RoundedCornerShape(8.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Settings, contentDescription = null, tint = p.textSecondary, modifier = Modifier.size(18.dp))
+                }
+                Column {
+                    Text("Application Settings", color = p.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "Configure playback, Telegram accounts, offline storage, LAN devices, appearance, and diagnostics.",
+                        color = p.textSecondary,
+                        fontSize = 11.sp,
+                    )
+                }
+            }
+            Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(p.borderSubtle))
+
+            val renderCategoryChip: @Composable (TvSettingsCategory, Modifier) -> Unit = { cat, chipModifier ->
+                val selected = category == cat
+                val interaction = remember { MutableInteractionSource() }
+                val focused by interaction.collectIsFocusedAsState()
+                val pressed by interaction.collectIsPressedAsState()
+                val scale by animateFloatAsState(
+                    targetValue = when {
+                        pressed -> TvTokens.PressScale
+                        focused -> TvTokens.FocusScale
+                        else -> 1f
+                    },
+                    label = "catChipScale",
+                )
+                Row(
+                    modifier = chipModifier
+                        .graphicsLayer { scaleX = scale; scaleY = scale }
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (selected) p.bgSurfaceAlt else Color.Transparent)
+                        .border(
+                            width = if (focused) TvTokens.FocusRingWidth else if (selected) 1.dp else 0.dp,
+                            color = when {
+                                focused -> p.accentBright
+                                selected -> p.borderSubtle
+                                else -> Color.Transparent
+                            },
+                            shape = RoundedCornerShape(999.dp),
                         )
+                        .clickable(interactionSource = interaction, indication = null) { category = cat }
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(cat.icon, contentDescription = null, tint = if (selected) p.textPrimary else p.textSecondary, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = cat.label,
+                        color = if (selected) p.textPrimary else p.textSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            if (isCompact) {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    items(TvSettingsCategory.entries, key = { it.name }) { cat ->
+                        renderCategoryChip(cat, Modifier)
                     }
                 }
             }
 
-            // Right Detail Pane
-            LazyColumn(
-                modifier = Modifier.weight(1f).fillMaxHeight(),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+            Row(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(if (isCompact) 0.dp else 24.dp),
             ) {
+                if (!isCompact) {
+                    // Left Sidebar
+                    Column(modifier = Modifier.width(210.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TvSettingsCategory.entries.forEach { cat ->
+                            renderCategoryChip(cat, Modifier.fillMaxWidth())
+                        }
+                    }
+                }
+
+                // Right Detail Pane
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(category.label, color = p.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
@@ -224,8 +262,8 @@ fun TvSettingsContent(
                                     description = "Choose whether clicking Play opens external VLC Media Player or built-in Media3.",
                                 ) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        TvFocusPill(label = "VLC Media", selected = useVlcPlayer, onClick = { onSelectPlayer(true) })
-                                        TvFocusPill(label = "Media3 TV", selected = !useVlcPlayer, onClick = { onSelectPlayer(false) })
+                                        TvActionButton(label = "VLC Media", primary = useVlcPlayer, onClick = { onSelectPlayer(true) }, compact = true)
+                                        TvActionButton(label = "Media3 TV", primary = !useVlcPlayer, onClick = { onSelectPlayer(false) }, compact = true)
                                     }
                                 }
                                 SettingsDivider()
@@ -233,9 +271,8 @@ fun TvSettingsContent(
                                     title = "Audio language fallback",
                                     description = "Order in which audio tracks are selected when a video has multiple languages.",
                                 ) {
-                                    TvFocusPill(
+                                    TvSecondaryButton(
                                         label = audioLang,
-                                        selected = false,
                                         onClick = {
                                             audioLang = if (audioLang.startsWith("Tamil")) {
                                                 "English -> Tamil -> File's default"
@@ -244,6 +281,7 @@ fun TvSettingsContent(
                                             }
                                             onAudioLangChange(audioLang)
                                         },
+                                        compact = true,
                                     )
                                 }
                                 SettingsDivider()
@@ -251,9 +289,8 @@ fun TvSettingsContent(
                                     title = "Subtitle fallback",
                                     description = "Explicit fallback chain for embedded and sidecar subtitles before turning subtitles off.",
                                 ) {
-                                    TvFocusPill(
+                                    TvSecondaryButton(
                                         label = subtitleLang,
-                                        selected = false,
                                         onClick = {
                                             subtitleLang = if (subtitleLang.startsWith("English")) {
                                                 "Tamil -> English -> Off"
@@ -262,6 +299,7 @@ fun TvSettingsContent(
                                             }
                                             onSubtitleLangChange(subtitleLang)
                                         },
+                                        compact = true,
                                     )
                                 }
                             }
@@ -288,11 +326,12 @@ fun TvSettingsContent(
                                     badgeBg = p.accentDim,
                                     badgeFg = p.accentBright,
                                 ) {
-                                    TvFocusPill(
+                                    TvSecondaryButton(
                                         label = "Log Out",
                                         icon = Icons.AutoMirrored.Rounded.Logout,
-                                        selected = false,
                                         onClick = onLogout,
+                                        compact = true,
+                                        accentColor = p.danger,
                                     )
                                 }
                                 SettingsDivider()
@@ -320,14 +359,13 @@ fun TvSettingsContent(
                                     title = "Additional accounts",
                                     description = "Add distinct Telegram accounts for multi-account download pooling.",
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(p.accentAmber)
-                                            .padding(horizontal = 12.dp, vertical = 7.dp),
-                                    ) {
-                                        Text("+ Add account", color = Color(0xFF09131A), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                    }
+                                    TvSecondaryButton(
+                                        label = "+ Add account",
+                                        onClick = {},
+                                        enabled = false,
+                                        compact = true,
+                                        accentColor = p.accentAmber,
+                                    )
                                 }
                             }
                         }
@@ -340,20 +378,13 @@ fun TvSettingsContent(
                                     title = "Temporary stream cache",
                                     description = "Reclaimable temporary video preview chunks and metadata. Does not delete saved offline videos.",
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(if (p.isDark) Color(0xFF2A0F14) else p.danger.copy(alpha = 0.10f))
-                                            .border(1.dp, p.danger.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
-                                            .clickable(onClick = onClearCache)
-                                            .focusable()
-                                            .padding(horizontal = 12.dp, vertical = 7.dp),
-                                    ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            Icon(Icons.Rounded.Delete, contentDescription = null, tint = p.danger, modifier = Modifier.size(14.dp))
-                                            Text("Clear cache", color = p.danger, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                        }
-                                    }
+                                    TvSecondaryButton(
+                                        label = "Clear cache",
+                                        icon = Icons.Rounded.Delete,
+                                        onClick = onClearCache,
+                                        compact = true,
+                                        accentColor = p.danger,
+                                    )
                                 }
                                 SettingsDivider()
                                 SettingsRow(
@@ -420,11 +451,11 @@ fun TvSettingsContent(
                                         TvDpadTextField(value = lanToken, onValueChange = { lanToken = it }, label = "Token", modifier = Modifier.width(180.dp))
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        TvFocusPill(label = "Save LAN Config", selected = true, onClick = { onSaveLanConfig(lanUrl.trim(), lanToken.trim()) })
-                                        TvFocusPill(
+                                        TvPrimaryButton(label = "Save LAN Config", onClick = { onSaveLanConfig(lanUrl.trim(), lanToken.trim()) }, compact = true)
+                                        TvSecondaryButton(
                                             label = pairingCode?.let { "Code: $it" } ?: "Generate pairing code",
-                                            selected = false,
                                             onClick = { pairingCode = ((100000..999999).random()).toString() },
+                                            compact = true,
                                         )
                                     }
                                 }
@@ -507,6 +538,15 @@ fun TvSettingsContent(
                                                 val active = currentTheme == mode
                                                 val interaction = remember { MutableInteractionSource() }
                                                 val focused by interaction.collectIsFocusedAsState()
+                                                val pressed by interaction.collectIsPressedAsState()
+                                                val scale by animateFloatAsState(
+                                                    targetValue = when {
+                                                        pressed -> TvTokens.PressScale
+                                                        focused -> TvTokens.FocusScale
+                                                        else -> 1f
+                                                    },
+                                                    label = "themeCardScale",
+                                                )
                                                 val themeIcon = when (mode) {
                                                     TPotThemeMode.CYBER_EMERALD -> Icons.Rounded.Bolt
                                                     TPotThemeMode.CRIMSON_NEON -> Icons.Rounded.LocalFireDepartment
@@ -516,10 +556,11 @@ fun TvSettingsContent(
                                                 Column(
                                                     modifier = Modifier
                                                         .weight(1f)
+                                                        .graphicsLayer { scaleX = scale; scaleY = scale }
                                                         .clip(RoundedCornerShape(10.dp))
                                                         .background(if (active) p.accentDim.copy(alpha = 0.45f) else p.bgRoot.copy(alpha = 0.65f))
                                                         .border(
-                                                            width = if (active || focused) 1.5.dp else 1.dp,
+                                                            width = if (focused) TvTokens.FocusRingWidth else if (active) 1.5.dp else 1.dp,
                                                             color = when {
                                                                 focused -> p.accentBright
                                                                 active -> p.accentBlue
@@ -528,7 +569,6 @@ fun TvSettingsContent(
                                                             shape = RoundedCornerShape(10.dp),
                                                         )
                                                         .clickable(interactionSource = interaction, indication = null) { onSelectTheme(mode) }
-                                                        .focusable(interactionSource = interaction)
                                                         .padding(14.dp),
                                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                                 ) {
@@ -568,7 +608,7 @@ fun TvSettingsContent(
                                     title = "Last playback diagnostics",
                                     description = "Breaks down where startup and seek delays occurred for the most recent stream.",
                                 ) {
-                                    TvFocusPill(label = "Refresh", icon = Icons.Rounded.Refresh, selected = false, onClick = onRunHealthCheck)
+                                    TvSecondaryButton(label = "Refresh", icon = Icons.Rounded.Refresh, onClick = onRunHealthCheck, compact = true)
                                 }
                                 SettingsDivider()
                                 DiagTimingRow("Play clicked -> first HTTP request", "—")
@@ -584,7 +624,7 @@ fun TvSettingsContent(
                                     title = "Latency · Core Health",
                                     description = diagStatus,
                                 ) {
-                                    TvFocusPill(label = "Test connection", icon = Icons.Rounded.Wifi, selected = false, onClick = onRunHealthCheck)
+                                    TvSecondaryButton(label = "Test connection", icon = Icons.Rounded.Wifi, onClick = onRunHealthCheck, compact = true)
                                 }
                             }
                         }
@@ -607,11 +647,11 @@ fun TvSettingsContent(
                                             onCheckedChange = onToggleAutoUpdate,
                                             colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = p.accent),
                                         )
-                                        TvFocusPill(
+                                        TvSecondaryButton(
                                             label = "Check for updates",
                                             icon = Icons.Rounded.Refresh,
-                                            selected = false,
                                             onClick = onCheckForUpdates,
+                                            compact = true,
                                         )
                                     }
                                 }
@@ -657,11 +697,11 @@ fun TvSettingsContent(
                                                 )
                                             }
                                         } else {
-                                            TvFocusPill(
+                                            TvPrimaryButton(
                                                 label = "Download & Install Update",
                                                 icon = Icons.Rounded.Download,
-                                                selected = true,
                                                 onClick = onDownloadAndInstallUpdate,
+                                                compact = true,
                                             )
                                         }
                                     }
@@ -674,26 +714,22 @@ fun TvSettingsContent(
                                     title = "Reset preferences",
                                     description = "Restore playback, appearance, and sync preferences to factory defaults. Sessions stay intact.",
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(if (p.isDark) Color(0xFF2A0F14) else p.danger.copy(alpha = 0.10f))
-                                            .border(1.dp, p.danger.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
-                                            .clickable {
-                                                onSelectTheme(TPotThemeMode.CYBER_EMERALD)
-                                                onSelectPlayer(false)
-                                            }
-                                            .focusable()
-                                            .padding(horizontal = 12.dp, vertical = 7.dp),
-                                    ) {
-                                        Text("Reset preferences", color = p.danger, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                    }
+                                    TvSecondaryButton(
+                                        label = "Reset preferences",
+                                        onClick = {
+                                            onSelectTheme(TPotThemeMode.CYBER_EMERALD)
+                                            onSelectPlayer(false)
+                                        },
+                                        compact = true,
+                                        accentColor = p.danger,
+                                    )
                                 }
                             }
                         }
                     }
                 }
             }
+        }
         }
     }
 }
@@ -727,21 +763,41 @@ private fun SettingsRow(
     trailing: @Composable () -> Unit,
 ) {
     val p = LocalTPotPalette.current
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(title, color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                if (badgeText != null) {
-                    TvBadge(badgeText, badgeBg, badgeFg)
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        if (maxWidth < 500.dp) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(title, color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        if (badgeText != null) {
+                            TvBadge(badgeText, badgeBg, badgeFg)
+                        }
+                    }
+                    Text(description, color = p.textSecondary, fontSize = 11.sp)
                 }
+                trailing()
             }
-            Text(description, color = p.textSecondary, fontSize = 11.sp)
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(title, color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        if (badgeText != null) {
+                            TvBadge(badgeText, badgeBg, badgeFg)
+                        }
+                    }
+                    Text(description, color = p.textSecondary, fontSize = 11.sp)
+                }
+                trailing()
+            }
         }
-        trailing()
     }
 }
 

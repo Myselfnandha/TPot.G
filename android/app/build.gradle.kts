@@ -40,7 +40,7 @@ android {
     }
 
     sourceSets {
-        getByName("tv") {
+        getByName("main") {
             java.srcDir("../tv-ui-shared/src/main/kotlin")
         }
     }
@@ -70,7 +70,7 @@ android {
             ?.map { it.trim() }
             ?.filter { it.isNotEmpty() }
             ?.takeIf { it.isNotEmpty() }
-            ?: listOf("arm64-v8a")
+            ?: listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
 
         ndk {
             abiFilters += injectedAbis
@@ -156,19 +156,19 @@ dependencies {
     "tvImplementation"("androidx.leanback:leanback:1.0.0")
     implementation("com.google.zxing:core:3.5.3")
 
-    // Jetpack Compose + Material 3 + Material 3 TV + Media3 (used by TV UI)
+    // Jetpack Compose + Material 3 + Media3 (shared across phone and tv flavors)
     val composeBom = platform("androidx.compose:compose-bom:2025.02.00")
     implementation(composeBom)
     implementation("androidx.compose.runtime:runtime")
-    "tvImplementation"("androidx.activity:activity-compose:1.10.1")
-    "tvImplementation"("androidx.compose.ui:ui")
-    "tvImplementation"("androidx.compose.ui:ui-tooling-preview")
-    "tvImplementation"("androidx.compose.material3:material3")
-    "tvImplementation"("androidx.compose.material:material-icons-extended")
+    implementation("androidx.activity:activity-compose:1.10.1")
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.ui:ui-tooling-preview")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-extended")
     "tvImplementation"("androidx.tv:tv-material:1.0.0")
-    "tvImplementation"("androidx.media3:media3-exoplayer:1.5.1")
-    "tvImplementation"("androidx.media3:media3-ui:1.5.1")
-    "tvImplementation"("androidx.media3:media3-session:1.5.1")
+    implementation("androidx.media3:media3-exoplayer:1.5.1")
+    implementation("androidx.media3:media3-ui:1.5.1")
+    implementation("androidx.media3:media3-session:1.5.1")
 
     testImplementation("junit:junit:4.13.2")
 }
