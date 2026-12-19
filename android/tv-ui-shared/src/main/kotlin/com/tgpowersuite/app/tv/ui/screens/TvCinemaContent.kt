@@ -510,7 +510,7 @@ fun TvCinemaContent(
                     Row(
                         modifier = Modifier.fillMaxWidth().focusGroup(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         TvActionButton(
                             label = if (showChatDock) "Close Chat" else "Chats",
@@ -537,26 +537,19 @@ fun TvCinemaContent(
                                 },
                             )
                         }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
                         if (searchExpanded) {
                             Row(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(38.dp)
+                                    .height(34.dp)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(p.bgRoot)
                                     .border(1.dp, p.accent, RoundedCornerShape(8.dp))
                                     .padding(horizontal = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Icon(Icons.Rounded.Search, contentDescription = null, tint = p.textSecondary, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Rounded.Search, contentDescription = null, tint = p.textSecondary, modifier = Modifier.size(15.dp))
                                 Box(modifier = Modifier.weight(1f)) {
                                     if (searchQuery.isEmpty()) {
                                         Text("Search archive...", color = p.textMuted, fontSize = 12.sp)
@@ -665,31 +658,36 @@ fun TvCinemaContent(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Send,
-                            contentDescription = null,
-                            tint = p.accentBlue,
-                            modifier = Modifier.size(14.dp).rotate(-12f),
-                        )
-                        Text(
-                            text = "Telegram Chats",
-                            color = p.textPrimary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(p.accentDim.copy(alpha = 0.7f))
-                                .border(1.dp, p.accent.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            Text(dialogs.size.toString(), color = p.accentBright, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Send,
+                                contentDescription = null,
+                                tint = p.accentBlue,
+                                modifier = Modifier.size(14.dp).rotate(-12f),
+                            )
+                            Text(
+                                text = "Telegram Chats",
+                                color = p.textPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(p.accentDim.copy(alpha = 0.7f))
+                                    .border(1.dp, p.accent.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text(dialogs.size.toString(), color = p.accentBright, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
-                        Spacer(Modifier.weight(1f))
                         TvIconButton(
                             icon = if (dockSearchExpanded) Icons.Rounded.Close else Icons.Rounded.Search,
                             contentDescription = if (dockSearchExpanded) "Close chat search" else "Search chats",
@@ -780,20 +778,21 @@ fun TvCinemaContent(
                         }
                     }
 
-                    // Small, minimal one-line category selector (All, Channels, Chats, Groups, Bots, Saved, Contacts)
-                    LazyRow(
+                    // Wrap category selector so All, Channels, Chats, Groups, Bots, Saved, Contacts stay visible like web UI
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        items(DockChatFilter.entries, key = { it.name }) { f ->
+                        DockChatFilter.entries.forEach { f ->
                             val selected = dockFilter == f
                             val chipInteraction = remember { MutableInteractionSource() }
                             val chipFocused by chipInteraction.collectIsFocusedAsState()
                             val chipPressed by chipInteraction.collectIsPressedAsState()
                             Box(
                                 modifier = Modifier
-                                    .height(26.dp)
+                                    .height(24.dp)
                                     .scale(if (chipPressed) TvTokens.PressScale else if (chipFocused) TvTokens.FocusScale else 1f)
                                     .clip(RoundedCornerShape(TvTokens.PillRadius))
                                     .background(if (selected) p.accent else p.bgRoot.copy(alpha = 0.55f))
@@ -807,7 +806,7 @@ fun TvCinemaContent(
                                         shape = RoundedCornerShape(TvTokens.PillRadius),
                                     )
                                     .clickable(interactionSource = chipInteraction, indication = null) { dockFilter = f }
-                                    .padding(horizontal = 9.dp),
+                                    .padding(horizontal = 8.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
@@ -1296,7 +1295,7 @@ fun TvCinemaContent(
             } else {
                 Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     AnimatedVisibility(visible = showChatDock) {
-                        val dockWidth = (this@BoxWithConstraints.maxWidth * 0.28f).coerceIn(300.dp, 355.dp)
+                        val dockWidth = (this@BoxWithConstraints.maxWidth * 0.22f).coerceIn(245.dp, 280.dp)
                         renderChatDock(
                             Modifier
                                 .width(dockWidth)
@@ -1601,9 +1600,9 @@ private fun adaptiveGridCols(availableWidth: Dp, mode: TvCinemaViewMode): Int {
         return (availableWidth / targetCardWidth).toInt().coerceIn(1, 2)
     }
     val targetCardWidth = when (mode) {
-        TvCinemaViewMode.LARGE -> 305.dp
-        TvCinemaViewMode.STANDARD -> 230.dp
-        TvCinemaViewMode.COMPACT -> 185.dp
+        TvCinemaViewMode.LARGE -> 230.dp
+        TvCinemaViewMode.STANDARD -> 175.dp
+        TvCinemaViewMode.COMPACT -> 150.dp
     }
     return (availableWidth / targetCardWidth).toInt().coerceIn(1, 7)
 }
