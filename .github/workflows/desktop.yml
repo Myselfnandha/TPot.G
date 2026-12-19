@@ -311,6 +311,7 @@ jobs:
           cat SHA256SUMS.txt
       - name: Create or update GitHub Release
         env:
+          GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.resolve-version.outputs.tag }}
         run: |
@@ -320,10 +321,13 @@ jobs:
             PRERELEASE_FLAG="--prerelease"
           fi
           if ! gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release create "${TAG}" \
+            if ! gh release create "${TAG}" \
               --title "TPot.G ${TAG}" \
               --target "${GITHUB_SHA}" \
               --generate-notes \
-              ${PRERELEASE_FLAG}
+              ${PRERELEASE_FLAG}; then
+              sleep 3
+              gh release view "${TAG}" >/dev/null 2>&1
+            fi
           fi
           gh release upload "${TAG}" release-artifacts/* --clobber
