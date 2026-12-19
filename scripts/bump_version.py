@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Iterable, Optional, Tuple
 
 _SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
+_VERSION_CODE_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-(?:beta|rc)\.(\d+))?$")
 _MAJOR_RE = re.compile(r"(?:^[a-z0-9_-]+(?:\([^)]+\))?!:|BREAKING CHANGE\b|\[major\])", re.IGNORECASE | re.MULTILINE)
 _MINOR_RE = re.compile(r"^feat(?:\([^)]+\))?:", re.IGNORECASE | re.MULTILINE)
 
@@ -71,6 +72,17 @@ def _commits_since(repo_root: Path, base_tag: Optional[str]) -> list[str]:
         return []
 
 
+def compute_version_code(ver: str) -> int:
+    """Compute Android versionCode = major * 10000 + minor * 100 + beta."""
+    m = _VERSION_CODE_RE.match((ver or "").strip())
+    if not m:
+        raise ValueError(f"Invalid version string for versionCode: {ver!r}")
+    major = int(m.group(1))
+    minor = int(m.group(2))
+    beta = int(m.group(4)) if m.group(4) is not None else int(m.group(3))
+    return major * 10000 + minor * 100 + beta
+
+
 def compute_next_version(repo_root: Optional[Path] = None) -> Tuple[str, str]:
     root = repo_root or Path(__file__).resolve().parent.parent
     tag = _latest_v_tag(root)
@@ -91,3 +103,4 @@ if __name__ == "__main__":
         (Path(__file__).resolve().parent.parent / "VERSION").write_text(f"{next_ver}\n", encoding="utf-8")
     print(f"tag={next_tag}")
     print(f"ver={next_ver}")
+    print(f"version_code={compute_version_code(next_ver)}")

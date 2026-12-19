@@ -96,6 +96,7 @@ jobs:
     outputs:
       tag: ${{ steps.ver.outputs.tag }}
       ver: ${{ steps.ver.outputs.ver }}
+      version_code: ${{ steps.ver.outputs.version_code }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -114,9 +115,11 @@ jobs:
             TAG="${tag}"
             VER="${ver}"
           fi
+          VERSION_CODE="$(python3 -c 'import sys; sys.path.insert(0, "scripts"); from bump_version import compute_version_code; print(compute_version_code(sys.argv[1]))' "${VER}")"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "ver=${VER}" >> "$GITHUB_OUTPUT"
-          echo "Resolved Android version: ${TAG} (${VER})"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "Resolved Android version: ${TAG} (${VER}, versionCode=${VERSION_CODE})"
 
   build-android-jni:
     name: Build Android Rust JNI (${{ matrix.abi }})
@@ -267,7 +270,7 @@ jobs:
         run: |
           chmod +x gradlew
           VER="${{ needs.resolve-version.outputs.ver }}"
-          VC=$((100 + ${GITHUB_RUN_NUMBER}))
+          VC="${{ needs.resolve-version.outputs.version_code }}"
           FAST_FLAG=""
           if [[ "${GITHUB_REF}" != refs/tags/* ]]; then
             FAST_FLAG="-PTPOT_FAST_RELEASE=true"
