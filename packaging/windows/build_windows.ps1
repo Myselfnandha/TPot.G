@@ -52,7 +52,12 @@ if (-not (Test-Path (Join-Path $BundleDir "tpot.g.exe"))) {
 # Portable ZIP
 $PortableZip = Join-Path $OutDir "TPot.G-$Version-windows-$Arch-portable.zip"
 if (Test-Path $PortableZip) { Remove-Item $PortableZip -Force }
-Compress-Archive -Path $BundleDir -DestinationPath $PortableZip
+if (Get-Command "7z" -ErrorAction SilentlyContinue) {
+    if (Test-Path $PortableZip) { Remove-Item $PortableZip -Force }
+    & 7z a -tzip -mx=5 $PortableZip $BundleDir | Out-Null
+} else {
+    Compress-Archive -Path $BundleDir -DestinationPath $PortableZip
+}
 
 # Inno Setup Installer
 $IsccPath = $null
