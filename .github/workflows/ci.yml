@@ -930,7 +930,7 @@ jobs:
           tag_name: ${{ needs.resolve-version.outputs.tag }}
           target_commitish: ${{ github.sha }}
           draft: false
-          prerelease: ${{ startsWith(needs.resolve-version.outputs.tag, 'v0.') }}
+          prerelease: ${{ startsWith(needs.resolve-version.outputs.tag, 'v0.') || contains(needs.resolve-version.outputs.tag, '-') }}
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
