@@ -55,6 +55,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
@@ -605,6 +606,7 @@ fun TvBrandLogo(
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun TvTopHeader(
     activeTab: TvNavTab,
