@@ -609,7 +609,7 @@ jobs:
           cargo ndk ${{ matrix.ndk_args }} -P 26 -o ../app/src/main/jniLibs build --release
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-android-jni-${{ matrix.group }}
+          name: jni-android-${{ matrix.group }}
           path: android/app/src/main/jniLibs/
           if-no-files-found: error
           retention-days: 1
@@ -623,7 +623,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: release-android-jni-*
+          pattern: jni-android-*
           path: android/app/src/main/jniLibs/
           merge-multiple: true
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -915,7 +915,7 @@ jobs:
           else
             echo "::warning::macOS Apple Silicon (arm64) DMG was omitted (package-macos-arm64 status: ${MACOS_ARM64_RESULT})."
           fi
-          sha256sum * > SHA256SUMS.txt
+          sha256sum TPot.G-* PKGBUILD-* > SHA256SUMS.txt
           ls -lh
           cat SHA256SUMS.txt
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
