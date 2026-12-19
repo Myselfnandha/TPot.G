@@ -614,7 +614,7 @@ jobs:
       - working-directory: android
         run: |
           chmod +x gradlew
-          VER="${{ needs.resolve-version.outputs.version }}"
+          VER="${{ needs.resolve-version.outputs.ver }}"
           ./gradlew ${{ matrix.gradle_tasks }} -PVERSION_CODE=${{ github.run_number }} -PVERSION_NAME="${VER}" --no-daemon
       - run: |
           set -euo pipefail
