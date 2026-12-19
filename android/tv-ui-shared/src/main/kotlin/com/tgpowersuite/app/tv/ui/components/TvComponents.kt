@@ -998,8 +998,8 @@ fun TvMtprotoBootingScreen(
  */
 @Composable
 fun TvFixedCanvas(
-    designWidth: Float = 1280f,
-    designHeight: Float = 720f,
+    designWidth: Float = 1760f,
+    designHeight: Float = 990f,
     overscanPadding: Dp = 0.dp,
     modifier: Modifier = Modifier.fillMaxSize(),
     content: @Composable () -> Unit,
