@@ -134,7 +134,7 @@ enum class TvCinemaViewMode {
     STANDARD,
 }
 
-private enum class DockChatFilter(val label: String) {
+enum class DockChatFilter(val label: String) {
     ALL("All"),
     CHANNELS("Channels"),
     CHATS("Chats"),
