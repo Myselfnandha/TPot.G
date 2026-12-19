@@ -6,22 +6,34 @@ import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
@@ -33,7 +45,6 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -49,17 +60,25 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -73,7 +92,9 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.ui.PlayerView
 import com.tgpowersuite.app.TgPowerApp
 import com.tgpowersuite.app.tv.ui.components.TvActionButton
@@ -123,15 +144,19 @@ fun TvPlayerScreen(
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(30_000)
             .setDefaultRequestProperties(mapOf("Connection" to "close"))
+        val extractorsFactory = DefaultExtractorsFactory()
+            .setConstantBitrateSeekingEnabled(true)
+            .setConstantBitrateSeekingAlwaysEnabled(true)
         val savedAudioCodes = resolvePrefLangCodes(tvPrefs.getString("audio_lang", null))
         val savedSubLabel = tvPrefs.getString("subtitle_lang", null)
         val savedSubEnabled = tvPrefs.getBoolean("subtitle_enabled", !savedSubLabel.equals("Off", ignoreCase = true))
         val savedSubCodes = resolvePrefLangCodes(savedSubLabel)
 
         ExoPlayer.Builder(context)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory, extractorsFactory))
             .build()
             .apply {
+                setSeekParameters(SeekParameters.CLOSEST_SYNC)
                 trackSelectionParameters = trackSelectionParameters.buildUpon().apply {
                     if (savedAudioCodes.isNotEmpty()) setPreferredAudioLanguages(*savedAudioCodes.toTypedArray())
                     if (!savedSubEnabled || savedSubLabel.equals("Off", ignoreCase = true)) {
@@ -152,7 +177,10 @@ fun TvPlayerScreen(
 
     var isPlaying by remember { mutableStateOf(true) }
     var currentPosMs by remember { mutableLongStateOf(request.resumePositionMs) }
-    var totalDurationMs by remember { mutableLongStateOf((request.durationSec * 1000L).coerceAtLeast(1L)) }
+    var bufferedPosMs by remember { mutableLongStateOf(0L) }
+    var totalDurationMs by remember { mutableLongStateOf((request.durationSec * 1000L).coerceAtLeast(0L)) }
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubTargetMs by remember { mutableLongStateOf(request.resumePositionMs) }
     var hudVisible by remember { mutableStateOf(true) }
     var hudInteractionTick by remember { mutableIntStateOf(0) }
     var playbackSpeed by remember { mutableFloatStateOf(1f) }
@@ -161,6 +189,29 @@ fun TvPlayerScreen(
     var tracksSnapshot by remember { mutableStateOf<Tracks>(Tracks.EMPTY) }
     val rootFocus = remember { FocusRequester() }
     val playPauseFocus = remember { FocusRequester() }
+    val seekbarFocus = remember { FocusRequester() }
+
+    fun effectiveDurationMs(): Long {
+        val playerDur = player.duration
+        return when {
+            playerDur > 0L && playerDur != C.TIME_UNSET -> playerDur
+            totalDurationMs > 0L -> totalDurationMs
+            else -> 0L
+        }
+    }
+
+    fun seekToSafe(targetMs: Long) {
+        val dur = effectiveDurationMs()
+        val clamped = if (dur > 0L) targetMs.coerceIn(0L, dur) else targetMs.coerceAtLeast(0L)
+        currentPosMs = clamped
+        scrubTargetMs = clamped
+        player.seekTo(clamped)
+    }
+
+    fun seekBySafe(deltaMs: Long) {
+        val base = if (isScrubbing) scrubTargetMs else currentPosMs.coerceAtLeast(player.currentPosition.coerceAtLeast(0L))
+        seekToSafe(base + deltaMs)
+    }
 
     fun snapshotPosAndDur(): Pair<Long, Long> {
         val pos = player.currentPosition.coerceAtLeast(0L)
@@ -211,10 +262,14 @@ fun TvPlayerScreen(
 
     LaunchedEffect(player) {
         while (true) {
-            currentPosMs = player.currentPosition.coerceAtLeast(0L)
+            if (!isScrubbing) {
+                val pos = player.currentPosition.coerceAtLeast(0L)
+                currentPosMs = pos
+            }
+            bufferedPosMs = player.bufferedPosition.coerceAtLeast(0L)
             val d = player.duration
-            if (d > 0L) totalDurationMs = d
-            delay(500L)
+            if (d > 0L && d != C.TIME_UNSET) totalDurationMs = d
+            delay(350L)
         }
     }
 
@@ -272,25 +327,25 @@ fun TvPlayerScreen(
                     }
                     KeyEvent.KEYCODE_DPAD_LEFT -> {
                         if (!hudVisible) {
-                            player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
+                            seekBySafe(-10_000L)
                             hudVisible = true
                             true
                         } else false
                     }
                     KeyEvent.KEYCODE_DPAD_RIGHT -> {
                         if (!hudVisible) {
-                            player.seekTo((player.currentPosition + 10_000L).coerceAtMost(totalDurationMs))
+                            seekBySafe(10_000L)
                             hudVisible = true
                             true
                         } else false
                     }
                     KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                        player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
+                        seekBySafe(-10_000L)
                         hudVisible = true
                         true
                     }
                     KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                        player.seekTo((player.currentPosition + 10_000L).coerceAtMost(totalDurationMs))
+                        seekBySafe(10_000L)
                         hudVisible = true
                         true
                     }
@@ -308,6 +363,14 @@ fun TvPlayerScreen(
                     }
                     else -> false
                 }
+            }
+            .pointerInput(hudVisible) {
+                detectTapGestures(
+                    onTap = {
+                        hudInteractionTick++
+                        hudVisible = !hudVisible
+                    },
+                )
             },
     ) {
         AndroidView(
@@ -326,6 +389,25 @@ fun TvPlayerScreen(
             },
             modifier = Modifier.fillMaxSize(),
         )
+
+        if (playbackError != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(32.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.Black.copy(alpha = 0.85f))
+                    .border(1.dp, p.danger.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+            ) {
+                Text(
+                    text = playbackError!!,
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
 
         AnimatedVisibility(
             visible = hudVisible,
@@ -385,34 +467,61 @@ fun TvPlayerScreen(
                     )
                 }
 
-                // Bottom Seekbar & Controls
+                // Bottom YouTube-style Timeline Scrub Bar & Controls
                 Column(
                     modifier = Modifier.fillMaxWidth().align(Alignment.BottomStart),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    val progress = (currentPosMs.toFloat() / totalDurationMs.toFloat()).coerceIn(0f, 1f)
-                    LinearProgressIndicator(
-                        progress = { progress },
-                        color = p.accentBright,
-                        trackColor = Color.White.copy(alpha = 0.25f),
-                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                    val safeDurationMs = effectiveDurationMs().coerceAtLeast(1L)
+                    val displayPosMs = if (isScrubbing) scrubTargetMs else currentPosMs
+                    YouTubeTimelineSeekBar(
+                        currentPosMs = displayPosMs,
+                        bufferedPosMs = bufferedPosMs,
+                        durationMs = safeDurationMs,
+                        isScrubbing = isScrubbing,
+                        baselinePosMs = currentPosMs,
+                        accentColor = p.accentBright,
+                        focusRequester = seekbarFocus,
+                        onScrubStart = { targetMs ->
+                            hudInteractionTick++
+                            isScrubbing = true
+                            scrubTargetMs = targetMs
+                        },
+                        onScrubMove = { targetMs ->
+                            hudInteractionTick++
+                            isScrubbing = true
+                            scrubTargetMs = targetMs
+                        },
+                        onScrubCommit = { targetMs ->
+                            hudInteractionTick++
+                            isScrubbing = false
+                            seekToSafe(targetMs)
+                        },
+                        onScrubCancel = {
+                            isScrubbing = false
+                            scrubTargetMs = currentPosMs
+                        },
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = formatPlayerMs(currentPosMs),
+                            text = "${formatPlayerMs(displayPosMs)} / ${formatPlayerMs(safeDurationMs)}",
                             color = Color.White,
                             fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
                             fontFamily = FontFamily.Monospace,
                         )
-                        Text(
-                            text = formatPlayerMs(totalDurationMs),
-                            color = Color.White.copy(alpha = 0.75f),
-                            fontSize = 12.sp,
-                            fontFamily = FontFamily.Monospace,
-                        )
+                        if (isScrubbing) {
+                            Text(
+                                text = "Press OK to jump · Left/Right to scrub",
+                                color = p.accentBright,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
                     }
 
                     Row(
@@ -425,7 +534,7 @@ fun TvPlayerScreen(
                             icon = Icons.Rounded.FastRewind,
                             onClick = {
                                 hudInteractionTick++
-                                player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
+                                seekBySafe(-10_000L)
                             },
                             compact = true,
                         )
@@ -443,7 +552,7 @@ fun TvPlayerScreen(
                             icon = Icons.Rounded.FastForward,
                             onClick = {
                                 hudInteractionTick++
-                                player.seekTo((player.currentPosition + 10_000L).coerceAtMost(totalDurationMs))
+                                seekBySafe(10_000L)
                             },
                             compact = true,
                         )
@@ -636,7 +745,10 @@ private fun TrackPickerDialog(
         titleContentColor = p.textPrimary,
         title = { Text(title, fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 if (onDisable != null) {
                     TvActionButton(
                         label = "Off (Disable Subtitles)",
@@ -683,4 +795,180 @@ private fun formatPlayerMs(ms: Long): String {
     val m = (totalSec % 3600L) / 60L
     val s = totalSec % 60L
     return if (h > 0) String.format(Locale.US, "%d:%02d:%02d", h, m, s) else String.format(Locale.US, "%02d:%02d", m, s)
+}
+
+@Composable
+private fun YouTubeTimelineSeekBar(
+    currentPosMs: Long,
+    bufferedPosMs: Long,
+    durationMs: Long,
+    isScrubbing: Boolean,
+    baselinePosMs: Long,
+    accentColor: Color,
+    focusRequester: FocusRequester,
+    onScrubStart: (Long) -> Unit,
+    onScrubMove: (Long) -> Unit,
+    onScrubCommit: (Long) -> Unit,
+    onScrubCancel: () -> Unit,
+) {
+    val safeDuration = durationMs.coerceAtLeast(1L)
+    val fraction = (currentPosMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+    val bufferedFraction = (bufferedPosMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val density = LocalDensity.current
+
+    val trackHeight by animateDpAsState(if (focused || isScrubbing) 8.dp else 5.dp, label = "ytTrackH")
+    val thumbSize by animateDpAsState(if (focused || isScrubbing) 18.dp else 12.dp, label = "ytThumb")
+    var barWidthPx by remember { mutableIntStateOf(1) }
+
+    fun xToMs(x: Float): Long {
+        val w = barWidthPx.coerceAtLeast(1).toFloat()
+        val f = (x / w).coerceIn(0f, 1f)
+        return (f * safeDuration).toLong()
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        // Floating YouTube-style timestamp preview pill when focused or scrubbing
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth().height(28.dp)) {
+            if (focused || isScrubbing) {
+                val deltaMs = currentPosMs - baselinePosMs
+                val deltaText = when {
+                    !isScrubbing || kotlin.math.abs(deltaMs) < 1_000L -> ""
+                    deltaMs > 0L -> " (+${formatPlayerMs(deltaMs)})"
+                    else -> " (-${formatPlayerMs(-deltaMs)})"
+                }
+                val maxW = constraints.maxWidth
+                val thumbCenterPx = (fraction * maxW).toInt()
+                val pillHalfPx = with(density) { 48.dp.roundToPx() }
+                val clampedX = (thumbCenterPx - pillHalfPx).coerceIn(0, (maxW - pillHalfPx * 2).coerceAtLeast(0))
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(clampedX, 0) }
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color.Black.copy(alpha = 0.88f))
+                        .border(1.dp, accentColor.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                ) {
+                    Text(
+                        text = "${formatPlayerMs(currentPosMs)}$deltaText",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+
+        // Interactive track + buffered bar + glowing scrubber thumb
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(26.dp)
+                .focusRequester(focusRequester)
+                .onFocusChanged { state ->
+                    if (!state.isFocused && isScrubbing) {
+                        onScrubCancel()
+                    }
+                }
+                .focusable(interactionSource = interactionSource)
+                .pointerHoverIcon(PointerIcon.Hand)
+                .onSizeChanged { barWidthPx = it.width.coerceAtLeast(1) }
+                .pointerInput(safeDuration) {
+                    detectTapGestures(
+                        onTap = { offset ->
+                            onScrubCommit(xToMs(offset.x))
+                        },
+                    )
+                }
+                .pointerInput(safeDuration) {
+                    var lastDragMs = currentPosMs
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                            lastDragMs = xToMs(offset.x)
+                            onScrubStart(lastDragMs)
+                        },
+                        onHorizontalDrag = { change, _ ->
+                            change.consume()
+                            lastDragMs = xToMs(change.position.x)
+                            onScrubMove(lastDragMs)
+                        },
+                        onDragEnd = {
+                            onScrubCommit(lastDragMs)
+                        },
+                        onDragCancel = {
+                            onScrubCancel()
+                        },
+                    )
+                }
+                .onPreviewKeyEvent { ev ->
+                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    val stepMs = if (ev.nativeKeyEvent.repeatCount > 2) 30_000L else 10_000L
+                    when (ev.nativeKeyEvent.keyCode) {
+                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                            val next = (currentPosMs - stepMs).coerceAtLeast(0L)
+                            onScrubMove(next)
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                            val next = (currentPosMs + stepMs).coerceAtMost(safeDuration)
+                            onScrubMove(next)
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                            if (isScrubbing) {
+                                onScrubCommit(currentPosMs)
+                                true
+                            } else false
+                        }
+                        else -> false
+                    }
+                },
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            // Base track
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(trackHeight)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color.White.copy(alpha = 0.24f)),
+            ) {
+                // Buffered track
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(bufferedFraction)
+                        .fillMaxHeight()
+                        .background(Color.White.copy(alpha = 0.42f)),
+                )
+                // Played / Scrubbed track
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(fraction)
+                        .fillMaxHeight()
+                        .background(accentColor),
+                )
+            }
+
+            // Thumb
+            val thumbPx = with(density) { thumbSize.roundToPx() }
+            val thumbOffsetX = ((fraction * barWidthPx) - thumbPx / 2f).toInt()
+                .coerceIn(0, (barWidthPx - thumbPx).coerceAtLeast(0))
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(thumbOffsetX, 0) }
+                    .size(thumbSize)
+                    .shadow(if (focused || isScrubbing) 10.dp else 2.dp, CircleShape)
+                    .clip(CircleShape)
+                    .background(if (focused || isScrubbing) Color.White else accentColor)
+                    .border(
+                        width = if (focused || isScrubbing) 2.5.dp else 1.5.dp,
+                        color = if (focused || isScrubbing) accentColor else Color.White,
+                        shape = CircleShape,
+                    ),
+            )
+        }
+    }
 }

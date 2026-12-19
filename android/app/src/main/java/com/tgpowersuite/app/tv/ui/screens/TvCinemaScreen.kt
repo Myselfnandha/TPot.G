@@ -69,6 +69,14 @@ fun TvCinemaScreen(
         runCatching { TvCinemaViewMode.valueOf(tvPrefs.getString("cinema_view_mode", TvCinemaViewMode.COMPACT.name)!!) }.getOrDefault(TvCinemaViewMode.COMPACT)
     }
     val initialShowDock = remember { tvPrefs.getBoolean("show_chat_dock", true) }
+    val initialSearchQuery = remember { tvPrefs.getString("cinema_search", "") ?: "" }
+    val initialSeriesTitle = remember { tvPrefs.getString("selected_series_title", null) }
+    val initialSeasonNum = remember { if (tvPrefs.contains("selected_season_num")) tvPrefs.getInt("selected_season_num", -1).takeIf { it >= 0 } else null }
+    val initialYearLabel = remember { tvPrefs.getString("selected_year_label", null) }
+    val initialDockFilter = remember {
+        runCatching { DockChatFilter.valueOf(tvPrefs.getString("dock_filter", DockChatFilter.ALL.name)!!) }.getOrDefault(DockChatFilter.ALL)
+    }
+    val initialDockSearch = remember { tvPrefs.getString("dock_search", "") ?: "" }
     var continueItems by remember { mutableStateOf<List<TvContinueItem>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
 
@@ -213,10 +221,30 @@ fun TvCinemaScreen(
         initialSort = initialSort,
         initialViewMode = initialViewMode,
         initialShowChatDock = initialShowDock,
+        initialSearchQuery = initialSearchQuery,
+        initialSeriesTitle = initialSeriesTitle,
+        initialSeasonNum = initialSeasonNum,
+        initialYearLabel = initialYearLabel,
+        initialDockFilter = initialDockFilter,
+        initialDockSearch = initialDockSearch,
         onFilterChange = { tvPrefs.edit().putString("cinema_filter", it.name).apply() },
         onSortChange = { tvPrefs.edit().putString("cinema_sort", it.name).apply() },
         onViewModeChange = { tvPrefs.edit().putString("cinema_view_mode", it.name).apply() },
         onToggleChatDock = { tvPrefs.edit().putBoolean("show_chat_dock", it).apply() },
+        onSearchQueryChange = { tvPrefs.edit().putString("cinema_search", it).apply() },
+        onSeriesSelectionChange = { title, season ->
+            tvPrefs.edit().apply {
+                if (title != null) putString("selected_series_title", title) else remove("selected_series_title")
+                if (season != null) putInt("selected_season_num", season) else remove("selected_season_num")
+            }.apply()
+        },
+        onYearSelectionChange = { year ->
+            tvPrefs.edit().apply {
+                if (year != null) putString("selected_year_label", year) else remove("selected_year_label")
+            }.apply()
+        },
+        onDockFilterChange = { tvPrefs.edit().putString("dock_filter", it.name).apply() },
+        onDockSearchChange = { tvPrefs.edit().putString("dock_search", it).apply() },
         onRefresh = { loadCinema(forceRefresh = true) },
         onPlay = { item, resumeMs ->
             val preferVlc = TgPowerApp.instance.credentialStore.preferredPlayerPackage != null

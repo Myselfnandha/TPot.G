@@ -177,25 +177,39 @@ fun TvCinemaContent(
     initialSort: TvCinemaSort = TvCinemaSort.NEWEST,
     initialViewMode: TvCinemaViewMode = TvCinemaViewMode.COMPACT,
     initialShowChatDock: Boolean = true,
+    initialSearchQuery: String = "",
+    initialSeriesTitle: String? = null,
+    initialSeasonNum: Int? = null,
+    initialYearLabel: String? = null,
+    initialDockFilter: DockChatFilter = DockChatFilter.ALL,
+    initialDockSearch: String = "",
     onFilterChange: (TvCinemaFilter) -> Unit = {},
     onSortChange: (TvCinemaSort) -> Unit = {},
     onViewModeChange: (TvCinemaViewMode) -> Unit = {},
     onToggleChatDock: (Boolean) -> Unit = {},
+    onSearchQueryChange: (String) -> Unit = {},
+    onSeriesSelectionChange: (String?, Int?) -> Unit = { _, _ -> },
+    onYearSelectionChange: (String?) -> Unit = {},
+    onDockFilterChange: (DockChatFilter) -> Unit = {},
+    onDockSearchChange: (String) -> Unit = {},
     selfUserId: Long? = null,
 ) {
     val p = LocalTPotPalette.current
 
     var filter by remember { mutableStateOf(initialFilter) }
     var sort by remember { mutableStateOf(initialSort) }
-    var searchQuery by remember { mutableStateOf("") }
-    var searchExpanded by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf(initialSearchQuery) }
+    var searchExpanded by remember { mutableStateOf(initialSearchQuery.isNotBlank()) }
     var viewMode by remember { mutableStateOf(initialViewMode) }
+    var dockSearch by remember { mutableStateOf(initialDockSearch) }
+    var dockSearchExpanded by remember { mutableStateOf(initialDockSearch.isNotBlank()) }
+    var dockFilter by remember { mutableStateOf(initialDockFilter) }
     val dockListState = rememberLazyListState()
     val bentoListState = rememberLazyListState()
 
-    var selectedSeriesTitle by remember { mutableStateOf<String?>(null) }
-    var selectedSeasonNum by remember { mutableStateOf<Int?>(null) }
-    var selectedYearLabel by remember { mutableStateOf<String?>(null) }
+    var selectedSeriesTitle by remember { mutableStateOf(initialSeriesTitle) }
+    var selectedSeasonNum by remember { mutableStateOf(initialSeasonNum) }
+    var selectedYearLabel by remember { mutableStateOf(initialYearLabel) }
 
     val filteredVideos = remember(videos, filter, sort, searchQuery) {
         val q = searchQuery.trim().lowercase(Locale.US)
@@ -352,7 +366,10 @@ fun TvCinemaContent(
                                     }
                                     BasicTextField(
                                         value = searchQuery,
-                                        onValueChange = { searchQuery = it },
+                                        onValueChange = {
+                                            searchQuery = it
+                                            onSearchQueryChange(it)
+                                        },
                                         singleLine = true,
                                         textStyle = TextStyle(color = p.textPrimary, fontSize = 12.sp),
                                         cursorBrush = SolidColor(p.accentBright),
@@ -365,6 +382,7 @@ fun TvCinemaContent(
                                     compact = true,
                                     onClick = {
                                         searchQuery = ""
+                                        onSearchQueryChange("")
                                         searchExpanded = false
                                     },
                                 )
@@ -418,7 +436,10 @@ fun TvCinemaContent(
                                     }
                                     BasicTextField(
                                         value = searchQuery,
-                                        onValueChange = { searchQuery = it },
+                                        onValueChange = {
+                                            searchQuery = it
+                                            onSearchQueryChange(it)
+                                        },
                                         singleLine = true,
                                         textStyle = TextStyle(color = p.textPrimary, fontSize = 12.sp),
                                         cursorBrush = SolidColor(p.accentBright),
@@ -431,6 +452,7 @@ fun TvCinemaContent(
                                     compact = true,
                                     onClick = {
                                         searchQuery = ""
+                                        onSearchQueryChange("")
                                         searchExpanded = false
                                     },
                                 )
@@ -556,7 +578,10 @@ fun TvCinemaContent(
                                     }
                                     BasicTextField(
                                         value = searchQuery,
-                                        onValueChange = { searchQuery = it },
+                                        onValueChange = {
+                                            searchQuery = it
+                                            onSearchQueryChange(it)
+                                        },
                                         singleLine = true,
                                         textStyle = TextStyle(color = p.textPrimary, fontSize = 12.sp),
                                         cursorBrush = SolidColor(p.accentBright),
@@ -569,6 +594,7 @@ fun TvCinemaContent(
                                     compact = true,
                                     onClick = {
                                         searchQuery = ""
+                                        onSearchQueryChange("")
                                         searchExpanded = false
                                     },
                                 )
@@ -612,10 +638,6 @@ fun TvCinemaContent(
             Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(p.borderSubtle))
 
             val renderChatDock: @Composable (Modifier) -> Unit = { panelModifier ->
-                var dockSearch by remember { mutableStateOf("") }
-                var dockSearchExpanded by remember { mutableStateOf(false) }
-                var dockFilter by remember { mutableStateOf(DockChatFilter.ALL) }
-
                 val dockDialogs = remember(dialogs, dockSearch, dockFilter, selfUserId) {
                     val q = dockSearch.trim().lowercase(Locale.US)
                     dialogs.filter { d ->
@@ -742,7 +764,10 @@ fun TvCinemaContent(
                                 }
                                 BasicTextField(
                                     value = dockSearch,
-                                    onValueChange = { dockSearch = it },
+                                    onValueChange = {
+                                        dockSearch = it
+                                        onDockSearchChange(it)
+                                    },
                                     singleLine = true,
                                     textStyle = TextStyle(color = p.textPrimary, fontSize = 12.sp),
                                     cursorBrush = SolidColor(p.accentBright),
@@ -764,6 +789,7 @@ fun TvCinemaContent(
                                     )
                                     .clickable(interactionSource = clearInteraction, indication = null) {
                                         dockSearch = ""
+                                        onDockSearchChange("")
                                         dockSearchExpanded = false
                                     },
                                 contentAlignment = Alignment.Center,
@@ -805,7 +831,10 @@ fun TvCinemaContent(
                                         },
                                         shape = RoundedCornerShape(TvTokens.PillRadius),
                                     )
-                                    .clickable(interactionSource = chipInteraction, indication = null) { dockFilter = f }
+                                    .clickable(interactionSource = chipInteraction, indication = null) {
+                                        dockFilter = f
+                                        onDockFilterChange(f)
+                                    }
                                     .padding(horizontal = 8.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -823,7 +852,7 @@ fun TvCinemaContent(
                     LazyColumn(
                         state = dockListState,
                         modifier = Modifier.weight(1f).fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         if (dockFilter == DockChatFilter.ALL || dockFilter == DockChatFilter.SAVED) {
                             item(key = "saved_messages") {
@@ -849,19 +878,19 @@ fun TvCinemaContent(
                                                     else -> p.bgSurfaceAlt.copy(alpha = 0.5f)
                                                 },
                                             )
-                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                            .padding(horizontal = 8.dp, vertical = 2.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
                                         Box(
                                             modifier = Modifier
-                                                .size(28.dp)
+                                                .size(26.dp)
                                                 .clip(CircleShape)
                                                 .background(p.bgRoot.copy(alpha = 0.85f))
                                                 .border(1.dp, p.accentBlue.copy(alpha = 0.45f), CircleShape),
                                             contentAlignment = Alignment.Center,
                                         ) {
-                                            Icon(Icons.Rounded.Bookmark, contentDescription = null, tint = p.accentBlue, modifier = Modifier.size(14.dp))
+                                            Icon(Icons.Rounded.Bookmark, contentDescription = null, tint = p.accentBlue, modifier = Modifier.size(13.dp))
                                         }
                                         Column(modifier = Modifier.weight(1f)) {
                                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -924,21 +953,21 @@ fun TvCinemaContent(
                                     Box(
                                         modifier = Modifier
                                             .width(3.dp)
-                                            .height(36.dp)
+                                            .height(28.dp)
                                             .background(p.accentBlue),
                                     )
                                 }
                                 Row(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .padding(horizontal = if (hasUnread) 7.dp else 8.dp, vertical = 6.dp),
+                                        .padding(horizontal = if (hasUnread) 7.dp else 8.dp, vertical = 2.dp),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     val chatPhoto = chatPhotoProvider(dlg.chatId)
                                     Box(
                                         modifier = Modifier
-                                            .size(28.dp)
+                                            .size(26.dp)
                                             .clip(CircleShape)
                                             .background(p.bgSurfaceAlt)
                                             .border(1.dp, p.borderSubtle, CircleShape),
@@ -1042,7 +1071,9 @@ fun TvCinemaContent(
                                                     selected = activeSeries?.showTitle == show.showTitle,
                                                     onClick = {
                                                         selectedSeriesTitle = show.showTitle
-                                                        selectedSeasonNum = show.seasons.keys.minOrNull()
+                                                        val firstSeason = show.seasons.keys.minOrNull()
+                                                        selectedSeasonNum = firstSeason
+                                                        onSeriesSelectionChange(show.showTitle, firstSeason)
                                                     },
                                                 )
                                             }
@@ -1053,7 +1084,10 @@ fun TvCinemaContent(
                                                     TvFocusPill(
                                                         label = "S%02d (%d)".format(sNum, activeSeries.seasons[sNum]?.size ?: 0),
                                                         selected = activeSeason == sNum,
-                                                        onClick = { selectedSeasonNum = sNum },
+                                                        onClick = {
+                                                            selectedSeasonNum = sNum
+                                                            onSeriesSelectionChange(selectedSeriesTitle, sNum)
+                                                        },
                                                     )
                                                 }
                                             }
@@ -1077,7 +1111,9 @@ fun TvCinemaContent(
                                                     selected = activeSeries?.showTitle == show.showTitle,
                                                     onClick = {
                                                         selectedSeriesTitle = show.showTitle
-                                                        selectedSeasonNum = show.seasons.keys.minOrNull()
+                                                        val firstSeason = show.seasons.keys.minOrNull()
+                                                        selectedSeasonNum = firstSeason
+                                                        onSeriesSelectionChange(show.showTitle, firstSeason)
                                                     },
                                                 ) {
                                                     Column(modifier = Modifier.fillMaxWidth().padding(11.dp)) {
@@ -1095,7 +1131,10 @@ fun TvCinemaContent(
                                                         TvFocusPill(
                                                             label = "S%02d (%d)".format(sNum, activeSeries.seasons[sNum]?.size ?: 0),
                                                             selected = activeSeason == sNum,
-                                                            onClick = { selectedSeasonNum = sNum },
+                                                            onClick = {
+                                                            selectedSeasonNum = sNum
+                                                            onSeriesSelectionChange(selectedSeriesTitle, sNum)
+                                                        },
                                                         )
                                                     }
                                                 }
@@ -1124,7 +1163,10 @@ fun TvCinemaContent(
                                                 TvFocusPill(
                                                     label = "${yg.yearLabel} (${yg.videos.size})",
                                                     selected = activeYear?.yearLabel == yg.yearLabel,
-                                                    onClick = { selectedYearLabel = yg.yearLabel },
+                                                    onClick = {
+                                                        selectedYearLabel = yg.yearLabel
+                                                        onYearSelectionChange(yg.yearLabel)
+                                                    },
                                                 )
                                             }
                                         }
@@ -1147,7 +1189,10 @@ fun TvCinemaContent(
                                             items(yearGroups, key = { it.yearLabel }) { yg ->
                                                 TvSurfaceCard(
                                                     selected = activeYear?.yearLabel == yg.yearLabel,
-                                                    onClick = { selectedYearLabel = yg.yearLabel },
+                                                    onClick = {
+                                                        selectedYearLabel = yg.yearLabel
+                                                        onYearSelectionChange(yg.yearLabel)
+                                                    },
                                                 ) {
                                                     Column(modifier = Modifier.fillMaxWidth().padding(11.dp)) {
                                                         Text("${yg.yearLabel} Movies", color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
@@ -1284,7 +1329,7 @@ fun TvCinemaContent(
             } else {
                 Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     AnimatedVisibility(visible = showChatDock) {
-                        val dockWidth = (this@BoxWithConstraints.maxWidth * 0.17f).coerceIn(245.dp, 285.dp)
+                        val dockWidth = (this@BoxWithConstraints.maxWidth * 0.19f).coerceIn(295.dp, 320.dp)
                         renderChatDock(
                             Modifier
                                 .width(dockWidth)
