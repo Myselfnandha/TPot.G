@@ -110,8 +110,7 @@ jobs:
   rust-core:
     name: Rust Core (fmt, clippy, test, build)
     runs-on: ubuntu-latest
-    needs: [changes]
-    if: "!cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.outputs.rust == 'true')"
+    if: "!cancelled()"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
