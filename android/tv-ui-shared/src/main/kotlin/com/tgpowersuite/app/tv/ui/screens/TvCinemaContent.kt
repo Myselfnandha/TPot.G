@@ -623,7 +623,7 @@ fun TvCinemaContent(
                 var dockSearchExpanded by remember { mutableStateOf(false) }
                 var dockFilter by remember { mutableStateOf(DockChatFilter.ALL) }
 
-                val dockDialogs = remember(dialogs, dockSearch, dockFilter) {
+                val dockDialogs = remember(dialogs, dockSearch, dockFilter, selfUserId) {
                     val q = dockSearch.trim().lowercase(Locale.US)
                     dialogs.filter { d ->
                         if (d.kind == "saved_messages" || d.kind == "saved" || (selfUserId != null && d.chatId == selfUserId)) {
@@ -656,8 +656,8 @@ fun TvCinemaContent(
                         .clip(RoundedCornerShape(10.dp))
                         .background(p.bgSurface.copy(alpha = if (isCompact) 0.98f else 0.92f))
                         .border(1.dp, p.borderSubtle, RoundedCornerShape(10.dp))
-                        .padding(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     // Replicated Web Chat Dock Header (no close dock button inside dock; non-squishing compact controls)
                     Row(
@@ -665,36 +665,31 @@ fun TvCinemaContent(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Send,
+                            contentDescription = null,
+                            tint = p.accentBlue,
+                            modifier = Modifier.size(14.dp).rotate(-12f),
+                        )
+                        Text(
+                            text = "Telegram Chats",
+                            color = p.textPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(p.accentDim.copy(alpha = 0.7f))
+                                .border(1.dp, p.accent.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
                         ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Send,
-                                contentDescription = null,
-                                tint = p.accentBlue,
-                                modifier = Modifier.size(13.dp).rotate(-12f),
-                            )
-                            Text(
-                                text = "Telegram Chats",
-                                color = p.textPrimary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(p.accentDim.copy(alpha = 0.7f))
-                                    .border(1.dp, p.accent.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
-                                    .padding(horizontal = 5.dp, vertical = 1.dp),
-                            ) {
-                                Text(dialogs.size.toString(), color = p.accentBright, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                            }
+                            Text(dialogs.size.toString(), color = p.accentBright, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         }
+                        Spacer(Modifier.weight(1f))
                         TvIconButton(
                             icon = if (dockSearchExpanded) Icons.Rounded.Close else Icons.Rounded.Search,
                             contentDescription = if (dockSearchExpanded) "Close chat search" else "Search chats",
@@ -829,80 +824,56 @@ fun TvCinemaContent(
                     LazyColumn(
                         state = dockListState,
                         modifier = Modifier.weight(1f).fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         if (dockFilter == DockChatFilter.ALL || dockFilter == DockChatFilter.SAVED) {
                             item(key = "saved_messages") {
                                 val isSelected = selectedChatId == null || (resolvedSavedChatId != null && selectedChatId == resolvedSavedChatId)
-                                val savedInteraction = remember { MutableInteractionSource() }
-                                val savedFocused by savedInteraction.collectIsFocusedAsState()
-                                val savedPressed by savedInteraction.collectIsPressedAsState()
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .scale(if (savedPressed) TvTokens.PressScale else 1f)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(
-                                            when {
-                                                isSelected -> p.accentDim.copy(alpha = 0.55f)
-                                                savedFocused -> p.bgSurfaceAlt
-                                                else -> p.bgSurface.copy(alpha = 0.75f)
-                                            },
-                                        )
-                                        .border(
-                                            width = if (savedFocused) TvTokens.FocusRingWidth else 1.dp,
-                                            color = when {
-                                                savedFocused -> p.accentBright
-                                                isSelected -> p.accent.copy(alpha = 0.55f)
-                                                else -> p.borderSubtle
-                                            },
-                                            shape = RoundedCornerShape(10.dp),
-                                        )
-                                        .clickable(interactionSource = savedInteraction, indication = null) {
-                                            onSelectChat(resolvedSavedChatId, savedDialog?.title ?: "Saved Messages")
-                                            if (isCompact) {
-                                                showChatDock = false
-                                                onToggleChatDock(false)
-                                            }
+                                TvSurfaceCard(
+                                    selected = isSelected,
+                                    onClick = {
+                                        onSelectChat(resolvedSavedChatId, savedDialog?.title ?: "Saved Messages")
+                                        if (isCompact) {
+                                            showChatDock = false
+                                            onToggleChatDock(false)
                                         }
-                                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                    },
+                                    cornerRadius = TvTokens.CardRadiusSmall,
                                 ) {
-                                    Box(
+                                    Row(
                                         modifier = Modifier
-                                            .size(26.dp)
-                                            .clip(RoundedCornerShape(7.dp))
-                                            .background(p.accentDim.copy(alpha = 0.85f))
-                                            .border(1.dp, p.accent.copy(alpha = 0.45f), RoundedCornerShape(7.dp)),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(Icons.Rounded.Bookmark, contentDescription = null, tint = p.accentBright, modifier = Modifier.size(14.dp))
-                                    }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            Text(
-                                                text = "Saved Messages (Personal Cloud)",
-                                                color = if (isSelected) p.accentBright else p.textPrimary,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false),
+                                            .fillMaxWidth()
+                                            .background(
+                                                when {
+                                                    isSelected && p.isDark -> Color(0xFF282B30)
+                                                    isSelected -> p.bgSurfaceAlt
+                                                    else -> p.bgSurfaceAlt.copy(alpha = 0.5f)
+                                                },
                                             )
-                                            Icon(Icons.Rounded.PushPin, contentDescription = null, tint = p.textSecondary, modifier = Modifier.size(10.dp))
+                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .clip(CircleShape)
+                                                .background(p.bgRoot.copy(alpha = 0.85f))
+                                                .border(1.dp, p.accentBlue.copy(alpha = 0.45f), CircleShape),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(Icons.Rounded.Bookmark, contentDescription = null, tint = p.accentBlue, modifier = Modifier.size(14.dp))
                                         }
-                                        Text(
-                                            text = savedDialog?.username?.let { "@$it" } ?: "Personal Cloud",
-                                            color = p.textSecondary,
-                                            fontSize = 9.sp,
-                                            fontFamily = FontFamily.Monospace,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    if (isSelected) {
-                                        Icon(Icons.Rounded.Check, contentDescription = null, tint = p.accentBright, modifier = Modifier.size(14.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Text("Saved Messages (Personal Cloud)", color = p.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                                Icon(Icons.Rounded.PushPin, contentDescription = null, tint = p.textSecondary, modifier = Modifier.size(11.dp))
+                                            }
+                                            Text(savedDialog?.username?.let { "@$it" } ?: "Personal Cloud", color = p.textSecondary, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                                        }
+                                        if (isSelected) {
+                                            Icon(Icons.Rounded.Check, contentDescription = null, tint = p.textPrimary, modifier = Modifier.size(14.dp))
+                                        }
                                     }
                                 }
                             }
@@ -918,17 +889,16 @@ fun TvCinemaContent(
                             val interaction = remember { MutableInteractionSource() }
                             val focused by interaction.collectIsFocusedAsState()
                             val pressed by interaction.collectIsPressedAsState()
-                            val chatPhoto = chatPhotoProvider(dlg.chatId)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .scale(if (pressed) TvTokens.PressScale else 1f)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(TvTokens.CardRadiusSmall))
                                     .background(
                                         when {
-                                            isSelected -> p.accentDim.copy(alpha = 0.45f)
-                                            focused -> p.bgSurfaceAlt
-                                            hasUnread -> p.bgSurface.copy(alpha = 0.88f)
+                                            isSelected && p.isDark -> Color(0xFF282B30)
+                                            isSelected -> p.bgSurfaceAlt
+                                            hasUnread -> p.bgSurface
                                             else -> Color.Transparent
                                         },
                                     )
@@ -936,11 +906,11 @@ fun TvCinemaContent(
                                         width = if (focused) TvTokens.FocusRingWidth else if (hasUnread || isSelected) 1.dp else 0.dp,
                                         color = when {
                                             focused -> p.accentBright
-                                            isSelected -> p.accent.copy(alpha = 0.5f)
-                                            hasUnread -> p.borderSubtle.copy(alpha = 0.85f)
+                                            isSelected -> p.borderSubtle
+                                            hasUnread -> p.borderSubtle
                                             else -> Color.Transparent
                                         },
-                                        shape = RoundedCornerShape(10.dp),
+                                        shape = RoundedCornerShape(TvTokens.CardRadiusSmall),
                                     )
                                     .clickable(interactionSource = interaction, indication = null) {
                                         onSelectChat(dlg.chatId, dlg.title)
@@ -948,72 +918,87 @@ fun TvCinemaContent(
                                             showChatDock = false
                                             onToggleChatDock(false)
                                         }
-                                    }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                    },
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(26.dp)
-                                        .clip(CircleShape)
-                                        .background(p.bgSurfaceAlt)
-                                        .border(1.dp, p.borderSubtle, CircleShape),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    if (chatPhoto != null) {
-                                        Image(
-                                            bitmap = chatPhoto,
-                                            contentDescription = dlg.title,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize(),
-                                        )
-                                    } else {
-                                        Text(avatarLabel, color = p.accentBright, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        if (hasUnread) {
-                                            Box(modifier = Modifier.size(5.dp).clip(CircleShape).background(p.accentBlue))
-                                        }
-                                        Text(
-                                            text = dlg.title,
-                                            color = p.textPrimary,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false),
-                                        )
-                                        if (dlg.kind == "bot") {
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(4.dp))
-                                                    .border(1.dp, p.accentBlue.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
-                                                    .padding(horizontal = 4.dp, vertical = 1.dp),
-                                            ) {
-                                                Text("BOT", color = p.accentBlue, fontSize = 8.sp, fontWeight = FontWeight.Bold)
-                                            }
-                                        }
-                                    }
-                                    Text(
-                                        text = dlg.username?.let { "@$it" } ?: dlg.kind,
-                                        color = p.textMuted,
-                                        fontSize = 10.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
                                 if (hasUnread) {
                                     Box(
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .background(p.accentBlue)
-                                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                                            .width(3.dp)
+                                            .height(36.dp)
+                                            .background(p.accentBlue),
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(horizontal = if (hasUnread) 7.dp else 8.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    val chatPhoto = chatPhotoProvider(dlg.chatId)
+                                    Box(
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(CircleShape)
+                                            .background(p.bgSurfaceAlt)
+                                            .border(1.dp, p.borderSubtle, CircleShape),
+                                        contentAlignment = Alignment.Center,
                                     ) {
-                                        Text(dlg.unreadCount.toString(), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                        if (chatPhoto != null) {
+                                            Image(
+                                                bitmap = chatPhoto,
+                                                contentDescription = dlg.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize(),
+                                            )
+                                        } else {
+                                            Text(avatarLabel, color = p.accentBright, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            if (hasUnread) {
+                                                Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(p.accentBlue))
+                                            }
+                                            Text(
+                                                text = dlg.title,
+                                                color = p.textPrimary,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                            if (dlg.kind == "bot") {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(4.dp))
+                                                        .border(1.dp, p.accentBlue.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
+                                                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                                                ) {
+                                                    Text("BOT", color = p.accentBlue, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                        }
+                                        Text(
+                                            text = dlg.username?.let { "@$it" } ?: dlg.kind,
+                                            color = p.textMuted,
+                                            fontSize = 9.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    if (hasUnread) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(p.accentBlue)
+                                                .padding(horizontal = 7.dp, vertical = 1.dp),
+                                        ) {
+                                            Text(dlg.unreadCount.toString(), color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                        }
                                     }
                                 }
                             }
@@ -1286,8 +1271,7 @@ fun TvCinemaContent(
                         ) {
                             renderChatDock(
                                 Modifier
-                                    .width((this@BoxWithConstraints.maxWidth * 0.82f).coerceAtMost(340.dp))
-                                    .fillMaxHeight()
+                                    .fillMaxSize()
                                     .padding(10.dp)
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
@@ -1471,19 +1455,19 @@ private fun CinemaCardActionButtons(
     var menuOpen by remember { mutableStateOf(false) }
 
     Row(
-        horizontalArrangement = Arrangement.spacedBy(if (isGrid) 5.dp else 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         TvPrimaryButton(
             label = "Play",
-            icon = if (isGrid) null else Icons.Rounded.PlayArrow,
+            icon = Icons.Rounded.PlayArrow,
             compact = true,
             onClick = onPlay,
             modifier = if (isGrid) Modifier.weight(1f) else Modifier,
         )
         TvActionButton(
             label = "VLC",
-            icon = if (isGrid) null else Icons.Rounded.PlayArrow,
+            icon = Icons.Rounded.PlayArrow,
             primary = false,
             compact = true,
             accentColor = p.accentAmber,
