@@ -12,11 +12,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -26,6 +28,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import com.tgpowersuite.app.core.AppUpdater
@@ -34,6 +38,7 @@ import com.tgpowersuite.app.service.ExternalPlayerLauncher
 import com.tgpowersuite.app.service.PlaybackContext
 import com.tgpowersuite.app.service.StreamingForegroundService
 import com.tgpowersuite.app.tv.ui.auth.TvAuthGateScreen
+import com.tgpowersuite.app.tv.ui.components.TvFixedCanvas
 import com.tgpowersuite.app.tv.ui.components.TvMtprotoBootingScreen
 import com.tgpowersuite.app.tv.ui.components.TvNavTab
 import com.tgpowersuite.app.tv.ui.components.TvTopHeader
@@ -185,8 +190,9 @@ class MainActivity : ComponentActivity() {
             TPotTheme(mode = effectiveTheme) {
                 val p = LocalTPotPalette.current
                 val activePlayer = playerRequest
+                val baseDensity = LocalDensity.current
 
-                Box(
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(p.bgRoot)
@@ -194,6 +200,9 @@ class MainActivity : ComponentActivity() {
                         .navigationBarsPadding()
                         .imePadding(),
                 ) {
+                    val useWideCanvas = maxWidth > maxHeight && (maxWidth.value * baseDensity.density) >= 1280f
+                    val renderContent: @Composable () -> Unit = {
+                        Box(modifier = Modifier.fillMaxSize()) {
                     when {
                         gateState is GateState.Checking || gateState is GateState.StartingCore -> {
                             TvMtprotoBootingScreen(
@@ -331,6 +340,15 @@ class MainActivity : ComponentActivity() {
                                 launchVlc(fakeMsg, activePlayer.streamUrl)
                             },
                         )
+                    }
+                        }
+                    }
+                    if (useWideCanvas) {
+                        TvFixedCanvas(overscanPadding = 0.dp) {
+                            renderContent()
+                        }
+                    } else {
+                        renderContent()
                     }
                 }
             }
