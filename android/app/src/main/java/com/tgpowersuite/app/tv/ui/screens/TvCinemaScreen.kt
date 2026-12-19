@@ -37,6 +37,7 @@ private object AndroidTvThumbCache {
 
 @Composable
 fun TvCinemaScreen(
+    isVisible: Boolean = true,
     onPlayMedia3: (TvPlayerRequest) -> Unit,
     onPlayExternalVlc: (CoreMessage, String) -> Unit,
 ) {
@@ -100,6 +101,16 @@ fun TvCinemaScreen(
     }
 
     LaunchedEffect(selectedChatId) { loadCinema(forceRefresh = false) }
+    LaunchedEffect(isVisible) {
+        if (isVisible) {
+            val db = TgPowerApp.instance.localDb
+            continueItems = withContext(Dispatchers.IO) {
+                db.getContinueWatching(limit = 20).map {
+                    TvContinueItem(it.chatId, it.messageId, it.title, it.positionMs, it.durationMs)
+                }
+            }
+        }
+    }
 
     val mediaItems = remember(rawMessages) {
         rawMessages.map { msg ->

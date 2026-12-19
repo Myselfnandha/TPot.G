@@ -115,16 +115,32 @@ fun TvPlayerScreen(
 
     var playbackError by remember { mutableStateOf<String?>(null) }
 
+    val tvPrefs = remember { context.getSharedPreferences("tv_ui_prefs", android.content.Context.MODE_PRIVATE) }
+
     val player = remember(request.streamUrl) {
         val httpFactory = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(30_000)
             .setDefaultRequestProperties(mapOf("Connection" to "close"))
+        val savedAudioCodes = resolvePrefLangCodes(tvPrefs.getString("audio_lang", null))
+        val savedSubLabel = tvPrefs.getString("subtitle_lang", null)
+        val savedSubEnabled = tvPrefs.getBoolean("subtitle_enabled", !savedSubLabel.equals("Off", ignoreCase = true))
+        val savedSubCodes = resolvePrefLangCodes(savedSubLabel)
+
         ExoPlayer.Builder(context)
             .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
             .build()
             .apply {
+                trackSelectionParameters = trackSelectionParameters.buildUpon().apply {
+                    if (savedAudioCodes.isNotEmpty()) setPreferredAudioLanguages(*savedAudioCodes.toTypedArray())
+                    if (!savedSubEnabled || savedSubLabel.equals("Off", ignoreCase = true)) {
+                        setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                    } else {
+                        setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                        if (savedSubCodes.isNotEmpty()) setPreferredTextLanguages(*savedSubCodes.toTypedArray())
+                    }
+                }.build()
                 setMediaItem(MediaItem.fromUri(Uri.parse(request.streamUrl)))
                 if (request.resumePositionMs > 2_000L) {
                     seekTo(request.resumePositionMs)
@@ -480,6 +496,10 @@ fun TvPlayerScreen(
                         .buildUpon()
                         .setOverrideForType(TrackSelectionOverride(opt.group.mediaTrackGroup, opt.trackIndex))
                         .build()
+                    val fmt = opt.group.getTrackFormat(opt.trackIndex)
+                    formatLangPrefName(fmt.language)?.let { prefName ->
+                        tvPrefs.edit().putString("audio_lang", prefName).apply()
+                    }
                     showAudioDialog = false
                 },
                 onDisable = null,
@@ -497,6 +517,12 @@ fun TvPlayerScreen(
                         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                         .setOverrideForType(TrackSelectionOverride(opt.group.mediaTrackGroup, opt.trackIndex))
                         .build()
+                    val fmt = opt.group.getTrackFormat(opt.trackIndex)
+                    val prefName = formatLangPrefName(fmt.language) ?: opt.label
+                    tvPrefs.edit()
+                        .putBoolean("subtitle_enabled", true)
+                        .putString("subtitle_lang", prefName)
+                        .apply()
                     showSubtitleDialog = false
                 },
                 onDisable = {
@@ -504,12 +530,61 @@ fun TvPlayerScreen(
                         .buildUpon()
                         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                         .build()
+                    tvPrefs.edit()
+                        .putBoolean("subtitle_enabled", false)
+                        .putString("subtitle_lang", "Off")
+                        .apply()
                     showSubtitleDialog = false
                 },
                 onDismiss = { showSubtitleDialog = false },
             )
         }
     }
+}
+
+private fun resolvePrefLangCodes(pref: String?): List<String> {
+    if (pref.isNullOrBlank()) return emptyList()
+    val lower = pref.lowercase(Locale.ROOT)
+    val codes = mutableListOf<String>()
+    if ("tamil" in lower || lower == "ta" || lower == "tam") codes += listOf("ta", "tam")
+    if ("english" in lower || lower == "en" || lower == "eng") codes += listOf("en", "eng")
+    if ("hindi" in lower || lower == "hi" || lower == "hin") codes += listOf("hi", "hin")
+    if ("telugu" in lower || lower == "te" || lower == "tel") codes += listOf("te", "tel")
+    if ("malayalam" in lower || lower == "ml" || lower == "mal") codes += listOf("ml", "mal")
+    if ("kannada" in lower || lower == "kn" || lower == "kan") codes += listOf("kn", "kan")
+    if (codes.isEmpty() && lower != "off" && !lower.contains("default") && !lower.contains("any")) {
+        codes += lower.take(3)
+    }
+    return codes.distinct()
+}
+
+private fun formatLangPrefName(rawLang: String?): String? {
+    val clean = rawLang?.trim()?.lowercase(Locale.ROOT).orEmpty()
+    if (clean.isBlank() || clean == "und") return null
+    val display = Locale.forLanguageTag(clean).getDisplayLanguage(Locale.ENGLISH)
+    return display.takeIf { it.isNotBlank() && !it.equals(clean, ignoreCase = true) }
+        ?: clean.uppercase(Locale.US)
+}
+
+private fun formatAudioMeta(fmt: androidx.media3.common.Format): String? {
+    val ch = when (fmt.channelCount) {
+        1 -> "Mono"
+        2 -> "Stereo"
+        6 -> "5.1"
+        8 -> "7.1"
+        else -> if (fmt.channelCount > 0) "${fmt.channelCount}ch" else null
+    }
+    val codec = when (fmt.sampleMimeType?.lowercase(Locale.ROOT)) {
+        "audio/eac3", "audio/eac3-joc" -> "EAC3"
+        "audio/ac3" -> "AC3"
+        "audio/mp4a-latm" -> "AAC"
+        "audio/vnd.dts", "audio/vnd.dts.hd" -> "DTS"
+        "audio/opus" -> "Opus"
+        "audio/flac" -> "FLAC"
+        "audio/mpeg" -> "MP3"
+        else -> fmt.codecs?.substringBefore('.')?.uppercase(Locale.US)?.takeIf { it.isNotBlank() }
+    }
+    return listOfNotNull(ch, codec).joinToString(" ").takeIf { it.isNotBlank() }
 }
 
 private fun extractTracks(tracks: Tracks, trackType: Int): List<TrackOption> {
@@ -519,11 +594,18 @@ private fun extractTracks(tracks: Tracks, trackType: Int): List<TrackOption> {
         for (i in 0 until group.length) {
             if (!group.isTrackSupported(i)) continue
             val fmt = group.getTrackFormat(i)
-            val lang = fmt.language ?: "und"
-            val label = listOfNotNull(fmt.label, lang.uppercase(Locale.US)).distinct().joinToString(" · ")
+            val langName = formatLangPrefName(fmt.language)
+            val trackTitle = fmt.label?.trim()?.takeIf { it.isNotBlank() && !it.equals("und", ignoreCase = true) }
+            val meta = if (trackType == C.TRACK_TYPE_AUDIO) formatAudioMeta(fmt) else null
+            val parts = buildList {
+                if (langName != null) add(langName)
+                if (trackTitle != null && !trackTitle.equals(langName, ignoreCase = true)) add(trackTitle)
+                if (meta != null) add(meta)
+            }
+            val label = parts.joinToString(" · ").ifBlank { "Track ${result.size + 1}" }
             result.add(
                 TrackOption(
-                    label = label.ifBlank { "Track ${result.size + 1}" },
+                    label = label,
                     group = group,
                     trackIndex = i,
                     selected = group.isTrackSelected(i),

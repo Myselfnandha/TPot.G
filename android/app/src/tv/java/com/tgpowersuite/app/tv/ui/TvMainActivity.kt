@@ -20,7 +20,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.tgpowersuite.app.TgPowerApp
 import com.tgpowersuite.app.core.AppUpdater
 import com.tgpowersuite.app.core.CoreMessage
@@ -212,37 +215,52 @@ class TvMainActivity : ComponentActivity() {
                                 )
 
                                 Box(modifier = Modifier.weight(1f).fillMaxSize()) {
-                                    when (activeTab) {
-                                        TvNavTab.CINEMA -> TvCinemaScreen(
+                                    val isCinemaActive = activeTab == TvNavTab.CINEMA
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .zIndex(if (isCinemaActive) 1f else 0f)
+                                            .alpha(if (isCinemaActive) 1f else 0f)
+                                            .focusProperties { canFocus = isCinemaActive },
+                                    ) {
+                                        TvCinemaScreen(
+                                            isVisible = isCinemaActive && activePlayer == null,
                                             onPlayMedia3 = { playerRequest = it },
                                             onPlayExternalVlc = { msg, url -> launchVlc(msg, url) },
                                         )
-                                        TvNavTab.DASHBOARD -> TvDashboardScreen()
-                                        TvNavTab.SETTINGS -> TvSettingsScreen(
-                                            currentTheme = effectiveTheme,
-                                            onSelectTheme = { mode ->
-                                                autoTimeTheme = false
-                                                tvPrefs.edit().putBoolean("auto_time_theme", false).apply()
-                                                themeMode = mode
-                                                creds.suiteTheme = mode.key
-                                            },
-                                            sessionVm = sessionVm,
-                                            autoTimeTheme = autoTimeTheme,
-                                            dayTheme = dayTheme,
-                                            nightTheme = nightTheme,
-                                            onToggleAutoTimeTheme = { enabled ->
-                                                autoTimeTheme = enabled
-                                                tvPrefs.edit().putBoolean("auto_time_theme", enabled).apply()
-                                            },
-                                            onSelectDayTheme = { mode ->
-                                                dayTheme = mode
-                                                tvPrefs.edit().putString("day_theme", mode.key).apply()
-                                            },
-                                            onSelectNightTheme = { mode ->
-                                                nightTheme = mode
-                                                tvPrefs.edit().putString("night_theme", mode.key).apply()
-                                            },
-                                        )
+                                    }
+                                    if (activeTab == TvNavTab.DASHBOARD) {
+                                        Box(modifier = Modifier.fillMaxSize().zIndex(2f).background(p.bgRoot)) {
+                                            TvDashboardScreen()
+                                        }
+                                    } else if (activeTab == TvNavTab.SETTINGS) {
+                                        Box(modifier = Modifier.fillMaxSize().zIndex(2f).background(p.bgRoot)) {
+                                            TvSettingsScreen(
+                                                currentTheme = effectiveTheme,
+                                                onSelectTheme = { mode ->
+                                                    autoTimeTheme = false
+                                                    tvPrefs.edit().putBoolean("auto_time_theme", false).apply()
+                                                    themeMode = mode
+                                                    creds.suiteTheme = mode.key
+                                                },
+                                                sessionVm = sessionVm,
+                                                autoTimeTheme = autoTimeTheme,
+                                                dayTheme = dayTheme,
+                                                nightTheme = nightTheme,
+                                                onToggleAutoTimeTheme = { enabled ->
+                                                    autoTimeTheme = enabled
+                                                    tvPrefs.edit().putBoolean("auto_time_theme", enabled).apply()
+                                                },
+                                                onSelectDayTheme = { mode ->
+                                                    dayTheme = mode
+                                                    tvPrefs.edit().putString("day_theme", mode.key).apply()
+                                                },
+                                                onSelectNightTheme = { mode ->
+                                                    nightTheme = mode
+                                                    tvPrefs.edit().putString("night_theme", mode.key).apply()
+                                                },
+                                            )
+                                        }
                                     }
                                 }
                             }

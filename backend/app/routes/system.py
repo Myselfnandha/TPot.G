@@ -2,7 +2,7 @@ import asyncio
 import time
 import psutil
 import logging
-from typing import Dict, Any
+from typing import Dict, Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from app.auth import verify_auth, verify_admin_auth
 from app.services.queue_manager import queue_manager
