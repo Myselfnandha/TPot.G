@@ -10,6 +10,8 @@ import android.os.Bundle
 import androidx.activity.result.ActivityResultLauncher
 import com.tgpowersuite.app.R
 import com.tgpowersuite.app.data.LocalDbHelper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 enum class PlayerKind {
@@ -216,13 +218,13 @@ object ExternalPlayerLauncher {
      * Parses VLC (`extra_position` / `extra_duration`) and MX Player (`position` / `duration` / `end_by`)
      * activity results and updates `continue_watching` + `sniffer_detections` in [LocalDbHelper].
      */
-    fun extractAndSavePlaybackResult(
+    suspend fun extractAndSavePlaybackResult(
         db: LocalDbHelper,
         data: Intent?,
         playback: PlaybackContext,
-    ): PlaybackResult? {
-        val extras = data?.extras ?: return null
-        val positionMs = extras.getFlexibleLong("extra_position", "position", "position_ms") ?: return null
+    ): PlaybackResult? = withContext(Dispatchers.IO) {
+        val extras = data?.extras ?: return@withContext null
+        val positionMs = extras.getFlexibleLong("extra_position", "position", "position_ms") ?: return@withContext null
         val reportedDurationMs = extras.getFlexibleLong("extra_duration", "duration", "duration_ms") ?: 0L
         val durationMs = if (reportedDurationMs > 0L) reportedDurationMs else playback.knownDurationMs
         val endBy = extras.getString("end_by").orEmpty()
@@ -250,7 +252,7 @@ object ExternalPlayerLauncher {
             db.markMessageWatched(playback.chatId, playback.messageId)
         }
 
-        return PlaybackResult(
+        PlaybackResult(
             positionMs = positionMs,
             durationMs = durationMs,
             completed = completed,

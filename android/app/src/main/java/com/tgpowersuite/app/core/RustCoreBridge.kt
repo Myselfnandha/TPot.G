@@ -1,6 +1,7 @@
 package com.tgpowersuite.app.core
 
 import android.content.Context
+import com.tgpowersuite.app.TgPowerApp
 import com.tgpowersuite.app.data.CredentialStore
 import java.io.File
 import java.security.SecureRandom
@@ -133,6 +134,7 @@ object RustCoreBridge {
             isRunning = false
             boundPort = 0
             authToken = ""
+            runCatching { TgPowerApp.instance.markApiCredentialsUpdated() }
         }
     }
 

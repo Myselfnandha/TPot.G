@@ -223,6 +223,73 @@ impl DiskLruCache {
         let _ = self.write_atomic_and_index(&key, &path, data);
     }
 
+    pub async fn get_chunk_async(
+        self: &std::sync::Arc<Self>,
+        dc_id: i32,
+        doc_id: i64,
+        offset: i64,
+    ) -> Option<Bytes> {
+        let cache = std::sync::Arc::clone(self);
+        tokio::task::spawn_blocking(move || cache.get_chunk(dc_id, doc_id, offset))
+            .await
+            .ok()
+            .flatten()
+    }
+
+    pub async fn put_chunk_async(
+        self: &std::sync::Arc<Self>,
+        dc_id: i32,
+        doc_id: i64,
+        offset: i64,
+        data: Bytes,
+    ) {
+        let cache = std::sync::Arc::clone(self);
+        let _ = tokio::task::spawn_blocking(move || {
+            cache.put_chunk(dc_id, doc_id, offset, &data);
+        })
+        .await;
+    }
+
+    pub async fn get_thumb_async(
+        self: &std::sync::Arc<Self>,
+        chat_id: i64,
+        message_id: i32,
+    ) -> Option<Bytes> {
+        let cache = std::sync::Arc::clone(self);
+        tokio::task::spawn_blocking(move || cache.get_thumb(chat_id, message_id))
+            .await
+            .ok()
+            .flatten()
+    }
+
+    pub async fn put_thumb_async(
+        self: &std::sync::Arc<Self>,
+        chat_id: i64,
+        message_id: i32,
+        data: Bytes,
+    ) {
+        let cache = std::sync::Arc::clone(self);
+        let _ = tokio::task::spawn_blocking(move || {
+            cache.put_thumb(chat_id, message_id, &data);
+        })
+        .await;
+    }
+
+    pub async fn set_max_mb_async(self: &std::sync::Arc<Self>, max_mb: u64) {
+        let cache = std::sync::Arc::clone(self);
+        let _ = tokio::task::spawn_blocking(move || {
+            cache.set_max_mb(max_mb);
+        })
+        .await;
+    }
+
+    pub async fn clear_async(self: &std::sync::Arc<Self>) -> u64 {
+        let cache = std::sync::Arc::clone(self);
+        tokio::task::spawn_blocking(move || cache.clear())
+            .await
+            .unwrap_or(0)
+    }
+
     fn read_and_touch(&self, key: &str, path: &Path) -> Option<Bytes> {
         let bytes = match std::fs::read(path) {
             Ok(b) => b,
@@ -471,6 +538,70 @@ mod tests {
         let freed = disk.clear();
         assert_eq!(freed, 5);
         assert_eq!(disk.current_bytes(), 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_disk_lru_cache_async_offload() {
+        let dir = temp_test_dir("disk_lru_async");
+        let disk = std::sync::Arc::new(DiskLruCache::new(&dir, 1).expect("init disk cache"));
+        disk.put_chunk_async(2, 99, 0, Bytes::from_static(b"chunk_payload"))
+            .await;
+        assert_eq!(
+            disk.get_chunk_async(2, 99, 0).await.as_deref(),
+            Some(&b"chunk_payload"[..])
+        );
+        disk.put_thumb_async(7, 8, Bytes::from_static(b"thumb_payload"))
+            .await;
+        assert_eq!(
+            disk.get_thumb_async(7, 8).await.as_deref(),
+            Some(&b"thumb_payload"[..])
+        );
+        let freed = disk.clear_async().await;
+        assert!(freed >= b"chunk_payload".len() as u64 + b"thumb_payload".len() as u64);
+        assert_eq!(disk.current_bytes(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_disk_lru_cache_async_set_max_mb_eviction_and_misses() {
+        let dir = temp_test_dir("disk_lru_async_resize");
+        let disk = std::sync::Arc::new(DiskLruCache::new(&dir, 2).expect("init disk cache"));
+
+        assert!(disk.get_chunk_async(2, 55, 0).await.is_none());
+        assert!(disk.get_thumb_async(55, 1).await.is_none());
+
+        let chunk_a = Bytes::from(vec![0x11u8; 512 * 1024]);
+        let chunk_b = Bytes::from(vec![0x22u8; 512 * 1024]);
+        let chunk_c = Bytes::from(vec![0x33u8; 512 * 1024]);
+
+        disk.put_chunk_async(2, 100, 0, chunk_a).await;
+        disk.put_chunk_async(2, 100, 524_288, chunk_b).await;
+        disk.put_chunk_async(2, 100, 1_048_576, chunk_c).await;
+        disk.put_thumb_async(100, 1, Bytes::from_static(b"thumb"))
+            .await;
+
+        assert_eq!(disk.current_bytes(), 3 * 512 * 1024 + 5);
+
+        // Touch chunk A so chunk B becomes the LRU entry
+        assert_eq!(
+            disk.get_chunk_async(2, 100, 0).await.map(|b| b.len()),
+            Some(512 * 1024)
+        );
+
+        // Shrink budget to 1 MB -> must evict LRU entries until <= 1 MB
+        disk.set_max_mb_async(1).await;
+        assert_eq!(disk.max_mb(), 1);
+        assert!(disk.current_bytes() <= 1024 * 1024);
+        assert!(disk.get_chunk_async(2, 100, 524_288).await.is_none());
+        assert!(disk.get_chunk_async(2, 100, 0).await.is_some());
+
+        // Shrink budget to 0 MB -> evicts everything including thumbs
+        disk.set_max_mb_async(0).await;
+        assert_eq!(disk.current_bytes(), 0);
+        assert!(disk.get_chunk_async(2, 100, 0).await.is_none());
+        assert!(disk.get_thumb_async(100, 1).await.is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

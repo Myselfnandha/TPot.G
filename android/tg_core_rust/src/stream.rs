@@ -2,7 +2,8 @@ use bytes::Bytes;
 use grammers_client::Client;
 use grammers_session::Session;
 use grammers_tl_types as tl;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::hash::Hash;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::sync::{watch, Mutex, RwLock, Semaphore};
@@ -28,8 +29,75 @@ pub struct MediaStreamMeta {
 
 pub type DcAuthKey = (usize, i32);
 type AccountSemaphoreMap = HashMap<usize, Arc<Semaphore>>;
-type RefreshLockMap = HashMap<(i64, i32), Arc<Mutex<()>>>;
+type RefreshLockMap = BoundedLruMap<(i64, i32), Arc<Mutex<()>>>;
 type PageFetchWatch = watch::Receiver<Option<Result<Bytes, String>>>;
+
+const MAX_MEDIA_META_ENTRIES: usize = 1024;
+const MAX_REFRESH_LOCK_ENTRIES: usize = 256;
+
+struct BoundedLruMap<K, V> {
+    map: HashMap<K, V>,
+    order: VecDeque<K>,
+    max_entries: usize,
+}
+
+impl<K: Eq + Hash + Clone, V> BoundedLruMap<K, V> {
+    fn new(max_entries: usize) -> Self {
+        Self {
+            map: HashMap::new(),
+            order: VecDeque::new(),
+            max_entries: max_entries.max(1),
+        }
+    }
+
+    fn touch(&mut self, key: &K) {
+        if let Some(pos) = self.order.iter().position(|k| k == key) {
+            self.order.remove(pos);
+            self.order.push_back(key.clone());
+        }
+    }
+
+    fn get_cloned(&mut self, key: &K) -> Option<V>
+    where
+        V: Clone,
+    {
+        if !self.map.contains_key(key) {
+            return None;
+        }
+        self.touch(key);
+        self.map.get(key).cloned()
+    }
+
+    fn insert(&mut self, key: K, val: V) {
+        if self.map.contains_key(&key) {
+            self.map.insert(key.clone(), val);
+            self.touch(&key);
+            return;
+        }
+        while self.map.len() >= self.max_entries {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.map.remove(&oldest);
+        }
+        self.order.push_back(key.clone());
+        self.map.insert(key, val);
+    }
+
+    fn evict_one_matching<F>(&mut self, mut can_evict: F)
+    where
+        F: FnMut(&V) -> bool,
+    {
+        let idx = self
+            .order
+            .iter()
+            .position(|k| self.map.get(k).is_some_and(&mut can_evict))
+            .unwrap_or(0);
+        if let Some(evict_key) = self.order.remove(idx) {
+            self.map.remove(&evict_key);
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 enum DcAuthState {
@@ -49,8 +117,8 @@ pub struct StreamEngine {
     pub disk_cache: Arc<DiskLruCache>,
     pub pacer: Arc<AntiBanPacer>,
     dc_auth_states: Arc<RwLock<HashMap<DcAuthKey, DcAuthState>>>,
-    media_meta: RwLock<HashMap<(i64, i32), MediaStreamMeta>>,
-    refresh_locks: RwLock<RefreshLockMap>,
+    media_meta: Mutex<BoundedLruMap<(i64, i32), MediaStreamMeta>>,
+    refresh_locks: Mutex<RefreshLockMap>,
     in_flight: Arc<Mutex<HashMap<PageKey, PageFetchWatch>>>,
     bulk_semaphore: Arc<Semaphore>,
     per_account_limit: usize,
@@ -121,8 +189,8 @@ impl StreamEngine {
             disk_cache,
             pacer,
             dc_auth_states: Arc::new(RwLock::new(HashMap::new())),
-            media_meta: RwLock::new(HashMap::new()),
-            refresh_locks: RwLock::new(HashMap::new()),
+            media_meta: Mutex::new(BoundedLruMap::new(MAX_MEDIA_META_ENTRIES)),
+            refresh_locks: Mutex::new(BoundedLruMap::new(MAX_REFRESH_LOCK_ENTRIES)),
             in_flight: Arc::new(Mutex::new(HashMap::new())),
             bulk_semaphore: Arc::new(Semaphore::new(max_bulk_connections.max(1))),
             per_account_limit: per_account_limit.max(1),
@@ -134,19 +202,15 @@ impl StreamEngine {
     }
 
     pub async fn put_media_meta(&self, meta: MediaStreamMeta) {
-        let mut map = self.media_meta.write().await;
-        if map.len() > 1024 {
-            map.clear();
-        }
-        map.insert((meta.chat_id, meta.message_id), meta);
+        let mut lru = self.media_meta.lock().await;
+        lru.insert((meta.chat_id, meta.message_id), meta);
     }
 
     pub async fn get_media_meta(&self, chat_id: i64, message_id: i32) -> Option<MediaStreamMeta> {
         self.media_meta
-            .read()
+            .lock()
             .await
-            .get(&(chat_id, message_id))
-            .cloned()
+            .get_cloned(&(chat_id, message_id))
     }
 
     pub async fn clear_authed_dcs_for_slot(&self, slot: usize) {
@@ -211,17 +275,16 @@ impl StreamEngine {
     }
 
     async fn get_refresh_lock(&self, key: (i64, i32)) -> Arc<Mutex<()>> {
-        {
-            let map = self.refresh_locks.read().await;
-            if let Some(lock) = map.get(&key) {
-                return Arc::clone(lock);
-            }
+        let mut lru = self.refresh_locks.lock().await;
+        if let Some(lock) = lru.get_cloned(&key) {
+            return lock;
         }
-        let mut map = self.refresh_locks.write().await;
-        if map.len() > 256 {
-            map.clear();
+        while lru.map.len() >= lru.max_entries {
+            lru.evict_one_matching(|lock| lock.try_lock().is_ok());
         }
-        Arc::clone(map.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
+        let lock = Arc::new(Mutex::new(()));
+        lru.insert(key, Arc::clone(&lock));
+        lock
     }
 
     async fn copy_auth_to_dc_inner(
@@ -457,7 +520,8 @@ impl StreamEngine {
 
         if let Some(bytes) = self
             .disk_cache
-            .get_chunk(meta.dc_id, meta.doc_id, page_offset)
+            .get_chunk_async(meta.dc_id, meta.doc_id, page_offset)
+            .await
         {
             self.ram_cache.insert(key, bytes.clone());
             self.pacer.record_delivered_bytes(bytes.len());
@@ -493,7 +557,8 @@ impl StreamEngine {
         if let Ok(ref data) = result {
             self.ram_cache.insert(key, data.clone());
             self.disk_cache
-                .put_chunk(meta.dc_id, meta.doc_id, page_offset, data);
+                .put_chunk_async(meta.dc_id, meta.doc_id, page_offset, data.clone())
+                .await;
         }
 
         if let Some(tx) = guard.tx.take() {
@@ -1113,8 +1178,119 @@ mod tests {
 
         assert!(is_permanent_file_rpc_error("RpcError(400: MSG_ID_INVALID)"));
         assert!(is_permanent_file_rpc_error("CHANNEL_PRIVATE"));
+        assert!(is_permanent_file_rpc_error("CHAT_ID_INVALID"));
+        assert!(is_permanent_file_rpc_error("PEER_ID_INVALID"));
+        assert!(is_permanent_file_rpc_error("LOCATION_INVALID"));
+        assert!(is_permanent_file_rpc_error("FILE_ID_INVALID"));
+        assert!(!is_permanent_file_rpc_error("FILE_REFERENCE_EXPIRED"));
+        assert!(!is_permanent_file_rpc_error("FLOOD_WAIT_5"));
         assert!(!is_permanent_file_rpc_error("GetFile timeout on slot 0"));
         assert!(!is_permanent_file_rpc_error("connection reset by peer"));
+    }
+
+    #[test]
+    fn test_bounded_lru_map_direct_eviction() {
+        let mut map: BoundedLruMap<&str, i32> = BoundedLruMap::new(2);
+        map.insert("a", 1);
+        map.insert("b", 2);
+        assert_eq!(map.map.len(), 2);
+
+        // Touch "a" so "b" becomes LRU
+        assert_eq!(map.get_cloned(&"a"), Some(1));
+
+        // Overwrite "a" must not evict "b" or grow beyond capacity
+        map.insert("a", 10);
+        assert_eq!(map.map.len(), 2);
+        assert_eq!(map.get_cloned(&"b"), Some(2));
+
+        // Now "a" is LRU after touching "b"; inserting "c" evicts "a"
+        map.insert("c", 3);
+        assert_eq!(map.map.len(), 2);
+        assert_eq!(map.get_cloned(&"a"), None);
+        assert_eq!(map.get_cloned(&"b"), Some(2));
+        assert_eq!(map.get_cloned(&"c"), Some(3));
+    }
+
+    #[tokio::test]
+    async fn test_in_flight_guard_notifies_waiter_on_cancel() {
+        let engine = test_engine(4, 4);
+        let meta = MediaStreamMeta {
+            chat_id: 2002,
+            message_id: 77,
+            dc_id: 2,
+            doc_id: 888_002,
+            access_hash: 456,
+            file_reference: vec![9, 8, 7],
+            size_bytes: 1024,
+            mime_type: "video/mp4".to_string(),
+            filename: "clip.mp4".to_string(),
+            is_photo: false,
+            photo_thumb_size: String::new(),
+        };
+
+        let eng_leader = Arc::clone(&engine);
+        let meta_leader = meta.clone();
+        let leader = tokio::spawn(async move {
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_millis(40),
+                eng_leader.fetch_page_with(&meta_leader, 0, || async {
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    Ok(Bytes::from_static(b"never"))
+                }),
+            )
+            .await;
+        });
+
+        // Wait briefly so leader registers the in-flight entry
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+
+        let waiter_res = engine
+            .fetch_page_with(&meta, 0, || async {
+                Ok(Bytes::from_static(b"should_not_run_while_in_flight"))
+            })
+            .await;
+
+        leader.await.unwrap();
+        let err = waiter_res.unwrap_err();
+        assert!(
+            err.contains("cancelled"),
+            "waiter must be notified on leader cancel, got: {err}"
+        );
+        assert!(engine.in_flight.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_refresh_file_reference_disconnected_and_uncached_self_user() {
+        let engine = test_engine(4, 4);
+        let pool = Arc::new(MultiAccountPool::new([0x44u8; 32]));
+        let err = engine
+            .refresh_file_reference(&pool, 6_161_427_514, 10)
+            .await
+            .unwrap_err();
+        assert!(err.contains("Primary account not connected"));
+
+        // Verify uncached self_user normalization path used by refresh_file_reference
+        use grammers_session::types::PeerId;
+        let self_id = 6_161_427_514_i64;
+        let sess_dir =
+            std::env::temp_dir().join(format!("tg_core_uncached_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&sess_dir);
+        std::fs::create_dir_all(&sess_dir).unwrap();
+        let sess = crate::session::FileSession::new_staged(
+            sess_dir.join("slot_0.json"),
+            Arc::new(crate::session::SessionKey::new([0x44u8; 32])),
+        );
+        assert!(
+            crate::session::resolve_session_peer_ref(&sess, self_id)
+                .await
+                .unwrap()
+                .is_none(),
+            "uncached self_user must return None before fallback"
+        );
+        let fallback_ref = PeerId::self_user().to_ambient_ref();
+        let normalized = crate::session::normalize_peer_ref_for_messages(self_id, fallback_ref);
+        assert_eq!(normalized.id, PeerId::user(self_id).unwrap());
+        let _ = std::fs::remove_dir_all(&sess_dir);
     }
 
     #[tokio::test]
@@ -1172,5 +1348,67 @@ mod tests {
             .to_ambient_ref();
         let unchanged = crate::session::normalize_peer_ref_for_messages(other_id, other_ref);
         assert_eq!(unchanged.id, other_ref.id);
+    }
+
+    #[tokio::test]
+    async fn test_media_meta_and_refresh_locks_bounded_lru() {
+        let dir = std::env::temp_dir().join(format!(
+            "tg_core_stream_lru_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(1)
+        ));
+        let ram = Arc::new(RamRingCache::new(1024 * 1024));
+        let disk = Arc::new(DiskLruCache::new(&dir, 1).expect("init test disk cache"));
+        let pacer = Arc::new(AntiBanPacer::new(16.0, 48.0, 24.0));
+        let engine = StreamEngine::new(ram, disk, pacer);
+
+        let make_meta = |msg_id: i32| MediaStreamMeta {
+            chat_id: 1,
+            message_id: msg_id,
+            dc_id: 2,
+            doc_id: msg_id as i64,
+            access_hash: 0,
+            file_reference: vec![],
+            size_bytes: 100,
+            mime_type: "application/octet-stream".to_string(),
+            filename: "f.bin".to_string(),
+            is_photo: false,
+            photo_thumb_size: String::new(),
+        };
+
+        for id in 0..MAX_MEDIA_META_ENTRIES as i32 {
+            engine.put_media_meta(make_meta(id)).await;
+        }
+        // Touch entry 0 so it becomes MRU; entry 1 is now LRU
+        assert!(engine.get_media_meta(1, 0).await.is_some());
+
+        // Inserting one more must evict entry 1, keeping entry 0 and the new entry
+        engine
+            .put_media_meta(make_meta(MAX_MEDIA_META_ENTRIES as i32))
+            .await;
+        assert!(engine.get_media_meta(1, 0).await.is_some());
+        assert!(engine.get_media_meta(1, 1).await.is_none());
+        assert!(engine
+            .get_media_meta(1, MAX_MEDIA_META_ENTRIES as i32)
+            .await
+            .is_some());
+
+        // Test refresh_locks bounded LRU keeps active (held) lock
+        let active_lock = engine.get_refresh_lock((1, 0)).await;
+        let _active_guard = active_lock.lock().await;
+        for id in 1..=(MAX_REFRESH_LOCK_ENTRIES as i32 + 10) {
+            let _ = engine.get_refresh_lock((1, id)).await;
+        }
+        let still_same = engine.get_refresh_lock((1, 0)).await;
+        assert!(Arc::ptr_eq(&active_lock, &still_same));
+        assert_eq!(
+            engine.refresh_locks.lock().await.map.len(),
+            MAX_REFRESH_LOCK_ENTRIES
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

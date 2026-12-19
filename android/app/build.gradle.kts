@@ -154,7 +154,6 @@ dependencies {
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
-    "tvImplementation"("androidx.leanback:leanback:1.0.0")
     implementation("com.google.zxing:core:3.5.3")
 
     // Jetpack Compose + Material 3 + Media3 (shared across phone and tv flavors)
@@ -166,10 +165,34 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
-    "tvImplementation"("androidx.tv:tv-material:1.0.0")
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.media3:media3-ui:1.5.1")
     implementation("androidx.media3:media3-session:1.5.1")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
+}
+
+val verifyReleaseJniLibs = tasks.register("verifyReleaseJniLibs") {
+    group = "verification"
+    description = "Verify that every ABI in abiFilters has a prebuilt libtg_core.so before release packaging."
+    val configuredAbis = android.defaultConfig.ndk.abiFilters.toList()
+    val jniLibsDir = layout.projectDirectory.dir("src/main/jniLibs").asFile
+    doLast {
+        val missing = configuredAbis.filter { abi ->
+            !File(jniLibsDir, "$abi/libtg_core.so").exists()
+        }
+        if (missing.isNotEmpty()) {
+            throw GradleException(
+                "Release build aborted: missing libtg_core.so for ABI(s): ${missing.joinToString(", ")}. " +
+                    "Expected under src/main/jniLibs/<abi>/libtg_core.so (pass -PTPOT_ABI=<abi> or build the Rust core)."
+            )
+        }
+    }
+}
+
+tasks.configureEach {
+    if (name.startsWith("merge") && name.endsWith("ReleaseJniLibFolders")) {
+        dependsOn(verifyReleaseJniLibs)
+    }
 }

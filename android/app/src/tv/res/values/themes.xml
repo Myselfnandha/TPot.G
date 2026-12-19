@@ -9,7 +9,6 @@
         <item name="colorPrimary">@color/tv_accent_primary</item>
         <item name="colorPrimaryDark">@color/tv_bg</item>
         <item name="colorAccent">@color/tv_accent_secondary</item>
-        <item name="android:windowBackground">@color/tv_bg</item>
         <item name="android:textColorPrimary">@color/tv_text_primary</item>
         <item name="android:textColorSecondary">@color/tv_text_secondary</item>
 

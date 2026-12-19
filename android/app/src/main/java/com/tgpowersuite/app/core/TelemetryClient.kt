@@ -102,7 +102,7 @@ object TelemetryClient {
         }
     }
 
-    private fun buildPayload(
+    internal fun buildPayload(
         installId: String,
         event: String,
         player: String?,

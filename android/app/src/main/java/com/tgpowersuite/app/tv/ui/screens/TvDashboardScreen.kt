@@ -1,9 +1,6 @@
 package com.tgpowersuite.app.tv.ui.screens
 
-import android.net.Uri
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -56,16 +53,6 @@ fun TvDashboardScreen() {
     }
 
     LaunchedEffect(Unit) { reloadAll() }
-
-    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
-        val selfUserId = TgPowerApp.instance.credentialStore.getAccountMetadata(0)?.userId?.takeIf { it > 0L } ?: 0L
-        uris.forEach { uri ->
-            StreamingForegroundService.enqueueUpload(context = context, chatId = selfUserId, sourceUriOrPath = uri.toString())
-        }
-        if (uris.isNotEmpty()) {
-            Toast.makeText(context, "Queued ${uris.size} upload(s) to Saved Messages", Toast.LENGTH_SHORT).show()
-        }
-    }
 
     val transfers = remember(svcState.activeTransfers) {
         svcState.activeTransfers.map {

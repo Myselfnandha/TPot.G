@@ -10,8 +10,13 @@ import com.tgpowersuite.app.core.RustCoreBridge
 import com.tgpowersuite.app.data.CredentialStore
 import com.tgpowersuite.app.data.LocalDbHelper
 import com.tgpowersuite.app.service.SnifferWatchlistWorker
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * Application entry point owning notification channels, credential/DB singletons,
@@ -22,6 +27,7 @@ class TgPowerApp : Application() {
     val credentialStore: CredentialStore by lazy { CredentialStore(this) }
     val localDb: LocalDbHelper by lazy { LocalDbHelper(this) }
 
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val coreInitMutex = Mutex()
 
     @Volatile
@@ -34,8 +40,10 @@ class TgPowerApp : Application() {
         super.onCreate()
         instance = this
         createNotificationChannels()
-        if (credentialStore.snifferPollingEnabled) {
-            SnifferWatchlistWorker.schedulePeriodic(this, credentialStore.snifferIntervalMins)
+        appScope.launch {
+            if (credentialStore.snifferPollingEnabled) {
+                SnifferWatchlistWorker.schedulePeriodic(this@TgPowerApp, credentialStore.snifferIntervalMins)
+            }
         }
     }
 
@@ -44,64 +52,66 @@ class TgPowerApp : Application() {
      * and any previously authorized slots are restored when [restoreSavedSlots] is true.
      */
     suspend fun ensureCoreReady(restoreSavedSlots: Boolean = true): Result<CoreApiClient> =
-        coreInitMutex.withLock {
-            val portResult = runCatching {
-                RustCoreBridge.ensureStarted(
-                    this,
-                    credentialStore.diskCacheCapMb,
-                    credentialStore.getOrCreateSessionKeyHex(),
-                )
-            }.getOrElse { err ->
-                return@withLock Result.failure(err)
-            }
-            if (portResult.isFailure) {
-                return@withLock Result.failure(
-                    portResult.exceptionOrNull() ?: IllegalStateException("Rust core failed to start")
-                )
-            }
-
-            val client = RustCoreBridge.apiClientOrNull()
-                ?: return@withLock Result.failure(IllegalStateException("Rust core API client unavailable"))
-
-            if (credentialStore.hasApiCredentials()) {
-                if (!apiConfigured) {
-                    runCatching {
-                        client.setApiConfig(credentialStore.apiId, credentialStore.apiHash)
-                        apiConfigured = true
-                    }.onFailure { err ->
-                        return@withLock Result.failure(err)
-                    }
+        withContext(Dispatchers.IO) {
+            coreInitMutex.withLock {
+                val portResult = runCatching {
+                    RustCoreBridge.ensureStarted(
+                        this@TgPowerApp,
+                        credentialStore.diskCacheCapMb,
+                        credentialStore.getOrCreateSessionKeyHex(),
+                    )
+                }.getOrElse { err ->
+                    return@withLock Result.failure(err)
                 }
-                if (restoreSavedSlots && !sessionsRestored) {
-                    val savedSlots = credentialStore.getSavedAuthorizedSlots().toMutableSet()
-                    runCatching { client.getAccounts() }.getOrNull()?.forEach { acc ->
-                        if (acc.hasSavedSession && !acc.authorized) {
-                            savedSlots += acc.slot
+                if (portResult.isFailure) {
+                    return@withLock Result.failure(
+                        portResult.exceptionOrNull() ?: IllegalStateException("Rust core failed to start")
+                    )
+                }
+
+                val client = RustCoreBridge.apiClientOrNull()
+                    ?: return@withLock Result.failure(IllegalStateException("Rust core API client unavailable"))
+
+                if (credentialStore.hasApiCredentials()) {
+                    if (!apiConfigured) {
+                        runCatching {
+                            client.setApiConfig(credentialStore.apiId, credentialStore.apiHash)
+                            apiConfigured = true
+                        }.onFailure { err ->
+                            return@withLock Result.failure(err)
                         }
                     }
-                    for (slot in savedSlots.sorted()) {
-                        runCatching {
-                            val restored = client.restoreAccount(slot)
-                            if (restored.authorized) {
-                                credentialStore.saveAccountMetadata(
-                                    com.tgpowersuite.app.data.AccountMetadata(
-                                        slot = restored.slot,
-                                        userId = restored.userId,
-                                        name = restored.name,
-                                        username = restored.username,
-                                        phone = restored.phone,
-                                        isPremium = restored.isPremium,
-                                        authorized = true,
-                                    )
-                                )
+                    if (restoreSavedSlots && !sessionsRestored) {
+                        val savedSlots = credentialStore.getSavedAuthorizedSlots().toMutableSet()
+                        runCatching { client.getAccounts() }.getOrNull()?.forEach { acc ->
+                            if (acc.hasSavedSession && !acc.authorized) {
+                                savedSlots += acc.slot
                             }
                         }
+                        for (slot in savedSlots.sorted()) {
+                            runCatching {
+                                val restored = client.restoreAccount(slot)
+                                if (restored.authorized) {
+                                    credentialStore.saveAccountMetadata(
+                                        com.tgpowersuite.app.data.AccountMetadata(
+                                            slot = restored.slot,
+                                            userId = restored.userId,
+                                            name = restored.name,
+                                            username = restored.username,
+                                            phone = restored.phone,
+                                            isPremium = restored.isPremium,
+                                            authorized = true,
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                        sessionsRestored = true
                     }
-                    sessionsRestored = true
                 }
-            }
 
-            Result.success(client)
+                Result.success(client)
+            }
         }
 
     fun markApiCredentialsUpdated() {

@@ -145,7 +145,8 @@ class LocalDbHelper(context: Context) :
                 size_bytes INTEGER NOT NULL DEFAULT 0,
                 seen_at INTEGER NOT NULL,
                 watched INTEGER NOT NULL DEFAULT 0,
-                UNIQUE(rule_id, chat_id, message_id)
+                UNIQUE(rule_id, chat_id, message_id),
+                FOREIGN KEY(rule_id) REFERENCES $TABLE_WATCHLIST_RULES(id) ON DELETE CASCADE
             )
             """.trimIndent()
         )
@@ -164,6 +165,44 @@ class LocalDbHelper(context: Context) :
         if (oldVersion < 3) {
             createLibraryCacheTable(db)
         }
+        if (oldVersion < 4) {
+            migrateSnifferDetectionsCascade(db)
+        }
+    }
+
+    private fun migrateSnifferDetectionsCascade(db: SQLiteDatabase) {
+        val tempTable = "${TABLE_SNIFFER_DETECTIONS}_v4"
+        db.execSQL("DROP TABLE IF EXISTS $tempTable")
+        db.execSQL(
+            """
+            CREATE TABLE $tempTable (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                rule_id INTEGER NOT NULL,
+                chat_id INTEGER NOT NULL,
+                message_id INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                filename TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                seen_at INTEGER NOT NULL,
+                watched INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(rule_id, chat_id, message_id),
+                FOREIGN KEY(rule_id) REFERENCES $TABLE_WATCHLIST_RULES(id) ON DELETE CASCADE
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            INSERT INTO $tempTable (id, rule_id, chat_id, message_id, title, filename, size_bytes, seen_at, watched)
+            SELECT id, rule_id, chat_id, message_id, title, filename, size_bytes, seen_at, watched
+            FROM $TABLE_SNIFFER_DETECTIONS
+            WHERE rule_id IN (SELECT id FROM $TABLE_WATCHLIST_RULES)
+            """.trimIndent()
+        )
+        db.execSQL("DROP TABLE $TABLE_SNIFFER_DETECTIONS")
+        db.execSQL("ALTER TABLE $tempTable RENAME TO $TABLE_SNIFFER_DETECTIONS")
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS idx_detections_seen ON $TABLE_SNIFFER_DETECTIONS(seen_at DESC)"
+        )
     }
 
     private fun createLibraryCacheTable(db: SQLiteDatabase) {
@@ -433,29 +472,36 @@ class LocalDbHelper(context: Context) :
     }
 
     fun markDetectionWatched(detectionId: Long, watched: Boolean = true) {
-        val values = ContentValues().apply { put("watched", if (watched) 1 else 0) }
-        writableDatabase.update(
-            TABLE_SNIFFER_DETECTIONS,
-            values,
-            "id = ?",
-            arrayOf(detectionId.toString()),
-        )
-        if (watched) {
-            val det = readableDatabase.query(
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val values = ContentValues().apply { put("watched", if (watched) 1 else 0) }
+            db.update(
                 TABLE_SNIFFER_DETECTIONS,
-                null,
+                values,
                 "id = ?",
                 arrayOf(detectionId.toString()),
-                null,
-                null,
-                null,
-            ).use { if (it.moveToFirst()) it.toSnifferDetection() else null }
-            if (det != null) {
-                val parsed = parseEpisodeInfo(det.filename.ifBlank { det.title }, det.title)
-                if (parsed != null) {
-                    advanceWatchlistProgress(det.ruleId, parsed.season, parsed.episode)
+            )
+            if (watched) {
+                val det = db.query(
+                    TABLE_SNIFFER_DETECTIONS,
+                    null,
+                    "id = ?",
+                    arrayOf(detectionId.toString()),
+                    null,
+                    null,
+                    null,
+                ).use { if (it.moveToFirst()) it.toSnifferDetection() else null }
+                if (det != null) {
+                    val parsed = parseEpisodeInfo(det.filename.ifBlank { det.title }, det.title)
+                    if (parsed != null) {
+                        advanceWatchlistProgress(det.ruleId, parsed.season, parsed.episode)
+                    }
                 }
             }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
     }
 
@@ -475,57 +521,64 @@ class LocalDbHelper(context: Context) :
      */
     fun advanceWatchlistProgress(ruleId: Long, season: Int, episode: Int): Boolean {
         if (ruleId <= 0L || season <= 0 || episode <= 0) return false
-        val rule = readableDatabase.query(
-            TABLE_WATCHLIST_RULES,
-            null,
-            "id = ?",
-            arrayOf(ruleId.toString()),
-            null,
-            null,
-            null,
-        ).use { if (it.moveToFirst()) it.toWatchlistRule() else null } ?: return false
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val rule = db.query(
+                TABLE_WATCHLIST_RULES,
+                null,
+                "id = ?",
+                arrayOf(ruleId.toString()),
+                null,
+                null,
+                null,
+            ).use { if (it.moveToFirst()) it.toWatchlistRule() else null } ?: return false
 
-        val isForward = season > rule.lastWatchedSeason ||
-            (season == rule.lastWatchedSeason && episode > rule.lastWatchedEpisode)
-        if (!isForward) return false
+            val isForward = season > rule.lastWatchedSeason ||
+                (season == rule.lastWatchedSeason && episode > rule.lastWatchedEpisode)
+            if (!isForward) return false
 
-        val values = ContentValues().apply {
-            put("last_watched_season", season)
-            put("last_watched_episode", episode)
-        }
-        writableDatabase.update(
-            TABLE_WATCHLIST_RULES,
-            values,
-            "id = ?",
-            arrayOf(ruleId.toString()),
-        )
-
-        // Reconcile unwatched detections for this rule that are <= (season, episode)
-        val detections = readableDatabase.query(
-            TABLE_SNIFFER_DETECTIONS,
-            null,
-            "rule_id = ? AND watched = 0",
-            arrayOf(ruleId.toString()),
-            null,
-            null,
-            null,
-        ).mapRows { it.toSnifferDetection() }
-
-        for (det in detections) {
-            val parsed = parseEpisodeInfo(det.filename.ifBlank { det.title }, det.title) ?: continue
-            val covered = parsed.season < season ||
-                (parsed.season == season && parsed.episode <= episode)
-            if (covered) {
-                val wv = ContentValues().apply { put("watched", 1) }
-                writableDatabase.update(
-                    TABLE_SNIFFER_DETECTIONS,
-                    wv,
-                    "id = ?",
-                    arrayOf(det.id.toString()),
-                )
+            val values = ContentValues().apply {
+                put("last_watched_season", season)
+                put("last_watched_episode", episode)
             }
+            db.update(
+                TABLE_WATCHLIST_RULES,
+                values,
+                "id = ?",
+                arrayOf(ruleId.toString()),
+            )
+
+            // Reconcile unwatched detections for this rule that are <= (season, episode)
+            val detections = db.query(
+                TABLE_SNIFFER_DETECTIONS,
+                null,
+                "rule_id = ? AND watched = 0",
+                arrayOf(ruleId.toString()),
+                null,
+                null,
+                null,
+            ).mapRows { it.toSnifferDetection() }
+
+            for (det in detections) {
+                val parsed = parseEpisodeInfo(det.filename.ifBlank { det.title }, det.title) ?: continue
+                val covered = parsed.season < season ||
+                    (parsed.season == season && parsed.episode <= episode)
+                if (covered) {
+                    val wv = ContentValues().apply { put("watched", 1) }
+                    db.update(
+                        TABLE_SNIFFER_DETECTIONS,
+                        wv,
+                        "id = ?",
+                        arrayOf(det.id.toString()),
+                    )
+                }
+            }
+            db.setTransactionSuccessful()
+            return true
+        } finally {
+            db.endTransaction()
         }
-        return true
     }
 
     /**
@@ -539,42 +592,49 @@ class LocalDbHelper(context: Context) :
         title: String = "",
         filename: String = "",
     ): Int {
-        var updatedRules = 0
-        val matchedDetections = readableDatabase.query(
-            TABLE_SNIFFER_DETECTIONS,
-            null,
-            "chat_id = ? AND message_id = ?",
-            arrayOf(chatId.toString(), messageId.toString()),
-            null,
-            null,
-            null,
-        ).mapRows { it.toSnifferDetection() }
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            var updatedRules = 0
+            val matchedDetections = db.query(
+                TABLE_SNIFFER_DETECTIONS,
+                null,
+                "chat_id = ? AND message_id = ?",
+                arrayOf(chatId.toString(), messageId.toString()),
+                null,
+                null,
+                null,
+            ).mapRows { it.toSnifferDetection() }
 
-        if (matchedDetections.isNotEmpty()) {
-            markMessageWatched(chatId, messageId)
-            for (det in matchedDetections) {
-                val parsed = parseEpisodeInfo(
-                    det.filename.ifBlank { filename.ifBlank { det.title } },
-                    det.title.ifBlank { title },
-                )
-                if (parsed != null && advanceWatchlistProgress(det.ruleId, parsed.season, parsed.episode)) {
-                    updatedRules++
-                }
-            }
-        }
-
-        val parsedPlayed = parseEpisodeInfo(filename.ifBlank { title }, title)
-        if (parsedPlayed != null && parsedPlayed.normalizedTitle.length >= 3) {
-            val rules = getWatchlistRules(enabledOnly = true)
-            for (rule in rules) {
-                if (matchesRuleShowTitle(parsedPlayed, rule)) {
-                    if (advanceWatchlistProgress(rule.id, parsedPlayed.season, parsedPlayed.episode)) {
+            if (matchedDetections.isNotEmpty()) {
+                markMessageWatched(chatId, messageId)
+                for (det in matchedDetections) {
+                    val parsed = parseEpisodeInfo(
+                        det.filename.ifBlank { filename.ifBlank { det.title } },
+                        det.title.ifBlank { title },
+                    )
+                    if (parsed != null && advanceWatchlistProgress(det.ruleId, parsed.season, parsed.episode)) {
                         updatedRules++
                     }
                 }
             }
+
+            val parsedPlayed = parseEpisodeInfo(filename.ifBlank { title }, title)
+            if (parsedPlayed != null && parsedPlayed.normalizedTitle.length >= 3) {
+                val rules = getWatchlistRules(enabledOnly = true)
+                for (rule in rules) {
+                    if (matchesRuleShowTitle(parsedPlayed, rule)) {
+                        if (advanceWatchlistProgress(rule.id, parsedPlayed.season, parsedPlayed.episode)) {
+                            updatedRules++
+                        }
+                    }
+                }
+            }
+            db.setTransactionSuccessful()
+            return updatedRules
+        } finally {
+            db.endTransaction()
         }
-        return updatedRules
     }
 
     fun countUnwatchedDetections(): Int {
@@ -782,7 +842,7 @@ class LocalDbHelper(context: Context) :
 
     companion object {
         const val DATABASE_NAME = "tg_power_suite.db"
-        const val DATABASE_VERSION = 3
+        const val DATABASE_VERSION = 4
 
         const val TABLE_CONTINUE_WATCHING = "continue_watching"
         const val TABLE_TRANSFER_HISTORY = "transfer_history"

@@ -85,7 +85,7 @@ class StreamingForegroundService : Service() {
         }
 
         // Always enter foreground synchronously to satisfy Android O+ startForeground contract.
-        promoteToForeground(buildStatusNotification())
+        promoteToForeground(buildStatusNotification(), incomingAction = action)
 
         when (action) {
             ACTION_START_STREAM -> {
@@ -370,7 +370,11 @@ class StreamingForegroundService : Service() {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         } else {
-            refreshForegroundNotification(force = true)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                promoteToForeground(buildStatusNotification())
+            } else {
+                refreshForegroundNotification(force = true)
+            }
         }
     }
 
@@ -396,13 +400,25 @@ class StreamingForegroundService : Service() {
         }
     }
 
-    private fun promoteToForeground(notification: Notification) {
+    private fun activeForegroundServiceType(incomingAction: String? = null): Int {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return 0
+        val hasMedia = streamingActive || incomingAction == ACTION_START_STREAM
+        val hasDataSync = transferItems.isNotEmpty() ||
+            incomingAction == ACTION_ENQUEUE_DOWNLOAD ||
+            incomingAction == ACTION_ENQUEUE_UPLOAD
+        var flags = 0
+        if (hasDataSync) flags = flags or ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        if (hasMedia) flags = flags or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+        if (flags == 0) flags = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        return flags
+    }
+
+    private fun promoteToForeground(notification: Notification, incomingAction: String? = null) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
                 NOTIFICATION_ID_MAIN,
                 notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+                activeForegroundServiceType(incomingAction),
             )
         } else {
             startForeground(NOTIFICATION_ID_MAIN, notification)

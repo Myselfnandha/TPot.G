@@ -6,6 +6,7 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.tgpowersuite.app.core.CoreAccount
 import org.json.JSONObject
+import java.io.File
 import java.security.GeneralSecurityException
 import java.security.SecureRandom
 
@@ -202,9 +203,20 @@ class CredentialStore(context: Context) {
         return try {
             createEncryptedPrefs()
         } catch (_: GeneralSecurityException) {
-            // Reset corrupted encrypted store after device keystore invalidation
+            // Reset corrupted encrypted store after device keystore invalidation and purge
+            // orphaned slot_*.json session files that can no longer be decrypted with a new key.
             appContext.deleteSharedPreferences(PREFS_FILE)
+            cleanupOrphanedSessionFiles()
             createEncryptedPrefs()
+        }
+    }
+
+    private fun cleanupOrphanedSessionFiles() {
+        val coreDir = File(appContext.filesDir, "tg_core")
+        listOf(File(coreDir, "sessions"), coreDir).forEach { dir ->
+            dir.listFiles { file ->
+                file.isFile && file.name.startsWith("slot_") && file.name.endsWith(".json")
+            }?.forEach { it.delete() }
         }
     }
 

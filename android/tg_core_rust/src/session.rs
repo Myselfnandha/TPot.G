@@ -203,7 +203,7 @@ pub struct FileSession {
     key: Option<Arc<SessionKey>>,
     persist_enabled: std::sync::atomic::AtomicBool,
     state: Mutex<SessionState>,
-    persist_lock: Mutex<()>,
+    persist_lock: tokio::sync::Mutex<()>,
 }
 
 impl FileSession {
@@ -247,7 +247,7 @@ impl FileSession {
             key: Some(key),
             persist_enabled: std::sync::atomic::AtomicBool::new(true),
             state: Mutex::new(state),
-            persist_lock: Mutex::new(()),
+            persist_lock: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -257,13 +257,18 @@ impl FileSession {
             key: Some(key),
             persist_enabled: std::sync::atomic::AtomicBool::new(false),
             state: Mutex::new(SessionState::from_serialized(SerializedSession::default())),
-            persist_lock: Mutex::new(()),
+            persist_lock: tokio::sync::Mutex::new(()),
         }
     }
 
     pub fn enable_and_save(&self) -> Result<(), FileSessionError> {
         self.persist_enabled.store(true, Ordering::Release);
         self.save_to_disk()
+    }
+
+    pub async fn enable_and_save_async(&self) -> Result<(), FileSessionError> {
+        self.persist_enabled.store(true, Ordering::Release);
+        self.save_to_disk_async().await
     }
 
     pub fn has_home_auth_key(&self) -> bool {
@@ -289,15 +294,35 @@ impl FileSession {
                 "missing session encryption key".to_string(),
             ));
         };
-        let _persist_guard = self
-            .persist_lock
-            .lock()
-            .map_err(|_| FileSessionError::Poisoned)?;
+        let _persist_guard = self.persist_lock.blocking_lock();
         let snapshot = {
             let guard = self.state.lock().map_err(|_| FileSessionError::Poisoned)?;
             guard.to_serialized()
         };
         write_encrypted_session_atomic(path, &snapshot, key).map_err(FileSessionError::Io)
+    }
+
+    pub async fn save_to_disk_async(&self) -> Result<(), FileSessionError> {
+        if !self.persist_enabled.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let Some(path) = self.path.clone() else {
+            return Ok(());
+        };
+        let Some(key) = self.key.clone() else {
+            return Err(FileSessionError::Io(
+                "missing session encryption key".to_string(),
+            ));
+        };
+        let _persist_guard = self.persist_lock.lock().await;
+        let snapshot = {
+            let guard = self.state.lock().map_err(|_| FileSessionError::Poisoned)?;
+            guard.to_serialized()
+        };
+        tokio::task::spawn_blocking(move || write_encrypted_session_atomic(&path, &snapshot, &key))
+            .await
+            .map_err(|e| FileSessionError::Io(format!("session save task failed: {e}")))?
+            .map_err(FileSessionError::Io)
     }
 
     pub fn encode_json(&self) -> Result<Vec<u8>, FileSessionError> {
@@ -314,7 +339,7 @@ impl FileSession {
             key: None,
             persist_enabled: std::sync::atomic::AtomicBool::new(false),
             state: Mutex::new(SessionState::from_serialized(parsed)),
-            persist_lock: Mutex::new(()),
+            persist_lock: tokio::sync::Mutex::new(()),
         })
     }
 }
@@ -445,7 +470,7 @@ impl Session for FileSession {
                 let mut guard = self.state.lock().map_err(|_| FileSessionError::Poisoned)?;
                 guard.home_dc = dc_id;
             }
-            self.save_to_disk()
+            self.save_to_disk_async().await
         })
     }
 
@@ -465,7 +490,7 @@ impl Session for FileSession {
                 let mut guard = self.state.lock().map_err(|_| FileSessionError::Poisoned)?;
                 guard.dc_options.insert(dc_option.id, dc_option);
             }
-            self.save_to_disk()
+            self.save_to_disk_async().await
         })
     }
 
@@ -502,7 +527,7 @@ impl Session for FileSession {
                     .or_insert_with(|| peer.clone())
                     .extend_info(&peer);
             }
-            self.save_to_disk()
+            self.save_to_disk_async().await
         })
     }
 
@@ -521,7 +546,7 @@ impl Session for FileSession {
                         .extend_info(&peer);
                 }
             }
-            self.save_to_disk()
+            self.save_to_disk_async().await
         })
     }
 
@@ -571,7 +596,7 @@ impl Session for FileSession {
                 }
             };
             if changed {
-                self.save_to_disk()?;
+                self.save_to_disk_async().await?;
             }
             Ok(())
         })
@@ -1041,7 +1066,7 @@ mod tests {
         .unwrap();
 
         assert!(!path.exists());
-        sess.enable_and_save().unwrap();
+        sess.enable_and_save_async().await.unwrap();
         assert!(path.exists());
 
         let disk_bytes = std::fs::read(&path).unwrap();
@@ -1095,7 +1120,7 @@ mod tests {
             auth_key: Some([0x77u8; 256]),
         };
         sess.set_dc_option(&dc_opt).await.unwrap();
-        sess.enable_and_save().unwrap();
+        sess.enable_and_save_async().await.unwrap();
 
         let err = FileSession::open_or_create(path.clone(), key_b)
             .err()
@@ -1126,7 +1151,7 @@ mod tests {
             auth_key: Some([0x88u8; 256]),
         };
         sess.set_dc_option(&dc_opt).await.unwrap();
-        sess.enable_and_save().unwrap();
+        sess.enable_and_save_async().await.unwrap();
 
         let original = std::fs::read(&path).unwrap();
 
@@ -1237,6 +1262,64 @@ mod tests {
         assert_eq!(resolved.id, PeerId::user(self_id).unwrap());
         assert_ne!(resolved.id, PeerId::self_user());
         assert_eq!(resolved.auth, auth);
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn test_resolve_session_peer_ref_and_normalize_variants() {
+        let path = temp_session_path("peer_ref_variants");
+        let key = Arc::new(SessionKey::new([0x77u8; 32]));
+        let sess = FileSession::new_staged(path.clone(), Arc::clone(&key));
+
+        let chan_auth = PeerAuth::from_hash(55_555);
+        sess.cache_peer(PeerInfo::Channel {
+            id: 2002,
+            auth: Some(chan_auth),
+            kind: Some(grammers_session::types::ChannelKind::Megagroup),
+        })
+        .await
+        .unwrap();
+
+        // Cached channel (bare id 2002 -> bot API dialog id)
+        let chan_dialog_id = PeerId::channel(2002).unwrap().bot_api_dialog_id().unwrap();
+        let chan_ref = resolve_session_peer_ref(&sess, chan_dialog_id)
+            .await
+            .unwrap();
+        let resolved_chan = chan_ref.expect("cached channel should resolve");
+        assert_eq!(resolved_chan.id, PeerId::channel(2002).unwrap());
+        assert_eq!(resolved_chan.auth, chan_auth);
+
+        // Uncached user returns Ok(None)
+        assert!(resolve_session_peer_ref(&sess, 999_888_777)
+            .await
+            .unwrap()
+            .is_none());
+
+        // Invalid chat_id 0 returns Err
+        let err = resolve_session_peer_ref(&sess, 0).await.unwrap_err();
+        assert!(err.contains("Invalid chat_id"));
+
+        // normalize_peer_ref_for_messages converts PeerId::self_user -> PeerId::user(chat_id)
+        let self_id = 5_551_234_i64;
+        let normalized =
+            normalize_peer_ref_for_messages(self_id, PeerId::self_user().to_ambient_ref());
+        assert_eq!(normalized.id, PeerId::user(self_id).unwrap());
+
+        // Non-self peer preserves its PeerRef (including auth hash)
+        let preserved = normalize_peer_ref_for_messages(chan_dialog_id, resolved_chan);
+        assert_eq!(preserved.id, resolved_chan.id);
+        assert_eq!(preserved.auth, chan_auth);
+
+        // Save/load TGS1 roundtrip after enable_and_save_async
+        sess.set_home_dc_id(2).await.unwrap();
+        sess.enable_and_save_async().await.unwrap();
+        let reloaded = FileSession::open_or_create(path.clone(), key).unwrap();
+        let reloaded_chan = resolve_session_peer_ref(&reloaded, chan_dialog_id)
+            .await
+            .unwrap()
+            .expect("channel must survive TGS1 save/load roundtrip");
+        assert_eq!(reloaded_chan.auth, chan_auth);
 
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }

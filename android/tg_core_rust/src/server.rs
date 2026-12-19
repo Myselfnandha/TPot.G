@@ -178,6 +178,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/chat_photo/{chatId}", get(chat_photo_handler))
         .route("/stream/url", post(stream_url_handler))
         .route("/upload/start", post(upload_start_handler))
+        .route("/upload/cancel", post(upload_cancel_handler))
         .route("/tasks", get(tasks_list_handler))
         .route("/tasks/{taskId}", get(task_get_handler))
         .route("/cache/config", post(cache_config_handler))
@@ -495,7 +496,7 @@ async fn finalize_login_slot(
     pending: PendingLogin,
 ) -> Result<AccountProfile, ApiError> {
     let session = Arc::clone(&pending.session);
-    session.enable_and_save().map_err(|e| {
+    session.enable_and_save_async().await.map_err(|e| {
         api_err(
             StatusCode::INTERNAL_SERVER_ERROR,
             "SESSION_SAVE_ERROR",
@@ -1731,7 +1732,7 @@ async fn thumb_handler(
     State(state): State<Arc<AppState>>,
     AxumPath((chat_id, message_id)): AxumPath<(i64, i32)>,
 ) -> Result<Response, ApiError> {
-    if let Some(cached) = state.disk_cache.get_thumb(chat_id, message_id) {
+    if let Some(cached) = state.disk_cache.get_thumb_async(chat_id, message_id).await {
         let mime = detect_thumb_mime(&cached);
         return Response::builder()
             .status(StatusCode::OK)
@@ -1831,7 +1832,10 @@ async fn thumb_handler(
         let msg = last_dl_err.unwrap_or_else(|| "Failed to load thumbnail".to_string());
         api_err(StatusCode::NOT_FOUND, "THUMB_UNAVAILABLE", msg)
     })?;
-    state.disk_cache.put_thumb(chat_id, message_id, &bytes);
+    state
+        .disk_cache
+        .put_thumb_async(chat_id, message_id, Bytes::from(bytes.clone()))
+        .await;
     let mime = detect_thumb_mime(&bytes);
 
     Response::builder()
@@ -1847,7 +1851,7 @@ async fn chat_photo_handler(
     State(state): State<Arc<AppState>>,
     AxumPath(chat_id): AxumPath<i64>,
 ) -> Result<Response, ApiError> {
-    if let Some(cached) = state.disk_cache.get_thumb(chat_id, 0) {
+    if let Some(cached) = state.disk_cache.get_thumb_async(chat_id, 0).await {
         return Response::builder()
             .status(StatusCode::OK)
             .header(header::CONTENT_TYPE, "image/jpeg")
@@ -1903,7 +1907,10 @@ async fn chat_photo_handler(
             "Empty chat photo",
         ));
     }
-    state.disk_cache.put_thumb(chat_id, 0, &bytes);
+    state
+        .disk_cache
+        .put_thumb_async(chat_id, 0, Bytes::from(bytes.clone()))
+        .await;
 
     Response::builder()
         .status(StatusCode::OK)
@@ -2163,6 +2170,34 @@ async fn upload_start_handler(
     Ok(Json(serde_json::json!({ "task_id": task_id })))
 }
 
+#[derive(Deserialize)]
+struct UploadCancelRequest {
+    task_id: String,
+}
+
+async fn upload_cancel_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<UploadCancelRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if req.task_id.trim().is_empty() {
+        return Err(api_err(
+            StatusCode::BAD_REQUEST,
+            "INVALID_TASK_ID",
+            "task_id must not be empty",
+        ));
+    }
+    let task = state
+        .upload_engine
+        .cancel_upload(&req.task_id)
+        .await
+        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "TASK_NOT_FOUND", "Task not found"))?;
+    Ok(Json(serde_json::json!({
+        "success": true,
+        "cancelled": task.status == "cancelled",
+        "task": task,
+    })))
+}
+
 async fn tasks_list_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
     let tasks = state.upload_engine.list_tasks().await;
     Json(serde_json::json!({ "tasks": tasks }))
@@ -2189,7 +2224,7 @@ async fn cache_config_handler(
     State(state): State<Arc<AppState>>,
     Json(req): Json<CacheConfigRequest>,
 ) -> Json<serde_json::Value> {
-    state.disk_cache.set_max_mb(req.max_mb);
+    state.disk_cache.set_max_mb_async(req.max_mb).await;
     Json(serde_json::json!({
         "success": true,
         "disk_cache_max_mb": state.disk_cache.max_mb(),
@@ -2199,7 +2234,7 @@ async fn cache_config_handler(
 
 async fn cache_clear_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
     let ram_freed = state.ram_cache.clear();
-    let disk_freed = state.disk_cache.clear();
+    let disk_freed = state.disk_cache.clear_async().await;
     Json(serde_json::json!({
         "freed_bytes": ram_freed.saturating_add(disk_freed),
     }))
@@ -2350,6 +2385,222 @@ mod tests {
         assert!(r_416
             .to_ascii_lowercase()
             .contains("content-range: bytes */36"));
+
+        srv.abort();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_detect_thumb_mime_all_formats() {
+        assert_eq!(
+            detect_thumb_mime(b"RIFF\x00\x00\x00\x00WEBPvp8"),
+            "image/webp"
+        );
+        assert_eq!(detect_thumb_mime(b"\x89PNG\r\n\x1a\n\x00\x00"), "image/png");
+        assert_eq!(detect_thumb_mime(b"GIF87a..."), "image/gif");
+        assert_eq!(detect_thumb_mime(b"GIF89a..."), "image/gif");
+        assert_eq!(detect_thumb_mime(b"\xff\xd8\xff\xe0JFIF"), "image/jpeg");
+        assert_eq!(detect_thumb_mime(b""), "image/jpeg");
+        assert_eq!(detect_thumb_mime(b"RIFF\x00\x00\x00\x00AVI "), "image/jpeg");
+    }
+
+    #[test]
+    fn test_parse_http_range_integration() {
+        assert!(matches!(
+            parse_http_range(None, 1024),
+            RangeOutcome::Full {
+                start: 0,
+                end: 1023,
+                status: 200
+            }
+        ));
+        assert!(matches!(
+            parse_http_range(Some("bytes=100-199"), 1024),
+            RangeOutcome::Partial {
+                start: 100,
+                end: 199,
+                status: 206
+            }
+        ));
+        assert!(matches!(
+            parse_http_range(Some("bytes=2000-"), 1024),
+            RangeOutcome::Unsatisfiable { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn test_stream_proxy_full_zero_byte_and_unexpected_eof_guards() {
+        let base = std::env::temp_dir().join(format!("tg_core_eof_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let state = build_app_state(
+            base.join("files"),
+            base.join("cache"),
+            64,
+            "tok_eof_test".to_string(),
+            [0x19u8; 32],
+        )
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stream_tok = state.stream_token.clone();
+
+        // 1. Full 200 OK response (no Range header)
+        let full_payload = Bytes::from_static(b"ABCDEFGHIJKLMNOPQRSTUVWXYZ012345");
+        state
+            .stream_engine
+            .put_media_meta(MediaStreamMeta {
+                chat_id: 10,
+                message_id: 1,
+                dc_id: 2,
+                doc_id: 1001,
+                access_hash: 1,
+                file_reference: vec![1],
+                size_bytes: full_payload.len() as u64,
+                mime_type: "video/mp4".to_string(),
+                filename: "full.mp4".to_string(),
+                is_photo: false,
+                photo_thumb_size: String::new(),
+            })
+            .await;
+        state.ram_cache.insert(
+            PageKey {
+                dc_id: 2,
+                doc_id: 1001,
+                offset: 0,
+            },
+            full_payload.clone(),
+        );
+
+        // 2. Zero-byte media
+        state
+            .stream_engine
+            .put_media_meta(MediaStreamMeta {
+                chat_id: 10,
+                message_id: 2,
+                dc_id: 2,
+                doc_id: 1002,
+                access_hash: 1,
+                file_reference: vec![1],
+                size_bytes: 0,
+                mime_type: "application/octet-stream".to_string(),
+                filename: "empty.bin".to_string(),
+                is_photo: false,
+                photo_thumb_size: String::new(),
+            })
+            .await;
+
+        // 3. Empty page -> UnexpectedEof guard
+        state
+            .stream_engine
+            .put_media_meta(MediaStreamMeta {
+                chat_id: 10,
+                message_id: 3,
+                dc_id: 2,
+                doc_id: 1003,
+                access_hash: 1,
+                file_reference: vec![1],
+                size_bytes: 32,
+                mime_type: "video/mp4".to_string(),
+                filename: "empty_page.mp4".to_string(),
+                is_photo: false,
+                photo_thumb_size: String::new(),
+            })
+            .await;
+        state.ram_cache.insert(
+            PageKey {
+                dc_id: 2,
+                doc_id: 1003,
+                offset: 0,
+            },
+            Bytes::new(),
+        );
+
+        // 4. Short page (5 bytes) with Range: bytes=10-19 -> in_page_start >= len UnexpectedEof guard
+        state
+            .stream_engine
+            .put_media_meta(MediaStreamMeta {
+                chat_id: 10,
+                message_id: 4,
+                dc_id: 2,
+                doc_id: 1004,
+                access_hash: 1,
+                file_reference: vec![1],
+                size_bytes: 32,
+                mime_type: "video/mp4".to_string(),
+                filename: "short_page.mp4".to_string(),
+                is_photo: false,
+                photo_thumb_size: String::new(),
+            })
+            .await;
+        state.ram_cache.insert(
+            PageKey {
+                dc_id: 2,
+                doc_id: 1004,
+                offset: 0,
+            },
+            Bytes::from_static(b"01234"),
+        );
+
+        let router = build_router(Arc::clone(&state));
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let r_full = send_raw_http(
+            port,
+            &format!(
+                "GET /stream/{stream_tok}/10/1/full.mp4 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(r_full.starts_with("HTTP/1.1 200"));
+        assert!(r_full
+            .to_ascii_lowercase()
+            .contains("cache-control: no-store"));
+        assert!(r_full.ends_with("ABCDEFGHIJKLMNOPQRSTUVWXYZ012345"));
+
+        let r_zero = send_raw_http(
+            port,
+            &format!(
+                "GET /stream/{stream_tok}/10/2/empty.bin HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(r_zero.starts_with("HTTP/1.1 200"));
+        assert!(r_zero.to_ascii_lowercase().contains("content-length: 0"));
+        assert!(r_zero.ends_with("\r\n\r\n"));
+
+        // Empty page triggers UnexpectedEof -> stream aborts cleanly without sending 32 bytes
+        let r_empty_page = send_raw_http(
+            port,
+            &format!(
+                "GET /stream/{stream_tok}/10/3/empty_page.mp4 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(
+            r_empty_page.starts_with("HTTP/1.1 200") || r_empty_page.is_empty(),
+            "unexpected empty_page response: {r_empty_page:?}"
+        );
+        if let Some((_, empty_body)) = r_empty_page.split_once("\r\n\r\n") {
+            assert!(empty_body.is_empty());
+        }
+
+        // Short page with Range: bytes=10-19 triggers UnexpectedEof without panicking
+        let r_short_page = send_raw_http(
+            port,
+            &format!(
+                "GET /stream/{stream_tok}/10/4/short_page.mp4 HTTP/1.1\r\nHost: 127.0.0.1\r\nRange: bytes=10-19\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(
+            r_short_page.starts_with("HTTP/1.1 206") || r_short_page.is_empty(),
+            "unexpected short_page response: {r_short_page:?}"
+        );
+        if let Some((_, short_body)) = r_short_page.split_once("\r\n\r\n") {
+            assert!(short_body.is_empty());
+        }
 
         srv.abort();
         let _ = std::fs::remove_dir_all(&base);

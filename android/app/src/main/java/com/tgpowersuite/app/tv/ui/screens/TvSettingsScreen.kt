@@ -152,14 +152,25 @@ fun TvSettingsScreen(
             creds.preferredPlayerPackage = if (vlc) "org.videolan.vlc" else null
         },
         onLogout = {
-            scope.launch {
-                withContext(Dispatchers.IO) {
-                    runCatching {
-                        TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrNull()?.logout(0)
+            val secondaryLoggedIn = (1..com.tgpowersuite.app.data.CredentialStore.MAX_SLOT).any { slot ->
+                creds.getAccountMetadata(slot)?.authorized == true
+            }
+            if (secondaryLoggedIn) {
+                Toast.makeText(
+                    context,
+                    "Slot 0 is the primary account. Sign out slots 1–3 before logging out slot 0.",
+                    Toast.LENGTH_LONG,
+                ).show()
+            } else {
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrNull()?.logout(0)
+                        }
+                        creds.clearAccountMetadata(0)
                     }
-                    creds.clearAccountMetadata(0)
+                    sessionVm.evaluateStartupGate()
                 }
-                sessionVm.evaluateStartupGate()
             }
         },
         onClearCache = {

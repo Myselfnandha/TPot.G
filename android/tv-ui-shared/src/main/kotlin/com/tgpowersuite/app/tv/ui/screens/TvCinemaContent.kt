@@ -74,6 +74,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -174,6 +175,14 @@ private data class CinemaYearGroup(
     val totalBytes: Long,
 )
 
+/**
+ * Platform-provided back handler hook so shared Compose UI (`tv-ui-shared`) can intercept
+ * system back presses on Android without pulling `androidx.activity` into desktop `:tv-preview`.
+ */
+val LocalTvBackHandler = compositionLocalOf<@Composable (enabled: Boolean, onBack: () -> Unit) -> Unit> {
+    { _, _ -> }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TvCinemaContent(
@@ -227,6 +236,22 @@ fun TvCinemaContent(
     var selectedSeriesTitle by remember { mutableStateOf(initialSeriesTitle) }
     var selectedSeasonNum by remember { mutableStateOf(initialSeasonNum) }
     var selectedYearLabel by remember { mutableStateOf(initialYearLabel) }
+
+    val inDrillDown = filter == TvCinemaFilter.SERIES ||
+        filter == TvCinemaFilter.MOVIES ||
+        selectedSeriesTitle != null ||
+        selectedYearLabel != null
+    LocalTvBackHandler.current(inDrillDown) {
+        selectedSeriesTitle = null
+        selectedSeasonNum = null
+        onSeriesSelectionChange(null, null)
+        selectedYearLabel = null
+        onYearSelectionChange(null)
+        if (filter != TvCinemaFilter.ALL) {
+            filter = TvCinemaFilter.ALL
+            onFilterChange(TvCinemaFilter.ALL)
+        }
+    }
 
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current

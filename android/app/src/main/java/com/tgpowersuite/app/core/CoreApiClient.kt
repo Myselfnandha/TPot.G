@@ -546,7 +546,7 @@ class CoreApiClient(
         return extractErrorPair(raw)
     }
 
-    private fun extractErrorPair(raw: String): Pair<String?, String> {
+    internal fun extractErrorPair(raw: String): Pair<String?, String> {
         if (raw.isBlank()) return null to "Empty error response"
         return runCatching {
             val obj = JSONObject(raw)
@@ -559,7 +559,7 @@ class CoreApiClient(
         }.getOrDefault(null to raw)
     }
 
-    private fun parseAccount(obj: JSONObject): CoreAccount = CoreAccount(
+    internal fun parseAccount(obj: JSONObject): CoreAccount = CoreAccount(
         slot = obj.optSafeInt("slot", 0),
         connected = obj.optBoolean("connected", false),
         authorized = obj.optBoolean("authorized", false),
@@ -571,7 +571,7 @@ class CoreApiClient(
         hasSavedSession = obj.optBoolean("has_saved_session", false),
     )
 
-    private fun parseSignInResponse(obj: JSONObject): AuthSignInResponse = AuthSignInResponse(
+    internal fun parseSignInResponse(obj: JSONObject): AuthSignInResponse = AuthSignInResponse(
         status = obj.optSafeString("status", ""),
         hint = obj.optNullableString("hint"),
         userId = obj.optSafeLong("user_id", 0L),
@@ -581,7 +581,7 @@ class CoreApiClient(
         isPremium = obj.optBoolean("is_premium", false),
     )
 
-    private fun parseQrLoginResponse(obj: JSONObject): QrLoginResponse = QrLoginResponse(
+    internal fun parseQrLoginResponse(obj: JSONObject): QrLoginResponse = QrLoginResponse(
         status = obj.optSafeString("status", ""),
         loginTokenId = obj.optNullableString("login_token_id"),
         url = obj.optNullableString("url"),
@@ -594,7 +594,7 @@ class CoreApiClient(
         isPremium = obj.optBoolean("is_premium", false),
     )
 
-    private fun parseMessage(obj: JSONObject, fallbackChatId: Long): CoreMessage {
+    internal fun parseMessage(obj: JSONObject, fallbackChatId: Long): CoreMessage {
         val linksArr = obj.optJSONArray("links")
         val links = if (linksArr != null) {
             List(linksArr.length()) { i -> linksArr.optString(i, "") }
@@ -632,7 +632,7 @@ class CoreApiClient(
         )
     }
 
-    private fun parseTask(obj: JSONObject): CoreTask = CoreTask(
+    internal fun parseTask(obj: JSONObject): CoreTask = CoreTask(
         taskId = obj.optSafeString("task_id", ""),
         kind = obj.optSafeString("kind", "upload"),
         status = obj.optSafeString("status", "pending"),
@@ -645,23 +645,23 @@ class CoreApiClient(
     private fun encodeQuery(value: String): String =
         URLEncoder.encode(value, StandardCharsets.UTF_8.name())
 
-    private fun JSONObject.optNullableString(key: String): String? =
+    internal fun JSONObject.optNullableString(key: String): String? =
         if (!has(key) || isNull(key)) null else optString(key).takeIf { it.isNotEmpty() }
 
-    private fun JSONObject.optSafeString(key: String, fallback: String): String =
+    internal fun JSONObject.optSafeString(key: String, fallback: String): String =
         if (!has(key) || isNull(key)) fallback else optString(key, fallback)
 
-    private fun JSONObject.optSafeLong(key: String, fallback: Long): Long =
+    internal fun JSONObject.optSafeLong(key: String, fallback: Long): Long =
         if (!has(key) || isNull(key)) fallback else optLong(key, fallback)
 
-    private fun JSONObject.optSafeInt(key: String, fallback: Int): Int =
+    internal fun JSONObject.optSafeInt(key: String, fallback: Int): Int =
         if (!has(key) || isNull(key)) fallback else optInt(key, fallback)
 
-    private fun JSONObject.optSafeDouble(key: String, fallback: Double): Double =
+    internal fun JSONObject.optSafeDouble(key: String, fallback: Double): Double =
         if (!has(key) || isNull(key)) fallback else optDouble(key, fallback)
 
     companion object {
-        private fun normalizeLanBaseUrl(rawUrl: String): String {
+        internal fun normalizeLanBaseUrl(rawUrl: String): String {
             val trimmed = rawUrl.trim().trimEnd('/')
             if (trimmed.isEmpty()) return ""
             return if (trimmed.startsWith("http://", ignoreCase = true) ||
@@ -796,7 +796,7 @@ class CoreApiClient(
             }
         }
 
-        private fun parseBackendLibraryItem(obj: JSONObject): BackendLibraryItem {
+        internal fun parseBackendLibraryItem(obj: JSONObject): BackendLibraryItem {
             val chatId = when (val rawChat = obj.opt("chat_id")) {
                 is Number -> rawChat.toLong()
                 is String -> rawChat.toLongOrNull() ?: 0L
