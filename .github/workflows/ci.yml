@@ -614,7 +614,8 @@ jobs:
       - working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew ${{ matrix.gradle_tasks }} -PVERSION_CODE=${{ github.run_number }} --no-daemon
+          VER="${{ needs.resolve-version.outputs.version }}"
+          ./gradlew ${{ matrix.gradle_tasks }} -PVERSION_CODE=${{ github.run_number }} -PVERSION_NAME="${VER}" --no-daemon
       - run: |
           set -euo pipefail
           APK_PATH="${{ matrix.apk_path }}"
