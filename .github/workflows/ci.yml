@@ -206,6 +206,13 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /usr/local/lib/android/sdk/platforms/android-35
+            /usr/local/lib/android/sdk/build-tools/35.0.0
+            /usr/local/lib/android/sdk/ndk/28.2.13676358
+          key: android-sdk-ndk-35-28-${{ runner.os }}
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0 ndk;28.2.13676358'
@@ -220,6 +227,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: android/tg_core_rust
+          cache-on-failure: true
       - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2
         with:
           tool: cargo-ndk
@@ -235,7 +243,7 @@ jobs:
       - working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew :app:testPhoneDebugUnitTest --build-cache --no-daemon
+          ./gradlew :app:testPhoneDebugUnitTest --parallel --max-workers=4 --build-cache --no-daemon -Dorg.gradle.jvmargs="-Xmx4g -XX:+UseParallelGC"
 
   security-scan:
     name: Secret & Hygiene Scan
@@ -553,12 +561,28 @@ jobs:
           if-no-files-found: error
 
   build-android-jni:
-    name: Build Android Rust JNI (Universal ABIs)
+    name: Build Android Rust JNI (${{ matrix.group }})
     needs: [resolve-version]
     if: (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'release')) && needs.resolve-version.outputs.build_android == 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: arm
+            targets: "aarch64-linux-android, armv7-linux-androideabi"
+            ndk_args: "-t arm64-v8a -t armeabi-v7a"
+            run_checks: "true"
+          - group: x86
+            targets: "x86_64-linux-android, i686-linux-android"
+            ndk_args: "-t x86_64 -t x86"
+            run_checks: "false"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /usr/local/lib/android/sdk/ndk/28.2.13676358
+          key: android-ndk-28.2.13676358-${{ runner.os }}
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           packages: 'ndk;28.2.13676358'
@@ -569,24 +593,26 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           components: clippy, rustfmt
-          targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android, i686-linux-android
+          targets: ${{ matrix.targets }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: android/tg_core_rust
-          key: android-universal
+          key: android-${{ matrix.group }}
           cache-on-failure: true
       - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2
         with:
           tool: cargo-ndk
       - working-directory: android/tg_core_rust
         run: |
-          cargo fmt --check
-          cargo clippy --all-targets -- -D warnings
-          cargo test --locked
-          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -t x86 -P 26 -o ../app/src/main/jniLibs build --release
+          if [ "${{ matrix.run_checks }}" = "true" ]; then
+            cargo fmt --check
+            cargo clippy --all-targets -- -D warnings
+            cargo test --locked
+          fi
+          cargo ndk ${{ matrix.ndk_args }} -P 26 -o ../app/src/main/jniLibs build --release
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-android-jni-universal
+          name: release-android-jni-${{ matrix.group }}
           path: android/app/src/main/jniLibs/
           if-no-files-found: error
           retention-days: 1
@@ -600,8 +626,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release-android-jni-universal
+          pattern: release-android-jni-*
           path: android/app/src/main/jniLibs/
+          merge-multiple: true
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: 'temurin'
@@ -664,7 +691,7 @@ jobs:
         run: |
           chmod +x gradlew
           VER="${{ needs.resolve-version.outputs.ver }}"
-          ./gradlew :app:testPhoneDebugUnitTest :app:assemblePhoneRelease :app:assembleTvRelease -PTPOT_ABI=arm64-v8a,armeabi-v7a,x86_64,x86 -PVERSION_CODE=${{ github.run_number }} -PVERSION_NAME="${VER}" --build-cache --no-daemon
+          ./gradlew :app:testPhoneDebugUnitTest :app:assemblePhoneRelease :app:assembleTvRelease -PTPOT_ABI=arm64-v8a,armeabi-v7a,x86_64,x86 -PVERSION_CODE=${{ github.run_number }} -PVERSION_NAME="${VER}" --parallel --max-workers=4 --build-cache --no-daemon -Dorg.gradle.jvmargs="-Xmx4g -XX:+UseParallelGC"
       - run: |
           set -euo pipefail
           VER="${{ needs.resolve-version.outputs.ver }}"
