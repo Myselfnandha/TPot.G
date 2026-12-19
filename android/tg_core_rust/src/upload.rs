@@ -1,7 +1,6 @@
 use grammers_client::media::{Attribute, Uploaded};
 use grammers_client::message::InputMessage;
 use grammers_client::Client;
-use grammers_session::types::PeerId;
 use grammers_tl_types as tl;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -192,12 +191,7 @@ impl UploadEngine {
             .await
             .ok_or_else(|| "Primary account disconnected".to_string())?;
 
-        let peer_id = PeerId::from_bot_api_dialog_id(chat_id)
-            .ok_or_else(|| format!("Invalid chat_id: {chat_id}"))?;
-        let peer_ref = slot0
-            .resolve_cached_peer_ref(chat_id)
-            .await?
-            .unwrap_or_else(|| peer_id.to_ambient_ref());
+        let peer_ref = slot0.resolve_peer_ref_with_dialogs(chat_id).await?;
 
         let file_id = random_i64();
         let part_size = CHUNK_PAGE_SIZE as u64;

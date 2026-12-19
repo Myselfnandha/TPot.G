@@ -771,7 +771,7 @@ fun TvSettingsContent(
                                             onMultiAccountChange(true)
                                             onSaveCompletedChange(false)
                                             onSelectPlayer(false)
-                                            onToggleAutoTimeTheme(false)
+                                            onToggleAutoTimeTheme(true)
                                             onSelectDayTheme(TPotThemeMode.LIGHT)
                                             onSelectNightTheme(TPotThemeMode.CYBER_EMERALD)
                                             onSelectTheme(TPotThemeMode.CYBER_EMERALD)

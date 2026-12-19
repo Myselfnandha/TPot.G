@@ -259,7 +259,7 @@ fun TvCinemaScreen(
                         TvPlayerRequest(
                             title = item.title,
                             streamUrl = stream.url,
-                            chatId = msg.chatId,
+                            chatId = effectiveChatId,
                             messageId = msg.messageId,
                             durationSec = media.durationSecs,
                             resumePositionMs = resumeMs,

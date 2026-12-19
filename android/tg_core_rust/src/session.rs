@@ -671,6 +671,45 @@ impl SlotEntry {
     pub async fn resolve_cached_peer_ref(&self, chat_id: i64) -> Result<Option<PeerRef>, String> {
         resolve_session_peer_ref(&self.session, chat_id).await
     }
+
+    pub async fn resolve_peer_ref_with_dialogs(&self, chat_id: i64) -> Result<PeerRef, String> {
+        let peer_id = PeerId::from_bot_api_dialog_id(chat_id)
+            .ok_or_else(|| format!("Invalid chat_id: {chat_id}"))?;
+        if let Some(r) = self.resolve_cached_peer_ref(chat_id).await? {
+            return Ok(r);
+        }
+
+        let mut iter = self.express_client.iter_dialogs();
+        while let Some(d) = iter
+            .next()
+            .await
+            .map_err(|e| format!("Failed to iterate dialogs: {e}"))?
+        {
+            if d.peer_id() == peer_id {
+                return Ok(d.peer_ref());
+            }
+        }
+
+        if let Ok(Some(r)) = self.session.peer_ref(peer_id).await {
+            return Ok(r);
+        }
+        if self.self_user_id().await == Some(chat_id) {
+            if let Ok(Some(r)) = self.session.peer_ref(PeerId::self_user()).await {
+                return Ok(r);
+            }
+            return Ok(PeerId::self_user().to_ambient_ref());
+        }
+        Ok(peer_id.to_ambient_ref())
+    }
+}
+
+pub(crate) fn normalize_peer_ref_for_messages(chat_id: i64, peer_ref: PeerRef) -> PeerRef {
+    if peer_ref.id == PeerId::self_user() {
+        if let Some(peer_id) = PeerId::from_bot_api_dialog_id(chat_id) {
+            return peer_id.to_ambient_ref();
+        }
+    }
+    peer_ref
 }
 
 pub async fn resolve_session_peer_ref(

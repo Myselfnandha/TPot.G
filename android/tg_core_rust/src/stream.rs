@@ -1,6 +1,5 @@
 use bytes::Bytes;
 use grammers_client::Client;
-use grammers_session::types::PeerId;
 use grammers_session::Session;
 use grammers_tl_types as tl;
 use std::collections::HashMap;
@@ -52,7 +51,7 @@ pub struct StreamEngine {
     dc_auth_states: Arc<RwLock<HashMap<DcAuthKey, DcAuthState>>>,
     media_meta: RwLock<HashMap<(i64, i32), MediaStreamMeta>>,
     refresh_locks: RwLock<RefreshLockMap>,
-    in_flight: Mutex<HashMap<PageKey, PageFetchWatch>>,
+    in_flight: Arc<Mutex<HashMap<PageKey, PageFetchWatch>>>,
     bulk_semaphore: Arc<Semaphore>,
     per_account_limit: usize,
     account_semaphores: RwLock<AccountSemaphoreMap>,
@@ -76,22 +75,29 @@ fn retry_backoff_duration(retry_round: usize) -> std::time::Duration {
     std::time::Duration::from_millis(250u64.saturating_mul(1u64 << retry_round.min(3)))
 }
 
-async fn resolve_session_or_self_peer_ref(
-    session: &crate::session::FileSession,
-    self_user_id: Option<i64>,
-    chat_id: i64,
-    peer_id: PeerId,
-) -> Result<grammers_session::types::PeerRef, String> {
-    if let Some(r) = crate::session::resolve_session_peer_ref(session, chat_id).await? {
-        return Ok(r);
-    }
-    if self_user_id == Some(chat_id) {
-        if let Ok(Some(r)) = session.peer_ref(PeerId::self_user()).await {
-            return Ok(r);
+struct InFlightGuard {
+    in_flight: Arc<Mutex<HashMap<PageKey, PageFetchWatch>>>,
+    key: PageKey,
+    tx: Option<watch::Sender<Option<Result<Bytes, String>>>>,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(Some(Err("in-flight page fetch cancelled".to_string())));
         }
-        return Ok(PeerId::self_user().to_ambient_ref());
+        if let Ok(mut map) = self.in_flight.try_lock() {
+            map.remove(&self.key);
+        } else {
+            let in_flight = Arc::clone(&self.in_flight);
+            let key = self.key;
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    in_flight.lock().await.remove(&key);
+                });
+            }
+        }
     }
-    Ok(peer_id.to_ambient_ref())
 }
 
 impl StreamEngine {
@@ -117,7 +123,7 @@ impl StreamEngine {
             dc_auth_states: Arc::new(RwLock::new(HashMap::new())),
             media_meta: RwLock::new(HashMap::new()),
             refresh_locks: RwLock::new(HashMap::new()),
-            in_flight: Mutex::new(HashMap::new()),
+            in_flight: Arc::new(Mutex::new(HashMap::new())),
             bulk_semaphore: Arc::new(Semaphore::new(max_bulk_connections.max(1))),
             per_account_limit: per_account_limit.max(1),
             account_semaphores: RwLock::new(HashMap::new()),
@@ -419,6 +425,25 @@ impl StreamEngine {
         page_offset: i64,
         is_express: bool,
     ) -> Result<Bytes, String> {
+        let pool = Arc::clone(pool);
+        let meta_for_fetch = meta.clone();
+        self.fetch_page_with(meta, page_offset, move || async move {
+            self.fetch_page_from_telegram(&pool, &meta_for_fetch, page_offset, is_express)
+                .await
+        })
+        .await
+    }
+
+    async fn fetch_page_with<F, Fut>(
+        &self,
+        meta: &MediaStreamMeta,
+        page_offset: i64,
+        fetcher: F,
+    ) -> Result<Bytes, String>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<Bytes, String>>,
+    {
         let key = PageKey {
             dc_id: meta.dc_id,
             doc_id: meta.doc_id,
@@ -440,7 +465,7 @@ impl StreamEngine {
         }
 
         // Single-flight deduplication for concurrent requests to the same page
-        let (tx, mut rx) = {
+        let mut guard = {
             let mut map = self.in_flight.lock().await;
             if let Some(existing) = map.get(&key) {
                 let mut existing_rx = existing.clone();
@@ -455,13 +480,15 @@ impl StreamEngine {
                 }
             }
             let (tx, rx) = watch::channel(None);
-            map.insert(key, rx.clone());
-            (tx, rx)
+            map.insert(key, rx);
+            InFlightGuard {
+                in_flight: Arc::clone(&self.in_flight),
+                key,
+                tx: Some(tx),
+            }
         };
 
-        let result = self
-            .fetch_page_from_telegram(pool, meta, page_offset, is_express)
-            .await;
+        let result = fetcher().await;
 
         if let Ok(ref data) = result {
             self.ram_cache.insert(key, data.clone());
@@ -469,9 +496,11 @@ impl StreamEngine {
                 .put_chunk(meta.dc_id, meta.doc_id, page_offset, data);
         }
 
-        let _ = tx.send(Some(result.clone()));
+        if let Some(tx) = guard.tx.take() {
+            let _ = tx.send(Some(result.clone()));
+        }
         self.in_flight.lock().await.remove(&key);
-        let _ = &mut rx;
+        drop(guard);
         result
     }
 
@@ -730,12 +759,10 @@ impl StreamEngine {
             .primary_slot()
             .await
             .ok_or_else(|| "Primary account not connected".to_string())?;
-        let peer_id = PeerId::from_bot_api_dialog_id(chat_id)
-            .ok_or_else(|| format!("Invalid chat_id: {chat_id}"))?;
-        let self_user_id = slot0.self_user_id().await;
-        let peer_ref =
-            resolve_session_or_self_peer_ref(&slot0.session, self_user_id, chat_id, peer_id)
-                .await?;
+        let peer_ref = crate::session::normalize_peer_ref_for_messages(
+            chat_id,
+            slot0.resolve_peer_ref_with_dialogs(chat_id).await?,
+        );
         let msgs = slot0
             .express_client
             .get_messages_by_id(peer_ref, &[message_id])
@@ -1091,39 +1118,59 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_resolve_refresh_peer_ref_uncached_self_user() {
-        let dir = std::env::temp_dir().join(format!(
-            "tg_stream_self_peer_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("slot0.session");
-        let key = Arc::new(crate::session::SessionKey::new([0x33u8; 32]));
-        let sess = crate::session::FileSession::new_staged(path, key);
+    async fn test_fetch_page_cancellation_cleans_in_flight() {
+        let engine = test_engine(4, 4);
+        let meta = MediaStreamMeta {
+            chat_id: 1001,
+            message_id: 42,
+            dc_id: 2,
+            doc_id: 999_001,
+            access_hash: 123,
+            file_reference: vec![1, 2, 3],
+            size_bytes: 1024,
+            mime_type: "video/mp4".to_string(),
+            filename: "video.mp4".to_string(),
+            is_photo: false,
+            photo_thumb_size: String::new(),
+        };
 
+        // Cancel first fetch mid-flight (simulating VLC disconnect / seek)
+        let timed_out = tokio::time::timeout(
+            std::time::Duration::from_millis(30),
+            engine.fetch_page_with(&meta, 0, || async {
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                Ok(Bytes::from_static(b"late"))
+            }),
+        )
+        .await;
+        assert!(timed_out.is_err(), "first fetch should be cancelled");
+        assert!(
+            engine.in_flight.lock().await.is_empty(),
+            "Drop guard must remove cancelled key from in_flight"
+        );
+
+        // Subsequent fetch for the same PageKey must succeed cleanly
+        let second = engine
+            .fetch_page_with(&meta, 0, || async { Ok(Bytes::from_static(b"fresh-page")) })
+            .await
+            .expect("subsequent fetch must not be poisoned by cancelled in_flight");
+        assert_eq!(second, Bytes::from_static(b"fresh-page"));
+    }
+
+    #[test]
+    fn test_normalize_peer_ref_for_messages_avoids_self_user() {
+        use grammers_session::types::PeerId;
         let self_id = 6_161_427_514_i64;
-        let peer_id = PeerId::from_bot_api_dialog_id(self_id).unwrap();
+        let self_ref = PeerId::self_user().to_ambient_ref();
+        let normalized = crate::session::normalize_peer_ref_for_messages(self_id, self_ref);
+        assert_eq!(normalized.id, PeerId::user(self_id).unwrap());
+        assert_ne!(normalized.id, PeerId::self_user());
 
-        // Uncached Saved Messages must fall back to PeerId::self_user()
-        let resolved_self =
-            resolve_session_or_self_peer_ref(&sess, Some(self_id), self_id, peer_id)
-                .await
-                .unwrap();
-        assert_eq!(resolved_self.id, PeerId::self_user());
-
-        // Uncached non-self user falls back to ambient peer_id
         let other_id = 123_456_789_i64;
-        let other_peer_id = PeerId::from_bot_api_dialog_id(other_id).unwrap();
-        let resolved_other =
-            resolve_session_or_self_peer_ref(&sess, Some(self_id), other_id, other_peer_id)
-                .await
-                .unwrap();
-        assert_eq!(resolved_other.id, other_peer_id);
-
-        let _ = std::fs::remove_dir_all(&dir);
+        let other_ref = PeerId::from_bot_api_dialog_id(other_id)
+            .unwrap()
+            .to_ambient_ref();
+        let unchanged = crate::session::normalize_peer_ref_for_messages(other_id, other_ref);
+        assert_eq!(unchanged.id, other_ref.id);
     }
 }

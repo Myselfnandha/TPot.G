@@ -93,7 +93,9 @@ class TvMainActivity : ComponentActivity() {
             )
         }
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
-        sessionVm.evaluateStartupGate()
+        if (sessionVm.gateState.value !is GateState.Ready) {
+            sessionVm.evaluateStartupGate()
+        }
 
         setContent {
             val updateScope = rememberCoroutineScope()
@@ -135,6 +137,7 @@ class TvMainActivity : ComponentActivity() {
             var playerRequest by rememberSaveable(stateSaver = TvPlayerRequestSaver) {
                 mutableStateOf<TvPlayerRequest?>(null)
             }
+            var needsStreamRefresh by remember { mutableStateOf(playerRequest != null) }
             var failedCount by remember { mutableIntStateOf(0) }
 
             LaunchedEffect(svcState.activeTransfers.size) {
@@ -322,7 +325,26 @@ class TvMainActivity : ComponentActivity() {
                         )
                     }
 
-                    if (activePlayer != null) {
+                    LaunchedEffect(gateState, needsStreamRefresh, activePlayer?.chatId, activePlayer?.messageId) {
+                        if (gateState is GateState.Ready && needsStreamRefresh && activePlayer != null) {
+                            val req = activePlayer
+                            val refreshedUrl = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = true).getOrNull()
+                                    api?.getStreamUrl(
+                                        chatId = req.chatId,
+                                        messageId = req.messageId,
+                                        filename = req.title,
+                                    )?.url
+                                }.getOrNull()
+                            }
+                            if (!refreshedUrl.isNullOrBlank() && refreshedUrl != req.streamUrl) {
+                                playerRequest = req.copy(streamUrl = refreshedUrl)
+                            }
+                            needsStreamRefresh = false
+                        }
+                    }
+                    if (gateState is GateState.Ready && activePlayer != null && !needsStreamRefresh) {
                         TvPlayerScreen(
                             request = activePlayer,
                             onClose = { playerRequest = null },

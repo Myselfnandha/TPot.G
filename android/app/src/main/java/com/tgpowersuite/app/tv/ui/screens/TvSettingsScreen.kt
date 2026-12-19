@@ -15,6 +15,7 @@ import com.tgpowersuite.app.core.TelemetryClient
 import com.tgpowersuite.app.tv.ui.theme.TPotThemeMode
 import com.tgpowersuite.app.ui.MainSessionViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -43,6 +44,27 @@ fun TvSettingsScreen(
     var updateStatusText by remember { mutableStateOf("Tap Check for updates") }
     var pendingRelease by remember { mutableStateOf<AppUpdater.ReleaseInfo?>(null) }
     var updateDownloadPct by remember { mutableStateOf<Int?>(null) }
+    var updateCheckJob by remember { mutableStateOf<Job?>(null) }
+
+    fun triggerUpdateCheck() {
+        updateCheckJob?.cancel()
+        updateCheckJob = scope.launch {
+            updateStatusText = "Checking GitHub Releases..."
+            when (val res = AppUpdater.checkForUpdates(context)) {
+                is AppUpdater.UpdateCheckResult.UpdateAvailable -> {
+                    pendingRelease = res.release
+                    updateStatusText = "Update ${res.release.tagName} available"
+                }
+                is AppUpdater.UpdateCheckResult.UpToDate -> {
+                    pendingRelease = null
+                    updateStatusText = "Up to date (latest ${res.latestTag ?: res.currentVersion})"
+                }
+                is AppUpdater.UpdateCheckResult.Error -> {
+                    updateStatusText = res.message
+                }
+            }
+        }
+    }
     val slot0 = creds.getAccountMetadata(0)
     val accountSummary = if (slot0 != null) {
         "${slot0.name} (${slot0.username?.let { "@$it" } ?: slot0.phone ?: "Authorized"})"
@@ -87,66 +109,19 @@ fun TvSettingsScreen(
         onToggleMinorUpdates = { enabled ->
             minorUpdatesEnabled = enabled
             AppUpdater.setMinorUpdatesEnabled(context, enabled)
-            scope.launch {
-                updateStatusText = "Checking GitHub Releases..."
-                when (val res = AppUpdater.checkForUpdates(context)) {
-                    is AppUpdater.UpdateCheckResult.UpdateAvailable -> {
-                        pendingRelease = res.release
-                        updateStatusText = "Update ${res.release.tagName} available"
-                    }
-                    is AppUpdater.UpdateCheckResult.UpToDate -> {
-                        pendingRelease = null
-                        updateStatusText = "Up to date (latest ${res.latestTag ?: res.currentVersion})"
-                    }
-                    is AppUpdater.UpdateCheckResult.Error -> {
-                        updateStatusText = res.message
-                    }
-                }
-            }
+            triggerUpdateCheck()
         },
         onToggleBetaUpdates = { enabled ->
             betaUpdatesEnabled = enabled
             AppUpdater.setBetaUpdatesEnabled(context, enabled)
-            scope.launch {
-                updateStatusText = "Checking GitHub Releases..."
-                when (val res = AppUpdater.checkForUpdates(context)) {
-                    is AppUpdater.UpdateCheckResult.UpdateAvailable -> {
-                        pendingRelease = res.release
-                        updateStatusText = "Update ${res.release.tagName} available"
-                    }
-                    is AppUpdater.UpdateCheckResult.UpToDate -> {
-                        pendingRelease = null
-                        updateStatusText = "Up to date (latest ${res.latestTag ?: res.currentVersion})"
-                    }
-                    is AppUpdater.UpdateCheckResult.Error -> {
-                        updateStatusText = res.message
-                    }
-                }
-            }
+            triggerUpdateCheck()
         },
         telemetryEnabled = telemetryEnabled,
         onToggleTelemetry = { enabled ->
             telemetryEnabled = enabled
             TelemetryClient.setEnabled(context, enabled)
         },
-        onCheckForUpdates = {
-            scope.launch {
-                updateStatusText = "Checking GitHub Releases..."
-                when (val res = AppUpdater.checkForUpdates(context)) {
-                    is AppUpdater.UpdateCheckResult.UpdateAvailable -> {
-                        pendingRelease = res.release
-                        updateStatusText = "Update ${res.release.tagName} available"
-                    }
-                    is AppUpdater.UpdateCheckResult.UpToDate -> {
-                        pendingRelease = null
-                        updateStatusText = "Up to date (latest ${res.latestTag ?: res.currentVersion})"
-                    }
-                    is AppUpdater.UpdateCheckResult.Error -> {
-                        updateStatusText = res.message
-                    }
-                }
-            }
-        },
+        onCheckForUpdates = { triggerUpdateCheck() },
         onDownloadAndInstallUpdate = {
             val rel = pendingRelease ?: return@TvSettingsContent
             scope.launch {

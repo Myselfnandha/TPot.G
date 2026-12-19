@@ -14,7 +14,7 @@ use grammers_client::message::InputMessage;
 use grammers_client::peer::Peer;
 use grammers_client::{Client, SignInError};
 use grammers_mtsender::SenderPool;
-use grammers_session::types::{PeerId, PeerRef};
+use grammers_session::types::PeerRef;
 use grammers_session::Session;
 use grammers_tl_types as tl;
 use percent_encoding::{utf8_percent_encode, AsciiSet, CONTROLS};
@@ -1135,8 +1135,11 @@ async fn dialogs_handler(
         .filter(|s| !s.is_empty())
         .map(|s| s.to_lowercase());
 
-    let fetch_cap = if filter_q.is_some() { 300 } else { limit };
-    let mut iter = client.iter_dialogs().limit(fetch_cap);
+    let mut iter = if filter_q.is_some() {
+        client.iter_dialogs()
+    } else {
+        client.iter_dialogs().limit(limit)
+    };
     let mut dialogs = Vec::new();
 
     while let Some(dialog) = iter
@@ -1229,29 +1232,23 @@ async fn resolve_peer_ref(
             "Slot 0 primary account not connected",
         )
     })?;
-    let peer_id = PeerId::from_bot_api_dialog_id(chat_id).ok_or_else(|| {
-        api_err(
-            StatusCode::BAD_REQUEST,
-            "INVALID_CHAT_ID",
-            format!("Invalid chat_id: {chat_id}"),
-        )
-    })?;
-    if let Ok(Some(r)) = slot0.resolve_cached_peer_ref(chat_id).await {
-        return Ok((slot0, r));
-    }
-
-    // Warm peer cache from dialogs once if not yet cached in session
-    let mut iter = slot0.express_client.iter_dialogs().limit(150);
-    while let Ok(Some(d)) = iter.next().await {
-        if d.peer_id() == peer_id {
-            return Ok((slot0, d.peer_ref()));
-        }
-    }
-
-    if let Ok(Some(r)) = slot0.session.peer_ref(peer_id).await {
-        return Ok((slot0, r));
-    }
-    Ok((slot0, peer_id.to_ambient_ref()))
+    let peer_ref = slot0
+        .resolve_peer_ref_with_dialogs(chat_id)
+        .await
+        .map_err(|e| {
+            let status = if e.starts_with("Invalid chat_id:") {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+            let code = if status == StatusCode::BAD_REQUEST {
+                "INVALID_CHAT_ID"
+            } else {
+                "RESOLVE_PEER_FAILED"
+            };
+            api_err(status, code, e)
+        })?;
+    Ok((slot0, peer_ref))
 }
 
 #[derive(Deserialize)]
@@ -1687,26 +1684,47 @@ async fn send_message_handler(
     })))
 }
 
-async fn download_photo_size_bytes(client: &Client, thumb: &PhotoSize) -> Option<Vec<u8>> {
+fn detect_thumb_mime(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        "image/webp"
+    } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "image/png"
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        "image/gif"
+    } else {
+        "image/jpeg"
+    }
+}
+
+async fn download_photo_size_bytes(
+    client: &Client,
+    thumb: &PhotoSize,
+) -> Result<Option<Vec<u8>>, String> {
     if let Some(data) = thumb.to_data() {
         if !data.is_empty() {
-            return Some(data);
+            return Ok(Some(data));
         }
     }
     if thumb.to_raw_input_location().is_some() {
         let mut dl = client.iter_download(thumb);
         let mut out = Vec::new();
-        while let Ok(Some(chunk)) = dl.next().await {
-            out.extend_from_slice(&chunk);
-            if out.len() > 2 * 1024 * 1024 {
-                break;
+        loop {
+            match dl.next().await {
+                Ok(Some(chunk)) => {
+                    out.extend_from_slice(&chunk);
+                    if out.len() > 2 * 1024 * 1024 {
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(e) => return Err(format!("thumb download failed: {e}")),
             }
         }
         if !out.is_empty() {
-            return Some(out);
+            return Ok(Some(out));
         }
     }
-    None
+    Ok(None)
 }
 
 async fn thumb_handler(
@@ -1714,9 +1732,10 @@ async fn thumb_handler(
     AxumPath((chat_id, message_id)): AxumPath<(i64, i32)>,
 ) -> Result<Response, ApiError> {
     if let Some(cached) = state.disk_cache.get_thumb(chat_id, message_id) {
+        let mime = detect_thumb_mime(&cached);
         return Response::builder()
             .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, "image/jpeg")
+            .header(header::CONTENT_TYPE, mime)
             .header(header::CONTENT_LENGTH, cached.len().to_string())
             .header(header::CACHE_CONTROL, "max-age=86400")
             .body(Body::from(cached))
@@ -1724,6 +1743,7 @@ async fn thumb_handler(
     }
 
     let (slot0, peer_ref) = resolve_peer_ref(&state, chat_id).await?;
+    let peer_ref = crate::session::normalize_peer_ref_for_messages(chat_id, peer_ref);
     let msgs = slot0
         .express_client
         .get_messages_by_id(peer_ref, &[message_id])
@@ -1751,30 +1771,50 @@ async fn thumb_handler(
         ));
     }
 
-    // Prefer medium downloadable thumb ("m", "x", "s") or cached, fallback to stripped
-    let mut downloadable: Vec<&PhotoSize> = thumbs
+    // Prefer medium downloadable thumb ("m", "x", "s") or cached, then try all remaining downloadable sizes
+    let mut downloadable: Vec<(usize, &PhotoSize)> = thumbs
         .iter()
-        .filter(|t| {
+        .enumerate()
+        .filter(|(_, t)| {
             matches!(
                 t,
                 PhotoSize::Size(_) | PhotoSize::Progressive(_) | PhotoSize::Cached(_)
             )
         })
         .collect();
-    downloadable.sort_by_key(|t| t.size());
+    downloadable.sort_by_key(|(_, t)| t.size());
 
-    let preferred = downloadable
+    let preferred_idx = downloadable
         .iter()
-        .find(|t| {
+        .position(|(_, t)| {
             let pt = t.photo_type();
             pt == "m" || pt == "x"
         })
-        .copied()
-        .or_else(|| downloadable.last().copied());
+        .or_else(|| downloadable.len().checked_sub(1));
+
+    let mut ordered_candidates: Vec<&PhotoSize> = Vec::with_capacity(downloadable.len());
+    if let Some(p_idx) = preferred_idx {
+        ordered_candidates.push(downloadable[p_idx].1);
+        for (i, (_, t)) in downloadable.iter().enumerate().rev() {
+            if i != p_idx {
+                ordered_candidates.push(*t);
+            }
+        }
+    }
 
     let mut thumb_bytes = None;
-    if let Some(pref) = preferred {
-        thumb_bytes = download_photo_size_bytes(&slot0.express_client, pref).await;
+    let mut last_dl_err: Option<String> = None;
+    for candidate in ordered_candidates {
+        match download_photo_size_bytes(&slot0.express_client, candidate).await {
+            Ok(Some(bytes)) => {
+                thumb_bytes = Some(bytes);
+                break;
+            }
+            Ok(None) => {}
+            Err(e) => {
+                last_dl_err = Some(e);
+            }
+        }
     }
     if thumb_bytes.is_none() {
         for t in &thumbs {
@@ -1788,17 +1828,15 @@ async fn thumb_handler(
     }
 
     let bytes = thumb_bytes.ok_or_else(|| {
-        api_err(
-            StatusCode::NOT_FOUND,
-            "THUMB_UNAVAILABLE",
-            "Failed to load thumbnail",
-        )
+        let msg = last_dl_err.unwrap_or_else(|| "Failed to load thumbnail".to_string());
+        api_err(StatusCode::NOT_FOUND, "THUMB_UNAVAILABLE", msg)
     })?;
     state.disk_cache.put_thumb(chat_id, message_id, &bytes);
+    let mime = detect_thumb_mime(&bytes);
 
     Response::builder()
         .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "image/jpeg")
+        .header(header::CONTENT_TYPE, mime)
         .header(header::CONTENT_LENGTH, bytes.len().to_string())
         .header(header::CACHE_CONTROL, "max-age=86400")
         .body(Body::from(bytes))
@@ -1901,6 +1939,7 @@ async fn ensure_media_meta(
     }
 
     let (slot0, peer_ref) = resolve_peer_ref(state, chat_id).await?;
+    let peer_ref = crate::session::normalize_peer_ref_for_messages(chat_id, peer_ref);
     let msgs = slot0
         .express_client
         .get_messages_by_id(peer_ref, &[message_id])
@@ -2048,12 +2087,27 @@ async fn stream_proxy_handler(
             .map_err(std::io::Error::other)?;
 
         if page_bytes.is_empty() {
-            return Ok(None);
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                format!(
+                    "Empty page returned at offset {} before stream end {}",
+                    st.cur, st.end
+                ),
+            ));
         }
 
         let in_page_start = (st.cur - page_offset) as usize;
         if in_page_start >= page_bytes.len() {
-            return Ok(None);
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                format!(
+                    "Short page ({} bytes) at page_offset {} for cursor {} (end {})",
+                    page_bytes.len(),
+                    page_offset,
+                    st.cur,
+                    st.end
+                ),
+            ));
         }
         let page_end_abs = page_offset + (page_bytes.len() as u64) - 1;
         let slice_end_abs = st.end.min(page_end_abs);

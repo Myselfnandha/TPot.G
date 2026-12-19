@@ -228,7 +228,7 @@ fun TvPlayerScreen(
             }
     }
 
-    var isPlaying by remember { mutableStateOf(true) }
+    var isPlaying by remember { mutableStateOf(false) }
     var currentPosMs by remember { mutableLongStateOf(request.resumePositionMs) }
     var bufferedPosMs by remember { mutableLongStateOf(0L) }
     var totalDurationMs by remember { mutableLongStateOf((request.durationSec * 1000L).coerceAtLeast(0L)) }
@@ -349,13 +349,15 @@ fun TvPlayerScreen(
         }
     }
 
-    // Transfer D-pad focus reliably when HUD visibility changes
-    LaunchedEffect(hudVisible) {
-        withFrameNanos {}
-        if (hudVisible) {
-            runCatching { playPauseFocus.requestFocus() }
-        } else {
-            runCatching { rootFocus.requestFocus() }
+    // Transfer D-pad focus reliably when HUD visibility or track picker dialogs change
+    LaunchedEffect(hudVisible, showAudioDialog, showSubtitleDialog) {
+        if (!showAudioDialog && !showSubtitleDialog) {
+            withFrameNanos {}
+            if (hudVisible) {
+                runCatching { playPauseFocus.requestFocus() }
+            } else {
+                runCatching { rootFocus.requestFocus() }
+            }
         }
     }
 
