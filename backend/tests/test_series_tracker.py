@@ -827,3 +827,103 @@ def test_playback_history_sync_on_create_and_refresh(tmp_path):
             await tracker.stop()
 
     asyncio.run(_run())
+
+
+def test_flood_wait_backoff_jitter_cooldown_and_reset(tmp_path):
+    async def _run():
+        from telethon import errors
+        from app.services import series_tracker as st_mod
+
+        tracker = SeriesTrackerService(db_path=tmp_path / "fw.db")
+        tracker.scan_interval_secs = 300
+        try:
+            await tracker.upsert_rule(
+                title="Heart Beat",
+                last_season=3,
+                last_episode=1,
+                quality_wait_secs=0,
+                auto_save_me=False,
+                auto_download=False,
+            )
+
+            ch1 = SimpleNamespace(id=-100101, title="Channel One", username="chone")
+            ch2 = SimpleNamespace(id=-100102, title="Channel Two", username="chtwo")
+            dialogs = [
+                SimpleNamespace(entity=ch1, name="Channel One", id=-100101),
+                SimpleNamespace(entity=ch2, name="Channel Two", id=-100102),
+            ]
+            client = _make_fake_client(dialogs_data=dialogs, messages_by_chat={})
+            tracker._clients["default"] = client
+
+            fw_err = errors.FloodWaitError(request=None, capture=7)
+            client.get_messages = AsyncMock(side_effect=fw_err)
+
+            with patch.object(st_mod.random, "uniform", return_value=2.0), \
+                 patch.object(tracker, "_emit_state_update", new=AsyncMock()):
+                # First FloodWait during scan
+                res1 = await tracker.scan_now(client=client)
+                assert res1["scanned_chats"] == 1  # Aborted before hitting ch2
+                assert tracker._flood_wait_streak_by_user["default"] == 1
+                assert tracker.last_scan_stats["last_error"] == "FloodWait (7s)"
+                # Next periodic sweep delay doubles (300 -> 600)
+                assert tracker._compute_next_scan_delay() == 600.0
+                # Calling scan_now during cooldown skips API calls completely
+                calls_before = client.get_messages.await_count
+                res_cd = await tracker.scan_now(client=client)
+                assert res_cd["reason"] == "flood_wait_cooldown"
+                assert res_cd["cooldown_remaining"] > 0
+                assert client.get_messages.await_count == calls_before
+
+                # Simulate cooldown expiry -> second consecutive FloodWait escalates backoff
+                tracker._flood_wait_until_by_user["default"] = 0.0
+                await tracker.scan_now(client=client)
+                assert tracker._flood_wait_streak_by_user["default"] == 2
+                assert tracker._compute_next_scan_delay() == 1200.0
+
+                # Simulate cooldown expiry + clean sweep -> streak resets cleanly
+                tracker._flood_wait_until_by_user["default"] = 0.0
+                client.get_messages = AsyncMock(return_value=[])
+                res_ok = await tracker.scan_now(client=client)
+                assert res_ok["scanned_chats"] == 2
+                assert "default" not in tracker._flood_wait_streak_by_user
+                assert tracker._compute_next_scan_delay() == 300.0
+        finally:
+            await tracker.stop()
+
+    asyncio.run(_run())
+
+
+def test_flood_wait_during_dialog_enumeration_aborts_sweep(tmp_path):
+    async def _run():
+        from telethon import errors
+        from app.services import series_tracker as st_mod
+
+        tracker = SeriesTrackerService(db_path=tmp_path / "fw_dialogs.db")
+        tracker.scan_interval_secs = 300
+        try:
+            await tracker.upsert_rule(
+                title="Heart Beat",
+                last_season=3,
+                last_episode=1,
+                quality_wait_secs=0,
+                auto_save_me=False,
+                auto_download=False,
+            )
+
+            client = _make_fake_client(dialogs_data=[], messages_by_chat={})
+            fw_err = errors.FloodWaitError(request=None, capture=12)
+            client.get_dialogs = AsyncMock(side_effect=fw_err)
+            client.get_messages = AsyncMock(return_value=[])
+
+            with patch.object(st_mod.random, "uniform", return_value=1.5), \
+                 patch.object(tracker, "_emit_state_update", new=AsyncMock()):
+                res = await tracker.scan_now(client=client)
+                assert res["scanned_chats"] == 0
+                assert client.get_messages.await_count == 0
+                assert tracker._flood_wait_streak_by_user["default"] == 1
+                assert tracker.last_scan_stats["last_error"] == "FloodWait (12s)"
+                assert tracker._compute_next_scan_delay() == 600.0
+        finally:
+            await tracker.stop()
+
+    asyncio.run(_run())

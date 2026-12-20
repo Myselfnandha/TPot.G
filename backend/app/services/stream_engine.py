@@ -187,6 +187,8 @@ class StreamEngine:
         self._active_read_positions: Dict[Tuple[str, str, str, int, str], int] = {}
         self._retained_cleanup_tasks: Set[asyncio.Task] = set()
         self._generation_stop_events: Dict[Tuple[Tuple[str, str, str, int, str], int], asyncio.Event] = {}
+        self._rust_session_epoch: str = f"e{int(time.time() * 1000) % 10**12:x}_{uuid.uuid4().hex[:6]}"
+        self._rust_media_epochs: Dict[Tuple[str, str, str, int, str], int] = {}
         self._worker_loc_cache: Dict[Tuple[Any, ...], Tuple[Any, float]] = {}
         self._worker_latency_ewma: Dict[int, float] = {}
 
@@ -250,6 +252,29 @@ class StreamEngine:
     ) -> Tuple[str, str, str, int, str]:
         norm_cid = StreamSlidingBuffer._canonical_cid(chat_id)
         return (str(tenant_id), str(account_id), norm_cid, int(message_id), str(session_id))
+
+    def _rust_session_id(
+        self,
+        session_id: str,
+        chat_id: Union[str, int],
+        message_id: int,
+        tenant_id: str = "default",
+        account_id: str = "default",
+    ) -> str:
+        """Build a Rust-scoped session id isolated by process epoch, media identity, and abort epoch.
+
+        Prevents 409 Conflict storms when:
+        - Python restarts while tg-rust-core stays alive (Python gen resets to 0/1)
+        - A player switches files/messages while reusing the same playback session_id
+        - abort_message_stream() resets local Python _seek_generations for a media item
+        """
+        key = self._scope_key(chat_id, message_id, tenant_id, account_id, session_id)
+        norm_cid = key[2]
+        media_epoch = self._rust_media_epochs.get(key, 0)
+        base = f"{session_id}:{self._rust_session_epoch}:{norm_cid}:{int(message_id)}"
+        if media_epoch > 0:
+            return f"{base}:r{media_epoch}"
+        return base
 
     def get_seek_generation(
         self,
@@ -329,7 +354,10 @@ class StreamEngine:
             if t_uid is None or app_config.RUST_MULTI_TENANT_ENABLED:
                 loop = asyncio.get_running_loop()
                 from app.services.rust_bridge import rust_bridge
-                t_cancel = loop.create_task(rust_bridge.cancel_session(str(session_id), gen, tenant_id=t_uid))
+                rust_sess_id = self._rust_session_id(
+                    str(session_id), chat_id, message_id, tenant_id=tenant_id, account_id=account_id
+                )
+                t_cancel = loop.create_task(rust_bridge.cancel_session(rust_sess_id, gen, tenant_id=t_uid))
                 t_cancel.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
         except Exception:
             pass
@@ -369,6 +397,9 @@ class StreamEngine:
         ]:
             self._seek_generations.pop(skey, None)
             self._active_read_positions.pop(skey, None)
+            # Advance Rust media epoch so a restarted stream (gen=0/1) never collides
+            # with the aborted stream's higher generation inside tg-rust-core.
+            self._rust_media_epochs[skey] = self._rust_media_epochs.get(skey, 0) + 1
             for gkey in [gk for gk in list(self._generation_stop_events.keys()) if gk[0] == skey]:
                 ev = self._generation_stop_events.pop(gkey, None)
                 if ev:
@@ -421,17 +452,21 @@ class StreamEngine:
         norm_cid = orig_cid
         t_uid = None if str(tenant_id or "default") in ("default", "None", "") else str(tenant_id)
         media_key = (norm_cid, orig_mid) if t_uid is None else (t_uid, norm_cid, orig_mid)
-        scope_key = self._scope_key(norm_cid, orig_mid, tenant_id, account_id, session_id)
+        scope_key = self._scope_key(chat_id, orig_mid, tenant_id, account_id, session_id)
         stream_wire_tasks = set()
 
         if seek_generation is None:
             seek_generation = self.get_seek_generation(
-                norm_cid, orig_mid, tenant_id=tenant_id, account_id=account_id, session_id=session_id
+                chat_id, orig_mid, tenant_id=tenant_id, account_id=account_id, session_id=session_id
             )
             if seek_generation == 0 and start > 0:
                 seek_generation = self.advance_seek_generation(
-                    norm_cid, orig_mid, start, tenant_id=tenant_id, account_id=account_id, session_id=session_id
+                    chat_id, orig_mid, start, tenant_id=tenant_id, account_id=account_id, session_id=session_id
                 )
+
+        rust_session_id = self._rust_session_id(
+            str(session_id), chat_id, orig_mid, tenant_id=tenant_id, account_id=account_id
+        )
 
         gen_stop_event = self._generation_stop_events.setdefault((scope_key, seek_generation), asyncio.Event())
 
@@ -677,7 +712,7 @@ class StreamEngine:
             file_ref = getattr(target_loc, "file_reference", None)
 
             # SFASE v1.1: Avoid double TokenBucket throttling when Rust AntiBanPacer handles traffic
-            from app.services.rust_bridge import rust_bridge
+            from app.services.rust_bridge import rust_bridge, RustStreamCancelledError
             rust_allowed = (t_uid is None) or bool(app_config.RUST_MULTI_TENANT_ENABLED)
             rust_healthy = bool(rust_allowed and doc_id and access_hash and file_ref and await rust_bridge.is_healthy())
 
@@ -779,7 +814,7 @@ class StreamEngine:
                                     priority="high" if (is_emergency or is_head_chunk) else "bulk",
                                     account_idx=cand_idx,
                                     tenant_id=t_uid,
-                                    session_id=str(session_id),
+                                    session_id=rust_session_id,
                                     generation=seek_generation,
                                 ),
                                 timeout=min(rust_timeout, remaining_budget),
@@ -808,6 +843,12 @@ class StreamEngine:
                             # asyncio.wait_for cancellation on timeout raises TimeoutError outside,
                             # whereas explicit task cancellation propagates CancelledError.
                             raise
+                        except RustStreamCancelledError as r_err:
+                            logger.debug(
+                                f"STREAM [{clean_name}] Aborting superseded chunk at {target_offset:,} "
+                                f"(Rust 409 Conflict, gen={seek_generation}): {r_err}"
+                            )
+                            raise asyncio.CancelledError(f"Stream chunk superseded by newer seek: {r_err}")
                         except Exception as r_err:
                             t_rust_fail_ms = (time.monotonic() - t_wire_start) * 1000.0
                             if task_obj and hasattr(task_obj, "metrics"):

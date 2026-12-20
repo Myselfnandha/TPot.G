@@ -15,6 +15,7 @@ import asyncio
 import json
 import logging
 import os
+import random
 import re
 import sqlite3
 import time
@@ -45,6 +46,11 @@ MAX_SCAN_ARCHIVED_CHATS = int(os.getenv("SERIES_TRACKER_MAX_ARCHIVED_CHATS", "20
 MAX_SCAN_MSGS_PER_CHAT = int(os.getenv("SERIES_TRACKER_MSGS_PER_CHAT", "50"))
 GLOBAL_SEARCH_LIMIT_PER_QUERY = int(os.getenv("SERIES_TRACKER_GLOBAL_SEARCH_LIMIT", "30"))
 INITIAL_SCAN_DELAY_SECS = int(os.getenv("SERIES_TRACKER_INITIAL_SCAN_DELAY", "10"))
+PER_CHAT_SCAN_DELAY_SECS = float(os.getenv("SERIES_TRACKER_PER_CHAT_DELAY", "0.75"))
+PER_SEARCH_DELAY_SECS = float(os.getenv("SERIES_TRACKER_PER_SEARCH_DELAY", "0.5"))
+FLOOD_WAIT_BUFFER_SECS = float(os.getenv("SERIES_TRACKER_FLOOD_WAIT_BUFFER", "5.0"))
+FLOOD_WAIT_JITTER_SECS = float(os.getenv("SERIES_TRACKER_FLOOD_WAIT_JITTER", "3.0"))
+MAX_FLOOD_WAIT_BACKOFF_SECS = float(os.getenv("SERIES_TRACKER_MAX_FLOOD_WAIT_BACKOFF", "1800.0"))
 
 _PROMO_RE = re.compile(
     r"\b(?:trailer|teaser|promo|sneak\s*peek|glimpse|first\s*look|official\s*announcement|sample)\b",
@@ -616,6 +622,7 @@ class SeriesTrackerService:
         self._scanner_task: Optional[asyncio.Task] = None
         self._scan_lock = asyncio.Lock()
         self._flood_wait_until_by_user: Dict[str, float] = {}
+        self._flood_wait_streak_by_user: Dict[str, int] = {}
         self.scan_interval_secs: int = max(60, DEFAULT_SCAN_INTERVAL_SECS)
         self.last_sweep_at: float = 0.0
         self.is_scanning: bool = False
@@ -2252,13 +2259,54 @@ class SeriesTrackerService:
     #  Periodic & Manual Telegram Channel/Chat Scanning
     # ────────────────────────────────────────────────────────
 
+    def _record_flood_wait(self, user_id: str, fw_error: BaseException, context: str = "scan") -> float:
+        """Apply buffered, jittered, escalating FloodWait cooldown for `user_id` and return cooldown seconds."""
+        wait_s = max(1, int(getattr(fw_error, "seconds", 10) or 10))
+        streak = self._flood_wait_streak_by_user.get(user_id, 0) + 1
+        self._flood_wait_streak_by_user[user_id] = streak
+
+        multiplier = min(2 ** (streak - 1), 8)
+        jitter = random.uniform(0.0, max(0.0, FLOOD_WAIT_JITTER_SECS))
+        cooldown_s = min(
+            max(wait_s + FLOOD_WAIT_BUFFER_SECS, float(wait_s) * multiplier) + jitter,
+            MAX_FLOOD_WAIT_BACKOFF_SECS,
+        )
+        new_until = time.monotonic() + cooldown_s
+        self._flood_wait_until_by_user[user_id] = max(
+            self._flood_wait_until_by_user.get(user_id, 0.0),
+            new_until,
+        )
+        logger.warning(
+            f"SeriesTracker FloodWait ({wait_s}s) during {context} "
+            f"(user={user_id}, streak={streak}, cooldown={cooldown_s:.1f}s)."
+        )
+        return cooldown_s
+
+    def _compute_next_scan_delay(self) -> float:
+        """Return the sleep interval before the next periodic sweep, extending cleanly after FloodWaits."""
+        base = float(max(1, self.scan_interval_secs))
+        delay = base
+        now_mono = time.monotonic()
+        for uid in list(self._clients.keys()) or list(self._flood_wait_streak_by_user.keys()):
+            streak = self._flood_wait_streak_by_user.get(uid, 0)
+            if streak > 0:
+                scaled = min(base * (2 ** min(streak, 3)), MAX_FLOOD_WAIT_BACKOFF_SECS)
+                delay = max(delay, scaled)
+            fw_rem = self._flood_wait_until_by_user.get(uid, 0.0) - now_mono
+            if fw_rem > 0:
+                delay = max(delay, fw_rem)
+        return delay
+
     async def _scanner_loop(self) -> None:
         first_run = True
         while True:
             try:
-                delay = min(self.scan_interval_secs, INITIAL_SCAN_DELAY_SECS) if first_run else self.scan_interval_secs
-                first_run = False
-                await asyncio.sleep(max(1, delay))
+                if first_run:
+                    delay = min(self.scan_interval_secs, INITIAL_SCAN_DELAY_SECS)
+                    first_run = False
+                else:
+                    delay = self._compute_next_scan_delay()
+                await asyncio.sleep(max(1.0, float(delay)))
                 for uid, client in list(self._clients.items()):
                     if not client:
                         continue
@@ -2362,6 +2410,9 @@ class SeriesTrackerService:
         dialogs = []
         try:
             dialogs = await client.get_dialogs(limit=MAX_SCAN_CHATS_PER_SWEEP) or []
+        except errors.FloodWaitError as fw:
+            self._record_flood_wait(user_id, fw, context="dialog enumeration")
+            raise
         except Exception as e:
             logger.debug(f"Dialog enumeration error in series scan: {e}")
 
@@ -2373,6 +2424,9 @@ class SeriesTrackerService:
                     dialogs = list(dialogs) + list(archived)
             except TypeError:
                 pass
+            except errors.FloodWaitError as fw:
+                self._record_flood_wait(user_id, fw, context="archived dialog enumeration")
+                raise
             except Exception as e:
                 logger.debug(f"Archived dialog enumeration notice in series scan: {e}")
 
@@ -2574,12 +2628,7 @@ class SeriesTrackerService:
                 # Mock/test clients that don't accept `search=` kwarg
                 return hits
             except errors.FloodWaitError as fw:
-                wait_s = max(1, int(getattr(fw, "seconds", 10) or 10))
-                self._flood_wait_until_by_user[user_id] = max(
-                    self._flood_wait_until_by_user.get(user_id, 0.0),
-                    time.monotonic() + wait_s + 2.0,
-                )
-                logger.warning(f"SeriesTracker FloodWait ({fw.seconds}s) during global search.")
+                self._record_flood_wait(user_id, fw, context="global search")
                 break
             except Exception as e:
                 logger.debug(f"SeriesTracker global search notice for '{query}': {e}")
@@ -2620,7 +2669,8 @@ class SeriesTrackerService:
                     seen_msg_keys=seen_msg_keys,
                     batch_groups=batch_groups,
                 )
-            await asyncio.sleep(0.15)
+            if PER_SEARCH_DELAY_SECS > 0:
+                await asyncio.sleep(PER_SEARCH_DELAY_SECS)
         return hits
 
     async def scan_now(
@@ -2662,9 +2712,17 @@ class SeriesTrackerService:
             global_hits = 0
             last_error: Optional[str] = None
             flood_hit = False
+            cooldown_remaining: Optional[float] = None
             try:
                 my_id = await self._get_my_id(active_client, user_id)
-                targets = await self._gather_scan_entities(active_client, rules, user_id)
+                try:
+                    targets = await self._gather_scan_entities(active_client, rules, user_id)
+                except errors.FloodWaitError as fw:
+                    flood_hit = True
+                    wait_s = max(1, int(getattr(fw, "seconds", 10) or 10))
+                    cooldown_remaining = max(0.0, self._flood_wait_until_by_user.get(user_id, 0.0) - time.monotonic())
+                    last_error = f"FloodWait ({wait_s}s)"
+                    targets = []
                 batch_groups: Dict[Tuple[str, str, int, int, int], List[PendingCandidate]] = {}
                 seen_msg_keys: Set[Tuple[str, int]] = set()
                 user_fwd = (
@@ -2685,12 +2743,8 @@ class SeriesTrackerService:
                     except errors.FloodWaitError as fw:
                         flood_hit = True
                         wait_s = max(1, int(getattr(fw, "seconds", 10) or 10))
-                        self._flood_wait_until_by_user[user_id] = max(
-                            self._flood_wait_until_by_user.get(user_id, 0.0),
-                            time.monotonic() + wait_s + 2.0,
-                        )
-                        last_error = f"FloodWait ({fw.seconds}s)"
-                        logger.warning(f"SeriesTracker FloodWait ({fw.seconds}s) during scan.")
+                        cooldown_remaining = self._record_flood_wait(user_id, fw, context="scan")
+                        last_error = f"FloodWait ({wait_s}s)"
                         break
                     except Exception as e:
                         logger.debug(f"SeriesTracker get_messages failed for {chat_title}: {e}")
@@ -2710,7 +2764,8 @@ class SeriesTrackerService:
                             batch_groups=batch_groups,
                         )
 
-                    await asyncio.sleep(0.25)
+                    if PER_CHAT_SCAN_DELAY_SECS > 0:
+                        await asyncio.sleep(PER_CHAT_SCAN_DELAY_SECS)
 
                 # Also run Telegram global search unless the sweep already hit FloodWait
                 if not flood_hit:
@@ -2723,6 +2778,16 @@ class SeriesTrackerService:
                         seen_msg_keys=seen_msg_keys,
                         batch_groups=batch_groups,
                     )
+                    if time.monotonic() < self._flood_wait_until_by_user.get(user_id, 0.0):
+                        flood_hit = True
+                        cooldown_remaining = max(
+                            0.0,
+                            self._flood_wait_until_by_user.get(user_id, 0.0) - time.monotonic(),
+                        )
+                        last_error = last_error or "FloodWait (global search)"
+
+                if not flood_hit:
+                    self._flood_wait_streak_by_user.pop(user_id, None)
 
                 # Flush episode batches in ascending (season, ep_start, ep_end) order
                 for gk in sorted(batch_groups.keys(), key=lambda k: (k[0], k[1], k[2], k[3], k[4])):

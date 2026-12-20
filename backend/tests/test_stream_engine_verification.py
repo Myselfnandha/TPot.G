@@ -311,3 +311,101 @@ async def test_rust_multi_tenant_disabled_skips_rust_for_non_default_tenant():
         mock_rust_healthy.assert_not_called()
         mock_rust_stream.assert_not_called()
         mock_rust_cancel.assert_not_called()
+
+
+def test_rust_session_id_isolates_restart_media_and_abort():
+    engine1 = StreamEngine()
+    engine2 = StreamEngine()  # Simulates Python backend restart while tg-rust-core stays alive
+
+    s1_a = engine1._rust_session_id("sess_vlc", "-1006161427514", 15855)
+    s1_a_same = engine1._rust_session_id("sess_vlc", "6161427514", 15855)
+    s1_b = engine1._rust_session_id("sess_vlc", "6161427514", 15856)
+    s2_a = engine2._rust_session_id("sess_vlc", "6161427514", 15855)
+
+    # Same active media & process shares identical Rust session_id (parallel chunks allowed)
+    assert s1_a == s1_a_same
+    # Different message on same player session gets distinct Rust session_id
+    assert s1_a != s1_b
+    # Restarted Python process gets distinct epoch so stale Rust generation never causes 409
+    assert s1_a != s2_a
+
+    # Aborting a message stream bumps Rust media epoch so restarted stream starts clean
+    engine1.advance_seek_generation("6161427514", 15855, 1024 * 1024, session_id="sess_vlc")
+    assert engine1.get_seek_generation("6161427514", 15855, session_id="sess_vlc") == 1
+    engine1.abort_message_stream("6161427514", 15855)
+    s1_a_after_abort = engine1._rust_session_id("sess_vlc", "6161427514", 15855)
+    assert s1_a_after_abort != s1_a
+    assert engine1.get_seek_generation("6161427514", 15855, session_id="sess_vlc") == 0
+
+
+@pytest.mark.asyncio
+async def test_rust_409_does_not_fallback_to_telethon_python():
+    from app.services.rust_bridge import RustStreamCancelledError, rust_bridge
+
+    fake_doc = Document(
+        id=9933,
+        access_hash=445566,
+        file_reference=b"ref_409",
+        date=None,
+        mime_type="video/mp4",
+        size=2 * 1024 * 1024,
+        dc_id=4,
+        thumbs=None,
+        video_thumbs=None,
+        attributes=[],
+    )
+    fake_msg = MagicMock(
+        media=fake_doc,
+        file=MagicMock(size=2 * 1024 * 1024, name="test409.mp4", mime_type="video/mp4"),
+        date=None,
+    )
+
+    mock_client = MagicMock(loop=asyncio.get_running_loop())
+    mock_client.session = MagicMock(dc_id=4)
+    py_called = False
+
+    async def mock_call(s, req, flood_sleep_threshold=0):
+        nonlocal py_called
+        py_called = True
+        res = MagicMock()
+        res.bytes = b"P" * getattr(req, "limit", 512 * 1024)
+        return res
+
+    mock_client._call = mock_call
+
+    engine = StreamEngine()
+    rust_calls = []
+
+    async def fake_stream_chunk(**kwargs):
+        rust_calls.append(kwargs.get("session_id"))
+        raise RustStreamCancelledError("Stream request superseded")
+
+    prev_fb = rust_bridge.python_fallback_chunks
+    with patch("app.services.rust_bridge.rust_bridge.is_healthy", AsyncMock(return_value=True)), \
+         patch("app.services.rust_bridge.rust_bridge.is_dc_authed", return_value=True), \
+         patch("app.services.rust_bridge.rust_bridge.stream_chunk", side_effect=fake_stream_chunk), \
+         patch("app.services.rust_bridge.rust_bridge.cancel_session", AsyncMock(return_value=True)), \
+         patch("app.services.stream_engine.sender_pool.borrow") as mock_borrow, \
+         patch("app.telegram.turbo_pool.turbo_pool_manager.get_pool", AsyncMock(return_value=MagicMock(workers={}))):
+        mock_borrow.return_value.__aenter__ = AsyncMock(return_value=MagicMock())
+        mock_borrow.return_value.__aexit__ = AsyncMock(return_value=None)
+
+        with pytest.raises((asyncio.CancelledError, ConnectionResetError)):
+            async for _ in engine.stream_media(
+                client=mock_client,
+                chat_id="6161427514",
+                message_id=9933,
+                start=0,
+                length=512 * 1024,
+                file_size=2 * 1024 * 1024,
+                is_media_player=True,
+                clean_name="test409.mp4",
+                message=fake_msg,
+                session_id="sess_409",
+            ):
+                pass
+
+    assert py_called is False, "Superseded 409 Conflict must never fall back to Telethon Python"
+    assert rust_bridge.python_fallback_chunks == prev_fb
+    assert len(rust_calls) >= 1
+    assert all(s.startswith("sess_409:") and ":6161427514:9933" in s for s in rust_calls)

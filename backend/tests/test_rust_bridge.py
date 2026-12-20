@@ -230,3 +230,31 @@ async def test_rust_bridge_prewarm_no_name_error():
         assert kwargs_sess["json"]["session_id"] == "sess_1"
         assert kwargs_sess["json"]["generation"] == 3
 
+
+@pytest.mark.asyncio
+async def test_rust_bridge_409_raises_cancelled_without_tripping_circuit():
+    from app.services.rust_bridge import RustStreamCancelledError
+    bridge = RustBridge()
+    mock_resp = MagicMock()
+    mock_resp.status_code = 409
+    mock_resp.text = "Stream request superseded (session=sess_1, gen=1)"
+
+    with patch.object(bridge._get_client(), "post", new=AsyncMock(return_value=mock_resp)):
+        for _ in range(5):
+            with pytest.raises(RustStreamCancelledError, match="superseded"):
+                await bridge.stream_chunk(
+                    dc_id=4,
+                    doc_id=1001,
+                    access_hash=2002,
+                    file_reference=b"\x01",
+                    offset=0,
+                    limit=512 * 1024,
+                    session_id="sess_1",
+                    generation=1,
+                )
+
+    assert bridge.chunks_cancelled == 5
+    assert bridge.chunks_failed == 0
+    assert bridge._consecutive_failures == 0
+    assert bridge._is_account_circuit_open(None, 0) is False
+

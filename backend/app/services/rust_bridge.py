@@ -29,6 +29,13 @@ class RustFloodWaitError(Exception):
         super().__init__(f"FLOOD_WAIT_{self.seconds}")
 
 
+class RustStreamCancelledError(Exception):
+    """Raised when rust_core returns HTTP 409 Conflict (superseded by a newer seek generation)."""
+    def __init__(self, detail: str = "Stream request superseded"):
+        self.detail = detail
+        super().__init__(detail)
+
+
 def _default_rust_core_url() -> str:
     port = os.getenv("TG_RUST_CORE_PORT", "8099").strip() or "8099"
     return f"http://127.0.0.1:{port}"
@@ -667,7 +674,7 @@ class RustBridge:
                 return data
             if resp.status_code == 409:
                 self.chunks_cancelled += 1
-                return None
+                raise RustStreamCancelledError(resp.text or "Stream request superseded")
             self.chunks_failed += 1
             err_text = resp.text
             if resp.status_code == 401:
@@ -709,7 +716,7 @@ class RustBridge:
                         self.trip_circuit(3.0)
                         logger.warning(f"Rust bridge circuit tripped for 3s due to {self._consecutive_failures} consecutive errors ({resp.status_code})")
             logger.warning(f"Rust stream_chunk failed: {resp.status_code} {err_text}")
-        except RustFloodWaitError:
+        except (RustFloodWaitError, RustStreamCancelledError):
             raise
         except asyncio.CancelledError:
             self.chunks_cancelled += 1
@@ -724,7 +731,7 @@ class RustBridge:
         except Exception as e:
             if resp is not None and resp.status_code == 409:
                 self.chunks_cancelled += 1
-                return None
+                raise RustStreamCancelledError(getattr(resp, "text", None) or "Stream request superseded")
             self.chunks_failed += 1
             if "FILE_REFERENCE_EXPIRED" in str(e):
                 raise
