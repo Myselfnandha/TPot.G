@@ -630,8 +630,6 @@ fun TvTopHeader(
     onSelectTab: (TvNavTab) -> Unit,
     userLabel: String,
     userStatus: String,
-    activeTransfers: Int,
-    failedTransfers: Int,
     modifier: Modifier = Modifier,
     updateBadgeLabel: String? = null,
     onClickUpdateBadge: (() -> Unit)? = null,
@@ -730,8 +728,6 @@ fun TvTopHeader(
                             label = tab.label,
                             icon = tab.icon,
                             selected = activeTab == tab,
-                            badgeCount = if (tab == TvNavTab.DASHBOARD) activeTransfers else 0,
-                            failedCount = if (tab == TvNavTab.DASHBOARD) failedTransfers else 0,
                             onClick = { onSelectTab(tab) },
                             modifier = Modifier
                                 .weight(1f)
@@ -773,8 +769,6 @@ fun TvTopHeader(
                                 label = tab.label,
                                 icon = tab.icon,
                                 selected = activeTab == tab,
-                                badgeCount = if (tab == TvNavTab.DASHBOARD) activeTransfers else 0,
-                                failedCount = if (tab == TvNavTab.DASHBOARD) failedTransfers else 0,
                                 onClick = { onSelectTab(tab) },
                                 modifier = Modifier
                                     .focusRequester(tabRequesters[idx])

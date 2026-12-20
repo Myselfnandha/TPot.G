@@ -61,7 +61,6 @@ import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -198,7 +197,6 @@ fun TvCinemaContent(
     onRefresh: () -> Unit,
     onPlay: (TvMediaItem, Long) -> Unit,
     onPlayVlc: (TvMediaItem, Long) -> Unit = onPlay,
-    onDownload: (TvMediaItem) -> Unit,
     thumbProvider: @Composable (Long, Long) -> ImageBitmap? = { _, _ -> null },
     chatPhotoProvider: @Composable (Long) -> ImageBitmap? = { null },
     initialFilter: TvCinemaFilter = TvCinemaFilter.ALL,
@@ -1231,7 +1229,6 @@ fun TvCinemaContent(
                                                 columns = splitCols,
                                                 onPlay = onPlay,
                                                 onPlayVlc = onPlayVlc,
-                                                onDownload = onDownload,
                                                 thumbProvider = thumbProvider,
                                                 entryRequest = 0,
                                                 firstPlayFocusRequester = firstMediaPlayFocus,
@@ -1293,7 +1290,6 @@ fun TvCinemaContent(
                                                     columns = splitCols,
                                                     onPlay = onPlay,
                                                     onPlayVlc = onPlayVlc,
-                                                    onDownload = onDownload,
                                                     thumbProvider = thumbProvider,
                                                     entryRequest = 0,
                                                     firstPlayFocusRequester = firstMediaPlayFocus,
@@ -1332,7 +1328,6 @@ fun TvCinemaContent(
                                                 columns = splitCols,
                                                 onPlay = onPlay,
                                                 onPlayVlc = onPlayVlc,
-                                                onDownload = onDownload,
                                                 thumbProvider = thumbProvider,
                                                 entryRequest = 0,
                                                 firstPlayFocusRequester = firstMediaPlayFocus,
@@ -1380,7 +1375,6 @@ fun TvCinemaContent(
                                                     columns = splitCols,
                                                     onPlay = onPlay,
                                                     onPlayVlc = onPlayVlc,
-                                                    onDownload = onDownload,
                                                     thumbProvider = thumbProvider,
                                                     entryRequest = 0,
                                                     firstPlayFocusRequester = firstMediaPlayFocus,
@@ -1402,7 +1396,6 @@ fun TvCinemaContent(
                                 visible = isVisible,
                                 onPlay = onPlay,
                                 onPlayVlc = onPlayVlc,
-                                onDownload = onDownload,
                                 thumbProvider = thumbProvider,
                                 entryRequest = 0,
                                 firstPlayFocusRequester = firstMediaPlayFocus,
@@ -1501,7 +1494,6 @@ private fun CinemaCardsArea(
     history: List<TvContinueItem>,
     onPlay: (TvMediaItem, Long) -> Unit,
     onPlayVlc: (TvMediaItem, Long) -> Unit,
-    onDownload: (TvMediaItem) -> Unit,
     thumbProvider: @Composable (Long, Long) -> ImageBitmap?,
     entryRequest: Int,
     firstPlayFocusRequester: FocusRequester,
@@ -1621,7 +1613,6 @@ private fun CinemaCardsArea(
                     { detail = null; restoreAfterPlay = true; onPlay(video, resume) }, primary)
                 if (resume > 0) TvSecondaryButton("Start over", { detail = null; restoreAfterPlay = true; onPlay(video, 0L) }, Modifier.fillMaxWidth())
                 TvSecondaryButton("Open in VLC", { detail = null; restoreAfterPlay = true; onPlayVlc(video, resume) }, Modifier.fillMaxWidth())
-                TvSecondaryButton("Download", { detail = null; onDownload(video) }, Modifier.fillMaxWidth())
                 video.episodeInfo?.let { ep ->
                     val next = remember(videos, ep) {
                         videos.filter { candidate -> candidate.episodeInfo?.let {

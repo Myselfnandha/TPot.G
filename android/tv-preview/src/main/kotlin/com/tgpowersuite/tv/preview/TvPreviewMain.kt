@@ -45,9 +45,7 @@ import com.tgpowersuite.app.tv.ui.models.TvContinueItem
 import com.tgpowersuite.app.tv.ui.models.TvDetectionItem
 import com.tgpowersuite.app.tv.ui.models.TvDialogItem
 import com.tgpowersuite.app.tv.ui.models.TvEpisodeInfo
-import com.tgpowersuite.app.tv.ui.models.TvHistoryItem
 import com.tgpowersuite.app.tv.ui.models.TvMediaItem
-import com.tgpowersuite.app.tv.ui.models.TvTransferItem
 import com.tgpowersuite.app.tv.ui.models.TvWatchlistItem
 import com.tgpowersuite.app.tv.ui.screens.TvCinemaContent
 import com.tgpowersuite.app.tv.ui.screens.TvCinemaFilter
@@ -162,17 +160,6 @@ private fun TvPreviewApp() {
             TvDetectionItem(2L, "S01E61", "The.Court.S01E61.1080p.mkv", 590_000_000L, true),
         )
     }
-    val activeTransfers = remember {
-        mutableStateListOf(
-            TvTransferItem("t1", "Heart.Beat.S03E84.1080p.mkv", "download", 64, 755_200_000L, 1_180_000_000L),
-        )
-    }
-    val historyItems = remember {
-        listOf(
-            TvHistoryItem(1L, "Ramayana.2026.1080p.mkv", "download", 1_997_159_792L, "completed"),
-            TvHistoryItem(2L, "Sample.Upload.zip", "upload", 420_000_000L, "failed"),
-        )
-    }
 
     var useVlc by remember { mutableStateOf(prefs.getBoolean("use_vlc", false)) }
     var diagStatus by remember { mutableStateOf("Healthy · Active accounts: 1 (Preview Mock)") }
@@ -258,8 +245,6 @@ private fun TvPreviewApp() {
                             },
                             userLabel = "@myself_nandha",
                             userStatus = "Preview · Live",
-                            activeTransfers = activeTransfers.size,
-                            failedTransfers = 1,
                         )
                         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                             when (activeTab) {
@@ -278,7 +263,6 @@ private fun TvPreviewApp() {
                                     },
                                     onRefresh = { toastText = "Cinema refreshed" },
                                     onPlay = { item, _ -> toastText = "Play: ${item.title}" },
-                                    onDownload = { item -> toastText = "Queued DL: ${item.title}" },
                                     thumbProvider = { _, msgId -> mockPreviewThumb(msgId) },
                                     initialFilter = initialCinemaFilter,
                                     initialSort = initialCinemaSort,
@@ -292,7 +276,6 @@ private fun TvPreviewApp() {
                                 TvNavTab.DASHBOARD -> TvDashboardContent(
                                     rules = rules,
                                     detections = detections,
-                                    historyItems = historyItems,
                                     onScanSniffer = { toastText = "Sniffer scan triggered" },
                                     onAddRule = { kw -> rules.add(TvWatchlistItem(rules.size + 1L, kw, "All Chats", true, 1, 1)) },
                                     onToggleRule = { r ->
@@ -300,7 +283,6 @@ private fun TvPreviewApp() {
                                         if (i >= 0) rules[i] = r.copy(enabled = !r.enabled)
                                     },
                                     onDeleteRule = { r -> rules.removeAll { it.id == r.id } },
-                                    onRefreshHistory = { toastText = "History refreshed" },
                                 )
                                 TvNavTab.SETTINGS -> TvSettingsContent(
                                     currentTheme = effectiveTheme,

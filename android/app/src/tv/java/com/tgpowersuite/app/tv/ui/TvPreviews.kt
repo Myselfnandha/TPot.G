@@ -68,8 +68,6 @@ private fun PreviewShellContent(mode: TPotThemeMode) {
             onSelectTab = {},
             userLabel = "@nandha",
             userStatus = "4K Cinema Vault",
-            activeTransfers = 2,
-            failedTransfers = 0,
         )
         Column(
             modifier = Modifier.fillMaxSize().padding(TvTokens.ScreenPadding),

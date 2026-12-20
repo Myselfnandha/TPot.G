@@ -16,7 +16,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -34,7 +33,6 @@ import com.tgpowersuite.app.core.AppUpdater
 import com.tgpowersuite.app.core.CoreMedia
 import com.tgpowersuite.app.core.CoreMessage
 import com.tgpowersuite.app.service.ExternalPlayerLauncher
-import com.tgpowersuite.app.service.StreamingForegroundService
 import com.tgpowersuite.app.tv.ui.auth.TvAuthGateScreen
 import com.tgpowersuite.app.tv.ui.components.TvFixedCanvas
 import com.tgpowersuite.app.tv.ui.components.TvMtprotoBootingScreen
@@ -105,7 +103,6 @@ fun TvAppShell(
 
     val effectiveTheme = resolveAdaptiveTheme(autoTimeTheme, themeMode, dayTheme, nightTheme, isDayClock)
     val gateState by sessionVm.gateState.collectAsState()
-    val svcState by StreamingForegroundService.state.collectAsState()
 
     LaunchedEffect(gateState) {
         if (gateState is GateState.Ready) {
@@ -118,16 +115,6 @@ fun TvAppShell(
         mutableStateOf<TvPlayerRequest?>(null)
     }
     var needsStreamRefresh by remember { mutableStateOf(playerRequest != null) }
-    var failedCount by remember { mutableIntStateOf(0) }
-
-    LaunchedEffect(svcState.activeTransfers.size) {
-        failedCount = withContext(Dispatchers.IO) {
-            runCatching {
-                TgPowerApp.instance.localDb.getTransferHistory(limit = 100)
-                    .count { it.status.equals("failed", ignoreCase = true) }
-            }.getOrDefault(0)
-        }
-    }
 
     fun playOrFallbackToMedia3(msg: CoreMessage, streamUrl: String, resumePositionMs: Long = 0L) {
         val players = ExternalPlayerLauncher.getInstalledPlayers(context)
@@ -205,7 +192,7 @@ fun TvAppShell(
                                     ?: "Authorized"
                                 val userStatus = when (activeTab) {
                                     TvNavTab.CINEMA -> "Video library"
-                                    TvNavTab.DASHBOARD -> "Transfers · Sniffer"
+                                    TvNavTab.DASHBOARD -> "Watchlist · Sniffer"
                                     TvNavTab.SETTINGS -> "TV preferences"
                                 }
 
@@ -218,8 +205,6 @@ fun TvAppShell(
                                         },
                                         userLabel = userLabel,
                                         userStatus = userStatus,
-                                        activeTransfers = svcState.activeTransfers.size,
-                                        failedTransfers = failedCount,
                                         updateBadgeLabel = when {
                                             updateDownloadPct != null -> "${updateDownloadPct}%"
                                             availableRelease != null -> "Update ${availableRelease!!.tagName}"

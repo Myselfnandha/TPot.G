@@ -19,7 +19,6 @@ import com.tgpowersuite.app.TgPowerApp
 import com.tgpowersuite.app.core.CoreMessage
 import com.tgpowersuite.app.core.TelemetryClient
 import com.tgpowersuite.app.data.LocalDbHelper
-import com.tgpowersuite.app.service.StreamingForegroundService
 import com.tgpowersuite.app.tv.ui.models.TvContinueItem
 import com.tgpowersuite.app.tv.ui.models.TvDialogItem
 import com.tgpowersuite.app.tv.ui.models.TvEpisodeInfo
@@ -351,20 +350,6 @@ fun TvCinemaScreen(
             launchStream(item, resumeMs, useVlc = preferVlc)
         },
         onPlayVlc = { item, resumeMs -> launchStream(item, resumeMs, useVlc = true) },
-        onDownload = { item ->
-            val msg = rawMessages.firstOrNull { it.chatId == item.chatId && it.messageId == item.messageId } ?: return@TvCinemaContent
-            val media = msg.media ?: return@TvCinemaContent
-            val filename = media.filename.ifBlank { "video_${msg.messageId}.mp4" }
-            StreamingForegroundService.enqueueDownload(
-                context = context,
-                chatId = msg.chatId,
-                messageId = msg.messageId,
-                filename = filename,
-                mimeType = media.mimeType.ifBlank { "video/mp4" },
-                sizeBytes = media.sizeBytes,
-            )
-            Toast.makeText(context, "Queued download: $filename", Toast.LENGTH_SHORT).show()
-        },
         thumbProvider = { chatId, messageId ->
             val key = "${chatId}_${messageId}"
             var bmp by remember(key) { mutableStateOf(AndroidTvThumbCache.get(key)) }
