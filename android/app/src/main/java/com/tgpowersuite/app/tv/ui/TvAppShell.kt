@@ -113,12 +113,7 @@ fun TvAppShell(
         }
     }
 
-    var activeTab by remember {
-        mutableStateOf(
-            runCatching { TvNavTab.valueOf(uiPrefs.getString("active_tab", TvNavTab.CINEMA.name)!!) }
-                .getOrDefault(TvNavTab.CINEMA),
-        )
-    }
+    var activeTab by rememberSaveable { mutableStateOf(TvNavTab.CINEMA) }
     var playerRequest by rememberSaveable(stateSaver = TvPlayerRequestSaver) {
         mutableStateOf<TvPlayerRequest?>(null)
     }

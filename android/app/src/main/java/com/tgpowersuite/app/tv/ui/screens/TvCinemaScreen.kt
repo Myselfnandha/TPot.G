@@ -74,9 +74,7 @@ fun TvCinemaScreen(
         )
     }
     var selectedChatName by remember { mutableStateOf(tvPrefs.getString("selected_chat_name", "Saved Messages") ?: "Saved Messages") }
-    val initialFilter = remember {
-        runCatching { TvCinemaFilter.valueOf(tvPrefs.getString("cinema_filter", TvCinemaFilter.ALL.name)!!) }.getOrDefault(TvCinemaFilter.ALL)
-    }
+    val initialFilter = remember { TvCinemaFilter.ALL }
     val initialSort = remember {
         runCatching { TvCinemaSort.valueOf(tvPrefs.getString("cinema_sort", TvCinemaSort.NEWEST.name)!!) }.getOrDefault(TvCinemaSort.NEWEST)
     }

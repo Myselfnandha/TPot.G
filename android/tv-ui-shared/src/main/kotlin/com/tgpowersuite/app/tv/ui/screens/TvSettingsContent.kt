@@ -3,6 +3,8 @@ package com.tgpowersuite.app.tv.ui.screens
 import com.tgpowersuite.app.tv.ui.components.TvChoice
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -22,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -51,8 +54,6 @@ import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -829,28 +830,56 @@ private fun TvFocusSwitch(
         targetValue = if (focused) TvTokens.FocusScale else 1f,
         label = "tvSwitchScale",
     )
+    val trackColor by animateColorAsState(
+        targetValue = if (checked) p.accent else if (p.isDark) p.bgSurfaceAlt else Color(0xFFD4D4D8),
+        label = "tvSwitchTrack",
+    )
+    val thumbColor by animateColorAsState(
+        targetValue = if (checked) p.onAccent else Color.White,
+        label = "tvSwitchThumbColor",
+    )
+    val thumbOffset by animateDpAsState(
+        targetValue = if (checked) 25.dp else 3.dp,
+        label = "tvSwitchThumbOffset",
+    )
     Box(
         modifier = Modifier
             .zIndex(if (focused) 1f else 0f)
             .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(RoundedCornerShape(999.dp))
             .border(
-                width = if (focused) TvTokens.FocusRingWidth else 0.dp,
-                color = if (focused) (if (p.isDark) p.accentBright else p.textPrimary) else Color.Transparent,
+                width = if (focused) 2.5.dp else 0.dp,
+                color = if (focused) (if (p.isDark) Color.White else p.textPrimary) else Color.Transparent,
                 shape = RoundedCornerShape(999.dp),
             )
-            .padding(2.dp),
+            .clickable(interactionSource = interactionSource, indication = null) {
+                onCheckedChange(!checked)
+            }
+            .padding(3.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            interactionSource = interactionSource,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = p.onAccent,
-                checkedTrackColor = p.accent,
-            ),
-        )
+        Box(
+            modifier = Modifier
+                .size(width = 50.dp, height = 28.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(trackColor)
+                .then(
+                    if (!checked) {
+                        Modifier.border(1.dp, p.borderSubtle, RoundedCornerShape(999.dp))
+                    } else {
+                        Modifier
+                    },
+                ),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Box(
+                modifier = Modifier
+                    .offset(x = thumbOffset)
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(thumbColor),
+            )
+        }
     }
 }
 

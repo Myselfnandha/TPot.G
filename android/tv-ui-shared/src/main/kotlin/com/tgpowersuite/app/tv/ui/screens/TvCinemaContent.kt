@@ -98,6 +98,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -389,15 +390,19 @@ fun TvCinemaContent(
                                         .clip(RoundedCornerShape(TvTokens.PillRadius))
                                         .background(
                                             when {
-                                                tabFocused -> p.accent.copy(alpha = 0.24f)
-                                                active && p.isDark -> p.accent
-                                                active -> p.textPrimary
+                                                active -> p.accent
+                                                tabFocused -> p.accent.copy(alpha = if (p.isDark) 0.24f else 0.16f)
+                                                    .compositeOver(p.bgSurface.copy(alpha = 1f))
                                                 else -> Color.Transparent
                                             },
                                         )
                                         .border(
                                             width = if (tabFocused) 2.5.dp else 0.dp,
-                                            color = if (tabFocused) p.accentBright else Color.Transparent,
+                                            color = when {
+                                                tabFocused && active -> if (p.isDark) Color.White else p.textPrimary
+                                                tabFocused -> p.accentBright
+                                                else -> Color.Transparent
+                                            },
                                             shape = RoundedCornerShape(TvTokens.PillRadius),
                                         )
                                         .clickable(interactionSource = tabInteraction, indication = null) {
@@ -409,9 +414,8 @@ fun TvCinemaContent(
                                     Text(
                                         text = label,
                                         color = when {
+                                            active -> p.onAccent
                                             tabFocused -> p.textPrimary
-                                            active && p.isDark -> p.onAccent
-                                            active -> p.bgSurface
                                             else -> p.textSecondary
                                         },
                                         fontSize = 11.sp,
