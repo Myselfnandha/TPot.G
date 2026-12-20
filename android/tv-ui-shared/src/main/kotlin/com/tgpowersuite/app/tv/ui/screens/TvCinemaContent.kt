@@ -915,65 +915,28 @@ fun TvCinemaContent(
                             .fillMaxWidth()
                             .focusGroup()
                             .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 2.dp, vertical = 3.dp),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         DockChatFilter.entries.forEachIndexed { chipIdx, f ->
-                            val selected = dockFilter == f
-                            val chipInteraction = remember { MutableInteractionSource() }
-                            val chipFocused by chipInteraction.collectIsFocusedAsState()
-                            val chipPressed by chipInteraction.collectIsPressedAsState()
-                            Box(
+                            TvFocusPill(
+                                label = f.label,
+                                selected = dockFilter == f,
                                 modifier = Modifier
                                     .then(if (chipIdx == 0) Modifier.focusRequester(firstChipFocus) else Modifier)
-                                    .height(30.dp)
-                                    .zIndex(if (chipFocused) 1f else 0f)
-                                    .scale(if (chipPressed) TvTokens.PressScale else if (chipFocused) TvTokens.FocusScale else 1f)
-                                    .clip(RoundedCornerShape(TvTokens.PillRadius))
-                                    .background(
-                                        when {
-                                            chipFocused -> p.accent.copy(alpha = if (p.isDark) 0.28f else 0.18f)
-                                            selected -> p.accent
-                                            else -> p.bgRoot.copy(alpha = 0.55f)
-                                        },
-                                    )
-                                    .border(
-                                        width = if (chipFocused) TvTokens.FocusRingWidth else 1.dp,
-                                        color = when {
-                                            chipFocused -> p.accentBright
-                                            selected -> p.accent
-                                            else -> p.borderSubtle
-                                        },
-                                        shape = RoundedCornerShape(TvTokens.PillRadius),
-                                    )
                                     .onPreviewKeyEvent { ev ->
                                         if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown) {
                                             firstVisibleChatFocus.tryTvFocus() || selectedChatFocus.tryTvFocus()
                                         } else {
                                             false
                                         }
-                                    }
-                                    .clickable(interactionSource = chipInteraction, indication = null) {
-                                        dockFilter = f
-                                        onDockFilterChange(f)
-                                    }
-                                    .padding(horizontal = 4.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = f.label,
-                                    color = when {
-                                        chipFocused -> p.textPrimary
-                                        selected -> p.onAccent
-                                        else -> p.textSecondary
                                     },
-                                    fontSize = 8.5.sp,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
+                                onClick = {
+                                    dockFilter = f
+                                    onDockFilterChange(f)
+                                },
+                            )
                         }
                     }
 
