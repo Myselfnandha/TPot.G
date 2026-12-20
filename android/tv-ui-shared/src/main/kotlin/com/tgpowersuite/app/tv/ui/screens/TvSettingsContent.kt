@@ -1,5 +1,7 @@
 package com.tgpowersuite.app.tv.ui.screens
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -170,9 +172,9 @@ fun TvSettingsContent(
                     Icon(Icons.Rounded.Settings, contentDescription = null, tint = p.textSecondary, modifier = Modifier.size(18.dp))
                 }
                 Column {
-                    Text("Application Settings", color = p.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text("Settings", color = p.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     Text(
-                        "Configure playback, Telegram accounts, offline storage, LAN devices, appearance, and diagnostics.",
+                        "Changes apply to this TV.",
                         color = p.textSecondary,
                         fontSize = 11.sp,
                     )
@@ -242,15 +244,18 @@ fun TvSettingsContent(
             ) {
                 if (!isCompact) {
                     // Left Sidebar
-                    Column(modifier = Modifier.width(210.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(modifier = Modifier.width(235.dp).fillMaxHeight().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         TvSettingsCategory.entries.forEach { cat ->
                             renderCategoryChip(cat, Modifier.fillMaxWidth())
                         }
                     }
                 }
 
+                val detailState = androidx.compose.foundation.lazy.rememberLazyListState()
+                androidx.compose.runtime.LaunchedEffect(category) { detailState.scrollToItem(0) }
                 // Right Detail Pane
                 LazyColumn(
+                    state = detailState,
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {

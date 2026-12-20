@@ -96,6 +96,7 @@ import com.tgpowersuite.app.tv.ui.theme.TvTokens
 
 enum class TvNavTab(val label: String, val icon: ImageVector) {
     CINEMA("Cinema", Icons.Rounded.Movie),
+    CHATS("Chats", Icons.AutoMirrored.Rounded.Send),
     DASHBOARD("Dashboard", Icons.Rounded.Radar),
     SETTINGS("Settings", Icons.Rounded.Settings),
 }
@@ -131,7 +132,7 @@ private fun TvGlassInteractiveButton(
             else -> 1f
         },
         animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
+            dampingRatio = Spring.DampingRatioNoBouncy,
             stiffness = Spring.StiffnessMediumLow,
         ),
         label = "tvBtnScale",
@@ -423,7 +424,7 @@ fun TvSurfaceCard(
         else -> p.borderSubtle.copy(alpha = 0.75f)
     }
     val borderWidth = when {
-        focused && onClick != null -> 2.5.dp
+        focused && onClick != null -> TvTokens.FocusRingWidthFilled
         selected -> 1.5.dp
         else -> TvTokens.BorderThin
     }
@@ -631,11 +632,15 @@ fun TvTopHeader(
 ) {
     val p = LocalTPotPalette.current
     val tabRequesters = remember { List(TvNavTab.entries.size) { FocusRequester() } }
+    LaunchedEffect(Unit) {
+        androidx.compose.runtime.withFrameNanos { }
+        runCatching { tabRequesters[activeTab.ordinal].requestFocus() }
+    }
     val updateFocus = remember { FocusRequester() }
     val hasUpdate = updateBadgeLabel != null && onClickUpdateBadge != null
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth().background(p.bgSurface.copy(alpha = 0.88f))) {
-        val isCompact = maxWidth < 700.dp
+        val isCompact = maxWidth < 990.dp
         Column(modifier = Modifier.fillMaxWidth().focusGroup()) {
             if (isCompact) {
                 Row(
@@ -1008,8 +1013,8 @@ fun TvMtprotoBootingScreen(
  */
 @Composable
 fun TvFixedCanvas(
-    designWidth: Float = 1760f,
-    designHeight: Float = 990f,
+    designWidth: Float = 1440f,
+    designHeight: Float = 810f,
     overscanPadding: Dp = 0.dp,
     modifier: Modifier = Modifier.fillMaxSize(),
     content: @Composable () -> Unit,
@@ -1029,7 +1034,7 @@ fun TvFixedCanvas(
         val heightPx = maxHeight.value * baseDensity.density
         val scale = minOf(widthPx / designWidth, heightPx / designHeight).coerceAtLeast(0.25f)
         CompositionLocalProvider(
-            LocalDensity provides Density(density = scale, fontScale = 1f),
+            LocalDensity provides Density(density = scale, fontScale = baseDensity.fontScale),
         ) {
             Box(
                 modifier = Modifier

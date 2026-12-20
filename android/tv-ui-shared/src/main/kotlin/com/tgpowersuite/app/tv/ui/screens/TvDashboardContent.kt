@@ -22,13 +22,13 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -59,7 +59,8 @@ import java.util.Locale
 
 enum class TvDashboardSubTab(val label: String) {
     SNIFFER("Sniffer"),
-    HISTORY("History"),
+    ACTIVE("Active transfers"),
+    HISTORY("Transfer history"),
 }
 
 private enum class TvHistoryFilter(val label: String) {
@@ -78,6 +79,7 @@ fun TvDashboardContent(
     onToggleRule: (TvWatchlistItem) -> Unit,
     onDeleteRule: (TvWatchlistItem) -> Unit,
     onRefreshHistory: () -> Unit,
+    activeTransfers: List<TvTransferItem> = emptyList(),
 ) {
     val p = LocalTPotPalette.current
     var subTab by remember { mutableStateOf(TvDashboardSubTab.SNIFFER) }
@@ -94,6 +96,12 @@ fun TvDashboardContent(
         ) {
             TvFocusPill(label = TvDashboardSubTab.SNIFFER.label, icon = Icons.Rounded.Radio, selected = subTab == TvDashboardSubTab.SNIFFER, onClick = { subTab = TvDashboardSubTab.SNIFFER })
             TvFocusPill(
+                label = TvDashboardSubTab.ACTIVE.label,
+                selected = subTab == TvDashboardSubTab.ACTIVE,
+                badgeCount = activeTransfers.size,
+                onClick = { subTab = TvDashboardSubTab.ACTIVE },
+            )
+            TvFocusPill(
                 label = TvDashboardSubTab.HISTORY.label,
                 icon = Icons.Rounded.History,
                 selected = subTab == TvDashboardSubTab.HISTORY,
@@ -106,6 +114,7 @@ fun TvDashboardContent(
         Box(modifier = Modifier.weight(1f).fillMaxWidth().padding(TvTokens.ScreenPadding)) {
             when (subTab) {
                 TvDashboardSubTab.SNIFFER -> SnifferTabContent(rules, detections, onScanSniffer, onAddRule, onToggleRule, onDeleteRule)
+                TvDashboardSubTab.ACTIVE -> ActiveTransfersContent(activeTransfers)
                 TvDashboardSubTab.HISTORY -> HistoryTabContent(historyItems, onRefreshHistory)
             }
         }
@@ -135,7 +144,7 @@ private fun SnifferTabContent(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("Channel Sniffer & Auto-Catch Engine", color = p.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            Text("Scan channels for new episodes", color = p.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                             TvBadge("Listening", p.accentDim, p.accentBright)
                         }
                         TvPrimaryButton(label = "Scan Now", icon = Icons.Rounded.Refresh, onClick = onScanSniffer, compact = true)
@@ -161,7 +170,7 @@ private fun SnifferTabContent(
 
         item {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Auto Watch Series (${rules.size})", color = p.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Text("Tracked series (${rules.size})", color = p.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 TvPrimaryButton(label = "Track Show", icon = Icons.Rounded.Add, onClick = { showTrackDialog = true }, compact = true)
             }
         }
@@ -231,50 +240,21 @@ private fun SnifferTabContent(
 }
 
 @Composable
-private fun UploadTabContent(
-    activeTransfers: List<TvTransferItem>,
-    onSelectUploadFiles: (Boolean) -> Unit,
-    onStopAllTransfers: () -> Unit,
-) {
+private fun ActiveTransfersContent(activeTransfers: List<TvTransferItem>) {
     val p = LocalTPotPalette.current
-    var concurrency by remember { mutableIntStateOf(1) }
-    var sendAsMedia by remember { mutableStateOf(true) }
-    var silent by remember { mutableStateOf(false) }
-
     Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        TvSurfaceCard(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Saved Messages (Personal Cloud)", color = p.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                        Text("Turbo Upload Pool · Auto-splits files >2 GB", color = p.textSecondary, fontSize = 12.sp)
-                    }
-                    TvPrimaryButton(label = "Select Files", icon = Icons.Rounded.Upload, onClick = { onSelectUploadFiles(sendAsMedia) }, compact = true)
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TvActionButton(label = "Concurrent: ${concurrency}x", onClick = { concurrency = if (concurrency >= 3) 1 else concurrency + 1 }, compact = true)
-                    TvActionButton(label = if (sendAsMedia) "Format: Streaming" else "Format: File", onClick = { sendAsMedia = !sendAsMedia }, compact = true)
-                    TvActionButton(label = if (silent) "Silent: ON" else "Silent: OFF", primary = silent, onClick = { silent = !silent }, compact = true)
-                }
-            }
-        }
-
-        Text("Active Transfer Queue (${activeTransfers.size})", color = p.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-
+        Text("Active transfers (${activeTransfers.size})", color = p.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
         if (activeTransfers.isEmpty()) {
             TvSurfaceCard(modifier = Modifier.fillMaxWidth()) {
                 Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                    Text("Queue is ready. Select files to upload to Telegram.", color = p.textMuted, fontSize = 13.sp)
+                    Text("No active transfers. Choose Download from a video in Cinema.", color = p.textMuted, fontSize = 13.sp)
                 }
             }
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(activeTransfers, key = { it.id }) { item ->
-                    TvSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                    var focused by remember { mutableStateOf(false) }
+                    TvSurfaceCard(selected = focused, modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }.focusable()) {
                         Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Text(item.filename, color = p.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
@@ -288,7 +268,6 @@ private fun UploadTabContent(
                             )
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Text("${item.progressPercent}% · ${TvFormatters.formatBytes(item.progressBytes)} / ${TvFormatters.formatBytes(item.totalBytes)}", color = p.textSecondary, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                                TvSecondaryButton(label = "Stop All", icon = Icons.Rounded.Close, onClick = onStopAllTransfers, compact = true, accentColor = p.danger)
                             }
                         }
                     }
@@ -329,21 +308,22 @@ private fun HistoryTabContent(
             TvHistoryFilter.entries.forEach { f ->
                 TvFocusPill(label = f.label, selected = filter == f, onClick = { filter = f })
             }
-            TvDpadTextField(value = search, onValueChange = { search = it }, label = "Search history...", modifier = Modifier.weight(1f).widthIn(min = 160.dp))
+            TvDpadTextField(value = search, onValueChange = { search = it }, label = "Find a file", modifier = Modifier.weight(1f).widthIn(min = 160.dp))
             TvIconButton(icon = Icons.Rounded.Refresh, contentDescription = "Refresh history", onClick = onRefreshHistory)
         }
 
         if (filtered.isEmpty()) {
             TvSurfaceCard(modifier = Modifier.fillMaxWidth()) {
                 Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                    Text("No transfer records found.", color = p.textMuted, fontSize = 13.sp)
+                    Text("No transfers match this view.", color = p.textMuted, fontSize = 13.sp)
                 }
             }
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(filtered, key = { it.id }) { item ->
                     val isFailed = item.status.equals("failed", true)
-                    TvSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                    var focused by remember { mutableStateOf(false) }
+                    TvSurfaceCard(selected = focused, modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }.focusable()) {
                         Row(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             TvBadge(item.kind.uppercase(Locale.US), p.accentDim, p.accentBright)
                             Column(modifier = Modifier.weight(1f)) {

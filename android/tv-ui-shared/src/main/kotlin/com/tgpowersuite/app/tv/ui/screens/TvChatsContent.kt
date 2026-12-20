@@ -20,6 +20,8 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -70,7 +72,7 @@ fun TvChatsContent(
     val p = LocalTPotPalette.current
     var searchQuery by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(TvChatFilter.ALL) }
-    var composerText by remember { mutableStateOf("") }
+    var composerText by remember(selectedDialog?.chatId) { mutableStateOf("") }
 
     val filteredDialogs = remember(dialogs, searchQuery, filter) {
         val q = searchQuery.trim().lowercase(Locale.US)
@@ -104,7 +106,7 @@ fun TvChatsContent(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Telegram Chats", color = p.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Text("Chats", color = p.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                     TvBadge(dialogs.size.toString(), p.accentDim, p.accentBright)
                 }
                 TvIconButton(
@@ -179,10 +181,18 @@ fun TvChatsContent(
             ) {
                 if (loadingMessages) {
                     CircularProgressIndicator(color = p.accent, modifier = Modifier.align(Alignment.Center))
+                } else if (messages.isEmpty()) {
+                    Text(if (selectedDialog == null) "Choose a conversation" else "No messages available",
+                        color = p.textSecondary, modifier = Modifier.align(Alignment.Center))
                 } else {
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), reverseLayout = true) {
                         items(messages, key = { it.messageId }) { msg ->
-                            TvSurfaceCard(cornerRadius = TvTokens.CardRadiusSmall) {
+                            var reading by remember { mutableStateOf(false) }
+                            TvSurfaceCard(
+                                cornerRadius = TvTokens.CardRadiusSmall,
+                                selected = reading,
+                                modifier = Modifier.fillMaxWidth().onFocusChanged { reading = it.isFocused }.focusable(),
+                            ) {
                                 Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     if (!msg.mediaBadge.isNullOrBlank()) {
                                         TvBadge(text = msg.mediaBadge, bgColor = p.accentDim, textColor = p.accentBright)
@@ -205,7 +215,7 @@ fun TvChatsContent(
                 TvDpadTextField(
                     value = composerText,
                     onValueChange = { composerText = it },
-                    label = "Message...",
+                    label = "Message ${selectedDialog?.title.orEmpty()}",
                     modifier = Modifier.weight(1f),
                 )
                 TvPrimaryButton(

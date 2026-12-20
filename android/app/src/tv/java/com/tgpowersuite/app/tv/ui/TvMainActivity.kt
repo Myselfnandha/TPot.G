@@ -81,7 +81,6 @@ class TvMainActivity : ComponentActivity() {
             filename = msg.media?.filename ?: "video_${msg.messageId}.mp4",
             knownDurationMs = (msg.media?.durationSecs ?: 0) * 1000L,
         )
-        val players = ExternalPlayerLauncher.getInstalledPlayers(this)
         pendingVlcContext = pbCtx
         ExternalPlayerLauncher.launchForResult(
             context = this,
@@ -90,7 +89,7 @@ class TvMainActivity : ComponentActivity() {
             playback = pbCtx,
             mimeType = msg.media?.mimeType,
             resumePositionMs = resumePositionMs,
-            targetPackage = players.firstOrNull()?.packageName,
+            targetPackage = "org.videolan.vlc",
         )
     }
 

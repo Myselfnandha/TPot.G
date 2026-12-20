@@ -371,8 +371,8 @@ fun TvPlayerScreen(
     }
 
     // Auto-hide HUD after 5s when playing
-    LaunchedEffect(hudVisible, isPlaying, showAudioDialog, showSubtitleDialog, hudInteractionTick) {
-        if (hudVisible && isPlaying && !showAudioDialog && !showSubtitleDialog) {
+    LaunchedEffect(hudVisible, isPlaying, showAudioDialog, showSubtitleDialog, hudInteractionTick, isScrubbing) {
+        if (hudVisible && isPlaying && !showAudioDialog && !showSubtitleDialog && !isScrubbing) {
             delay(5_000L)
             hudVisible = false
         }
@@ -398,10 +398,12 @@ fun TvPlayerScreen(
     }
 
     BackHandler {
-        if (hudVisible) {
+        if (isScrubbing) {
+            isScrubbing = false
+            scrubTargetMs = currentPosMs
+        } else if (hudVisible) {
             hudVisible = false
         } else {
-            saveProgressNow()
             onClose()
         }
     }
@@ -450,13 +452,17 @@ fun TvPlayerScreen(
                         hudVisible = true
                         true
                     }
+                    KeyEvent.KEYCODE_MEDIA_PLAY -> { player.play(); true }
+                    KeyEvent.KEYCODE_MEDIA_PAUSE -> { player.pause(); hudVisible = true; true }
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_SPACE -> {
+                        if (ev.nativeKeyEvent.repeatCount > 0) return@onPreviewKeyEvent true
                         if (player.isPlaying) player.pause() else player.play()
                         hudVisible = true
                         true
                     }
                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
                         if (!hudVisible) {
+                            if (ev.nativeKeyEvent.repeatCount > 0) return@onPreviewKeyEvent true
                             if (player.isPlaying) player.pause() else player.play()
                             hudVisible = true
                             true
@@ -465,6 +471,7 @@ fun TvPlayerScreen(
                     else -> false
                 }
             }
+            .focusable()
             .pointerInput(hudVisible) {
                 detectTapGestures(
                     onTap = {
@@ -1070,7 +1077,6 @@ private fun YouTubeTimelineSeekBar(
                         onScrubCancel()
                     }
                 }
-                .focusable(interactionSource = interactionSource)
                 .pointerHoverIcon(PointerIcon.Hand)
                 .onSizeChanged { barWidthPx = it.width.coerceAtLeast(1) }
                 .pointerInput(safeDuration) {
@@ -1125,7 +1131,8 @@ private fun YouTubeTimelineSeekBar(
                         }
                         else -> false
                     }
-                },
+                }
+                .focusable(interactionSource = interactionSource),
             contentAlignment = Alignment.CenterStart,
         ) {
             // Base track

@@ -46,6 +46,7 @@ import com.tgpowersuite.app.tv.ui.player.TvPlayerRequestSaver
 import com.tgpowersuite.app.tv.ui.player.TvPlayerScreen
 import com.tgpowersuite.app.tv.ui.screens.LocalTvBackHandler
 import com.tgpowersuite.app.tv.ui.screens.TvCinemaScreen
+import com.tgpowersuite.app.tv.ui.screens.TvChatsScreen
 import com.tgpowersuite.app.tv.ui.screens.TvDashboardScreen
 import com.tgpowersuite.app.tv.ui.screens.TvSettingsScreen
 import com.tgpowersuite.app.tv.ui.theme.LocalTPotPalette
@@ -136,7 +137,7 @@ fun TvAppShell(
 
     fun playOrFallbackToMedia3(msg: CoreMessage, streamUrl: String, resumePositionMs: Long = 0L) {
         val players = ExternalPlayerLauncher.getInstalledPlayers(context)
-        if (players.isEmpty()) {
+        if (players.none { it.packageName == "org.videolan.vlc" }) {
             val title = msg.media?.filename?.takeIf { it.isNotBlank() }
                 ?: msg.text.ifBlank { "Video #${msg.messageId}" }
             Toast.makeText(context, "VLC not installed; opening built-in Media3 player", Toast.LENGTH_SHORT).show()
@@ -209,9 +210,10 @@ fun TvAppShell(
                                     ?: slot0?.name?.takeIf { it.isNotBlank() }
                                     ?: "Authorized"
                                 val userStatus = when (activeTab) {
-                                    TvNavTab.CINEMA -> "4K Cinema Vault"
-                                    TvNavTab.DASHBOARD -> "Sniffer · History"
-                                    TvNavTab.SETTINGS -> "Keystore Active"
+                                    TvNavTab.CINEMA -> "Video library"
+                                    TvNavTab.CHATS -> "Messages"
+                                    TvNavTab.DASHBOARD -> "Transfers · Sniffer"
+                                    TvNavTab.SETTINGS -> "TV preferences"
                                 }
 
                                 Column(modifier = Modifier.fillMaxSize().background(p.bgRoot)) {
@@ -243,17 +245,21 @@ fun TvAppShell(
                                                 .fillMaxSize()
                                                 .zIndex(if (isCinemaActive) 1f else 0f)
                                                 .alpha(if (isCinemaActive) 1f else 0f)
-                                                .focusProperties { canFocus = isCinemaActive && activePlayer == null },
+                                                .focusProperties { canFocus = isCinemaActive && activePlayer == null && !showUpdatePrompt },
                                         ) {
                                             TvCinemaScreen(
-                                                isVisible = isCinemaActive && activePlayer == null,
+                                                isVisible = isCinemaActive && activePlayer == null && !showUpdatePrompt,
                                                 onPlayMedia3 = { playerRequest = it },
                                                 onPlayExternalVlc = { msg, url, resumeMs ->
                                                     playOrFallbackToMedia3(msg, url, resumeMs)
                                                 },
                                             )
                                         }
-                                        if (activeTab == TvNavTab.DASHBOARD) {
+                                        if (activeTab == TvNavTab.CHATS) {
+                                            Box(modifier = Modifier.fillMaxSize().zIndex(2f).background(p.bgRoot)) {
+                                                TvChatsScreen()
+                                            }
+                                        } else if (activeTab == TvNavTab.DASHBOARD) {
                                             Box(modifier = Modifier.fillMaxSize().zIndex(2f).background(p.bgRoot)) {
                                                 TvDashboardScreen()
                                             }
@@ -329,7 +335,7 @@ fun TvAppShell(
             }
 
             if (shouldUseFixedCanvas) {
-                TvFixedCanvas(overscanPadding = 0.dp) {
+                TvFixedCanvas(overscanPadding = 12.dp) {
                     renderContent()
                 }
             } else {

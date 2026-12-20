@@ -38,7 +38,7 @@ enum class TPotThemeMode(
 
     companion object {
         fun fromKey(key: String?): TPotThemeMode = when (key) {
-            "pure_amoled" -> LIGHT
+            "pure_amoled" -> DARK
             else -> entries.firstOrNull { it.key == key } ?: CYBER_EMERALD
         }
     }
@@ -67,12 +67,12 @@ data class TPotPalette(
 
 private val CyberEmeraldPalette = TPotPalette(
     isDark = true,
-    bgRoot = Color(0xFF040B0E),
-    bgSurface = Color(0xD908131A),
-    bgSurfaceAlt = Color(0xFF0E1A22),
+    bgRoot = Color(0xFF081012),
+    bgSurface = Color(0xFF101D20),
+    bgSurfaceAlt = Color(0xFF17282B),
     borderSubtle = Color(0x4D1E4D48),
-    accent = Color(0xFF10B981),
-    accentBright = Color(0xFF34D399),
+    accent = Color(0xFF21C8AB),
+    accentBright = Color(0xFF65EBD4),
     accentDim = Color(0xFF0B2E26),
     accentBlue = Color(0xFF0EA5E9),
     accentAmber = Color(0xFFF59E0B),
@@ -80,7 +80,7 @@ private val CyberEmeraldPalette = TPotPalette(
     textPrimary = Color(0xFFF1FAF6),
     textSecondary = Color(0xFFA1BAC0),
     textMuted = Color(0xFF6B858D),
-    onAccent = Color(0xFF040B0E),
+    onAccent = Color(0xFF081012),
     ambientGlow = Color(0x1F10B981),
     ambientGlowSecondary = Color(0x0D06B6D4),
 )
@@ -111,8 +111,8 @@ private val DarkPalette = TPotPalette(
     bgSurface = Color(0xFF17171A),
     bgSurfaceAlt = Color(0xFF262629),
     borderSubtle = Color(0x1AFFFFFF),
-    accent = Color(0xFF10B981),
-    accentBright = Color(0xFF34D399),
+    accent = Color(0xFF21C8AB),
+    accentBright = Color(0xFF65EBD4),
     accentDim = Color(0xFF0B2E26),
     accentBlue = Color(0xFF38BDF8),
     accentAmber = Color(0xFFF59E0B),
@@ -131,7 +131,7 @@ private val LightPalette = TPotPalette(
     bgSurface = Color(0xFFFFFFFF),
     bgSurfaceAlt = Color(0xFFF4F4F5),
     borderSubtle = Color(0xFFE4E4E7),
-    accent = Color(0xFF10B981),
+    accent = Color(0xFF21C8AB),
     accentBright = Color(0xFF059669),
     accentDim = Color(0xFFD1FAE5),
     accentBlue = Color(0xFF0284C7),

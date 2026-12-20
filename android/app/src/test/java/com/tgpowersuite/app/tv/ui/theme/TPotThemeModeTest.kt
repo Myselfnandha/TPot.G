@@ -8,7 +8,7 @@ class TPotThemeModeTest {
     @Test
     fun fromKeyMapsKnownLegacyAndFallbackThemes() {
         assertEquals(TPotThemeMode.LIGHT, TPotThemeMode.fromKey("clean_daylight"))
-        assertEquals(TPotThemeMode.LIGHT, TPotThemeMode.fromKey("pure_amoled"))
+        assertEquals(TPotThemeMode.DARK, TPotThemeMode.fromKey("pure_amoled"))
         assertEquals(TPotThemeMode.DARK, TPotThemeMode.fromKey("midnight_obsidian"))
         assertEquals(TPotThemeMode.CRIMSON_NEON, TPotThemeMode.fromKey("crimson_neon"))
         assertEquals(TPotThemeMode.CYBER_EMERALD, TPotThemeMode.fromKey("cyber_emerald"))

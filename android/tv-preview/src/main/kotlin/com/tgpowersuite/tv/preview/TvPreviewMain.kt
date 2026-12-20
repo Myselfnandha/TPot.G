@@ -290,6 +290,19 @@ private fun TvPreviewApp() {
                                     onViewModeChange = { prefs.put("cinema_view_mode", it.name) },
                                     onToggleChatDock = { prefs.putBoolean("show_chat_dock", it) },
                                 )
+                                TvNavTab.CHATS -> TvChatsContent(
+                                    dialogs = mockDialogs,
+                                    selectedDialog = mockDialogs.firstOrNull { it.chatId == selectedCinemaChatId },
+                                    messages = emptyList(),
+                                    loadingDialogs = false,
+                                    loadingMessages = false,
+                                    onRefreshDialogs = { toastText = "Chats refreshed" },
+                                    onSelectDialog = { d ->
+                                        selectedCinemaChatId = d.chatId
+                                        selectedCinemaChatName = d.title
+                                    },
+                                    onSendMessage = { _, text -> toastText = "Preview send: $text" },
+                                )
                                 TvNavTab.DASHBOARD -> TvDashboardContent(
                                     rules = rules,
                                     detections = detections,

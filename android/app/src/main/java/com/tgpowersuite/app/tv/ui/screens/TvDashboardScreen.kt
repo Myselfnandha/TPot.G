@@ -61,6 +61,7 @@ fun TvDashboardScreen() {
     }
 
     TvDashboardContent(
+        activeTransfers = transfers,
         rules = rules,
         detections = detections,
         historyItems = historyItems,

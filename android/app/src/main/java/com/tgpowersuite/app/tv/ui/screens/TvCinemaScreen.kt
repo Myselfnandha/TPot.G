@@ -27,6 +27,7 @@ import com.tgpowersuite.app.tv.ui.models.TvMediaItem
 import com.tgpowersuite.app.tv.ui.player.TvPlayerRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -95,17 +96,16 @@ fun TvCinemaScreen(
     var loading by remember { mutableStateOf(true) }
     var loadJob by remember { mutableStateOf<Job?>(null) }
 
+    var loadNotice by remember { mutableStateOf<String?>(null) }
+    var streamJob by remember { mutableStateOf<Job?>(null) }
+
     fun loadCinema(forceRefresh: Boolean = false) {
         loadJob?.cancel()
         loadJob = scope.launch {
             loading = true
+            loadNotice = null
             try {
                 val db = TgPowerApp.instance.localDb
-                continueItems = withContext(Dispatchers.IO) {
-                    db.getContinueWatching(limit = 20).map {
-                        TvContinueItem(it.chatId, it.messageId, it.title, it.positionMs, it.durationMs)
-                    }
-                }
                 val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = forceRefresh).getOrNull()
                 if (api != null && (dialogs.isEmpty() || forceRefresh)) {
                     val fetchedDialogs = withContext(Dispatchers.IO) {
@@ -114,7 +114,7 @@ fun TvCinemaScreen(
                         }
                     }
                     if (!fetchedDialogs.isNullOrEmpty()) {
-                        dialogs = fetchedDialogs
+                        dialogs = fetchedDialogs.distinctBy { it.chatId }
                     }
                 }
                 var selfUserId = TgPowerApp.instance.credentialStore.getAccountMetadata(0)?.userId?.takeIf { it > 0L }
@@ -125,7 +125,7 @@ fun TvCinemaScreen(
                         }.getOrNull()
                     }
                 }
-                var targetId = selectedChatId?.takeIf { it != 0L }
+                val targetId = selectedChatId?.takeIf { it != 0L }
                 if (targetId == null) {
                     val me = dialogs.firstOrNull {
                         it.kind == "saved_messages" || it.kind == "saved" || (selfUserId != null && it.chatId == selfUserId)
@@ -133,14 +133,19 @@ fun TvCinemaScreen(
                     val resolvedId = me?.chatId?.takeIf { it != 0L } ?: selfUserId
                     if (resolvedId != null) {
                         val resolvedTitle = me?.title?.takeIf { it.isNotBlank() } ?: "Saved Messages"
-                        targetId = resolvedId
                         selectedChatId = resolvedId
                         selectedChatName = resolvedTitle
                         tvPrefs.edit()
                             .putLong("selected_chat_id", resolvedId)
                             .putString("selected_chat_name", resolvedTitle)
                             .apply()
+                        // The effect keyed to the resolved ID owns the first fetch.
+                        return@launch
                     }
+                }
+                suspend fun cached(id: Long) = withContext(Dispatchers.IO) {
+                    db.getCachedLibrary(limit = 250).filter { it.chatId == id }
+                        .map { it.toCoreMessage() }.distinctBy { it.messageId }
                 }
                 if (api != null && targetId != null) {
                     val fetchedResult = withContext(Dispatchers.IO) {
@@ -149,29 +154,28 @@ fun TvCinemaScreen(
                                 .filter { it.media?.kind == "video" }
                         }
                     }
-                    fetchedResult.onSuccess { msgs ->
-                        rawMessages = msgs
-                    }.onFailure { err ->
-                        android.util.Log.e("TvCinemaScreen", "getMessages failed for chat=$targetId", err)
-                        if (forceRefresh) {
-                            Toast.makeText(
-                                context,
-                                "Failed to refresh messages: ${err.message ?: err::class.java.simpleName}",
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        }
+                    if (!isActive || targetId != selectedChatId) return@launch
+                    val result = fetchedResult.getOrNull()
+                    if (result != null) {
+                        rawMessages = result.distinctBy { it.chatId to it.messageId }
+                    } else {
+                        if (rawMessages.isEmpty()) rawMessages = cached(targetId)
+                        loadNotice = if (rawMessages.isEmpty()) "Could not load videos. Try Refresh."
+                            else "Refresh failed · Showing saved results"
                     }
                 } else if (targetId != null) {
-                    rawMessages = withContext(Dispatchers.IO) {
-                        db.getCachedLibrary(limit = 250)
-                            .filter { it.chatId == targetId }
-                            .map { it.toCoreMessage() }
-                    }
+                    if (rawMessages.isEmpty()) rawMessages = cached(targetId)
+                    loadNotice = if (rawMessages.isEmpty()) "Offline · No cached videos" else "Offline · Saved results"
                 } else {
                     rawMessages = emptyList()
+                    loadNotice = "Choose a chat or reconnect Telegram"
                 }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                loadNotice = "Could not update the library. Try Refresh."
             } finally {
-                loading = false
+                if (isActive) loading = false
             }
         }
     }
@@ -181,8 +185,14 @@ fun TvCinemaScreen(
         if (isVisible) {
             val db = TgPowerApp.instance.localDb
             continueItems = withContext(Dispatchers.IO) {
-                db.getContinueWatching(limit = 20).map {
-                    TvContinueItem(it.chatId, it.messageId, it.title, it.positionMs, it.durationMs)
+                try {
+                    db.getContinueWatching(limit = 20).map {
+                        TvContinueItem(it.chatId, it.messageId, it.title, it.positionMs, it.durationMs)
+                    }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    emptyList()
                 }
             }
         }
@@ -208,14 +218,13 @@ fun TvCinemaScreen(
         }
     }
 
-    var resolvingStream by remember { mutableStateOf(false) }
+    LaunchedEffect(isVisible) { if (!isVisible) streamJob?.cancel() }
 
     fun launchStream(item: TvMediaItem, resumeMs: Long, useVlc: Boolean) {
-        if (resolvingStream) return
+        if (!isVisible || streamJob?.isActive == true) return
         val msg = rawMessages.firstOrNull { it.chatId == item.chatId && it.messageId == item.messageId } ?: return
         val media = msg.media ?: return
-        resolvingStream = true
-        scope.launch {
+        streamJob = scope.launch {
             try {
                 val fileName = media.filename.takeIf { it.isNotBlank() }
                 val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = true).getOrNull()
@@ -275,8 +284,10 @@ fun TvCinemaScreen(
                         ),
                     )
                 }
-            } finally {
-                resolvingStream = false
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Toast.makeText(context, "Cannot start playback", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -288,9 +299,18 @@ fun TvCinemaScreen(
         videos = mediaItems,
         continueItems = continueItems,
         loading = loading,
+        isVisible = isVisible,
+        loadNotice = loadNotice,
         onSelectChat = { id, name ->
             val resolvedId = id?.takeIf { it != 0L }
                 ?: TgPowerApp.instance.credentialStore.getAccountMetadata(0)?.userId?.takeIf { it > 0L }
+            if (resolvedId != selectedChatId) {
+                loadJob?.cancel()
+                streamJob?.cancel()
+                rawMessages = emptyList()
+                loadNotice = null
+                loading = true
+            }
             selectedChatId = resolvedId
             selectedChatName = name
             tvPrefs.edit()
@@ -350,8 +370,8 @@ fun TvCinemaScreen(
         thumbProvider = { chatId, messageId ->
             val key = "${chatId}_${messageId}"
             var bmp by remember(key) { mutableStateOf(AndroidTvThumbCache.get(key)) }
-            LaunchedEffect(key) {
-                if (bmp != null || chatId == 0L || messageId == 0L) return@LaunchedEffect
+            LaunchedEffect(key, isVisible) {
+                if (!isVisible || bmp != null || chatId == 0L || messageId == 0L) return@LaunchedEffect
                 val loaded = withContext(Dispatchers.IO) {
                     tvThumbSemaphore.withPermit {
                         val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrNull() ?: return@withPermit null
@@ -380,8 +400,8 @@ fun TvCinemaScreen(
         },
         chatPhotoProvider = { chatId ->
             var bmp by remember(chatId) { mutableStateOf(AndroidTvChatPhotoCache.get(chatId)) }
-            LaunchedEffect(chatId) {
-                if (bmp != null || chatId == 0L) return@LaunchedEffect
+            LaunchedEffect(chatId, isVisible) {
+                if (!isVisible || bmp != null || chatId == 0L) return@LaunchedEffect
                 val loaded = withContext(Dispatchers.IO) {
                     runCatching {
                         val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrNull() ?: return@runCatching null

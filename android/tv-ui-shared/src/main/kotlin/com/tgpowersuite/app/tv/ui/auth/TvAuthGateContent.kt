@@ -103,10 +103,10 @@ fun TvAuthGateContent(
             horizontalArrangement = Arrangement.spacedBy(28.dp),
         ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                TvBrandLogo(size = 48.dp, titleSizeSp = 24, subtitle = "Android TV · 10-Foot Cinema")
+                TvBrandLogo(size = 48.dp, titleSizeSp = 24, subtitle = "Cinema for Android TV")
 
                 Text(
-                    text = "Standalone MTProto client & encrypted credential vault. Enter your Telegram API keys, then sign in via QR Code or Phone Number.",
+                    text = "Connect Telegram to watch videos on your TV. Set up your API keys once, then sign in by QR code or phone.",
                     color = p.textSecondary,
                     fontSize = 14.sp,
                     lineHeight = 20.sp,
@@ -129,7 +129,7 @@ fun TvAuthGateContent(
 
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Rounded.Shield, contentDescription = null, tint = p.accent, modifier = Modifier.size(16.dp))
-                    Text("Encrypted Keystore · Embedded Rust Core", color = p.textSecondary, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                    Text("Credentials stored on this device", color = p.textSecondary, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
                 }
             }
 
@@ -157,20 +157,20 @@ fun TvAuthGateContent(
                             Text("Telegram API Credentials", color = p.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                             Text("my.telegram.org · api_id & api_hash", color = p.textMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                             TvDpadTextField(value = apiIdText, onValueChange = onApiIdChange, label = "API ID (numeric)", keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next))
-                            TvDpadTextField(value = apiHashText, onValueChange = onApiHashChange, label = "API Hash", keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Done))
+                            TvDpadTextField(value = apiHashText, onValueChange = onApiHashChange, label = "API Hash", visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Done))
                             TvPrimaryButton(label = "Save API Keys & Continue", onClick = onSaveApiCreds, enabled = !busy, loading = busy, modifier = Modifier.fillMaxWidth())
                         }
 
                         TvAuthPhase.QR -> {
                             Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text("Scan QR with Telegram", color = p.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                                Text("Settings → Devices → Link Desktop Device", color = p.textMuted, fontSize = 12.sp)
+                                Text("Settings → Devices → Link a device", color = p.textMuted, fontSize = 12.sp)
                                 Box(
                                     modifier = Modifier.size(200.dp).clip(RoundedCornerShape(16.dp)).background(Color.White).padding(8.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     if (qrBitmap != null) {
-                                        Image(bitmap = qrBitmap, contentDescription = "QR", modifier = Modifier.fillMaxSize())
+                                        Image(bitmap = qrBitmap, contentDescription = "Telegram sign-in QR code", modifier = Modifier.fillMaxSize())
                                     } else {
                                         CircularProgressIndicator(color = p.accent, modifier = Modifier.size(36.dp))
                                     }
@@ -189,8 +189,8 @@ fun TvAuthGateContent(
 
                         TvAuthPhase.OTP -> {
                             Text("Verification Code", color = p.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                            Text("Sent to $phoneText", color = p.textMuted, fontSize = 12.sp)
-                            TvDpadTextField(value = otpText, onValueChange = onOtpChange, label = "OTP Code", keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done))
+                            Text("Sent to •••• ${phoneText.takeLast(4)}", color = p.textMuted, fontSize = 12.sp)
+                            TvDpadTextField(value = otpText, onValueChange = onOtpChange, label = "OTP Code", visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done))
                             TvPrimaryButton(label = if (busy) "Signing In..." else "Verify & Sign In", onClick = onVerifyOtp, enabled = !busy, loading = busy, modifier = Modifier.fillMaxWidth())
                             TvSecondaryButton(label = "Change Phone", onClick = onChangePhone, enabled = !busy, modifier = Modifier.fillMaxWidth())
                         }
