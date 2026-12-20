@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import platform
+import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
+import zipfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 import httpx
 
@@ -23,12 +28,23 @@ logger = logging.getLogger("updater")
 
 CACHE_TTL_SECONDS = 300.0
 DOCKER_PULL_COMMAND = "docker pull ghcr.io/myselfnandha/tpot.g:latest && docker compose up -d"
+INSTALL_MANIFEST_FILENAME = "install.json"
+VALID_INSTALL_METHODS = frozenset({
+    "deb",
+    "appimage",
+    "portable",
+    "windows_installer",
+    "windows_portable",
+    "macos_dmg",
+    "docker",
+})
 
 _update_cache: Dict[str, Any] = {
     "timestamp": 0.0,
     "data": None,
     "key": None,
 }
+_pending_restart: Dict[str, Any] = {}
 
 _ARCH_ALIASES: Dict[str, Tuple[str, ...]] = {
     "amd64": ("amd64", "x86_64", "x64"),
@@ -79,6 +95,22 @@ def clear_update_cache() -> None:
     _update_cache["timestamp"] = 0.0
     _update_cache["data"] = None
     _update_cache["key"] = None
+
+
+def set_pending_restart(metadata: Dict[str, Any]) -> None:
+    """Stores staged restart/helper metadata for the restart endpoint."""
+    _pending_restart.clear()
+    _pending_restart.update(metadata)
+
+
+def get_pending_restart() -> Dict[str, Any]:
+    """Returns a copy of any staged restart/helper metadata."""
+    return dict(_pending_restart)
+
+
+def clear_pending_restart() -> None:
+    """Clears staged restart/helper metadata."""
+    _pending_restart.clear()
 
 
 def parse_semver(tag: str) -> Tuple[Tuple[int, ...], int, Tuple[Tuple[int, Union[int, str]], ...]]:
@@ -163,16 +195,64 @@ def _is_debian_like_linux() -> bool:
     return Path("/etc/debian_version").exists()
 
 
+def _manifest_candidates() -> List[Path]:
+    """Returns ordered candidate paths for install.json."""
+    env_override = os.getenv("TPOTG_INSTALL_MANIFEST", "").strip()
+    if env_override:
+        return [Path(env_override).expanduser()]
+
+    raw_candidates = [
+        Path(sys.executable).resolve().parent / INSTALL_MANIFEST_FILENAME,
+        Path(config.ROOT_DIR) / INSTALL_MANIFEST_FILENAME,
+        Path(config.BACKEND_DIR) / INSTALL_MANIFEST_FILENAME,
+    ]
+    seen: set = set()
+    unique: List[Path] = []
+    for candidate in raw_candidates:
+        if candidate not in seen:
+            seen.add(candidate)
+            unique.append(candidate)
+    return unique
+
+
+def read_install_manifest(manifest_path: Optional[Union[str, Path]] = None) -> Optional[Dict[str, Any]]:
+    """Reads install.json manifest if present and valid."""
+    candidates = [Path(manifest_path).expanduser()] if manifest_path is not None else _manifest_candidates()
+    for path in candidates:
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError) as exc:
+            logger.warning("Ignoring invalid install manifest at %s: %s", path, exc)
+            continue
+        if not isinstance(data, dict):
+            continue
+        method = str(data.get("method") or "").strip().lower()
+        if method in VALID_INSTALL_METHODS:
+            normalized = dict(data)
+            normalized["method"] = method
+            normalized["manifest_path"] = str(path)
+            return normalized
+        logger.warning("Ignoring install manifest with unrecognized method %r at %s", data.get("method"), path)
+    return None
+
+
 def detect_install_method(
     platform_name: Optional[str] = None,
     is_appimage: Optional[bool] = None,
     has_dpkg: Optional[bool] = None,
     in_docker: Optional[bool] = None,
+    manifest_path: Optional[Union[str, Path]] = None,
 ) -> str:
-    """Detects how the application is installed ('docker', 'appimage', 'deb', 'windows_installer', 'macos_dmg', or 'unknown')."""
+    """Detects how the application is installed via install.json manifest with runtime fallback."""
     docker_env = is_docker() if in_docker is None else in_docker
     if docker_env:
         return "docker"
+
+    manifest = read_install_manifest(manifest_path=manifest_path)
+    if manifest is not None:
+        return str(manifest["method"])
 
     plat = platform_name or detect_platform()
     if plat == "linux":
@@ -183,8 +263,12 @@ def detect_install_method(
             return "deb"
         if has_dpkg is None and _is_debian_like_linux() and shutil.which("dpkg") is not None:
             return "deb"
+        if os.getenv("TPOTG_PORTABLE_DIR", "").strip():
+            return "portable"
         return "unknown"
     if plat == "windows":
+        if os.getenv("TPOTG_PORTABLE_DIR", "").strip():
+            return "windows_portable"
         return "windows_installer"
     if plat == "darwin":
         return "macos_dmg"
@@ -247,6 +331,7 @@ def select_asset(
     is_appimage: Optional[bool] = None,
     has_dpkg: Optional[bool] = None,
     in_docker: Optional[bool] = None,
+    install_method: Optional[str] = None,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     """Selects the best matching release asset and SHA256SUMS.txt URL for the runtime."""
     sha256sums_url: Optional[str] = None
@@ -256,25 +341,36 @@ def select_asset(
             break
 
     docker_env = is_docker() if in_docker is None else in_docker
-    if docker_env:
+    if docker_env or install_method == "docker":
         return None, sha256sums_url
 
     if platform_name == "linux":
-        running_appimage = bool(os.getenv("APPIMAGE")) if is_appimage is None else is_appimage
-        if has_dpkg is not None:
-            dpkg_available = has_dpkg
-        else:
-            dpkg_available = _is_debian_like_linux() and (shutil.which("dpkg") is not None)
-        if running_appimage:
+        if install_method == "appimage":
             suffixes: Tuple[str, ...] = (".appimage", ".deb", "-portable.tar.gz", ".tar.gz")
-        elif dpkg_available:
+        elif install_method == "deb":
             suffixes = (".deb", "-portable.tar.gz", ".tar.gz")
-        else:
+        elif install_method == "portable":
             suffixes = ("-portable.tar.gz", ".tar.gz")
+        else:
+            running_appimage = bool(os.getenv("APPIMAGE")) if is_appimage is None else is_appimage
+            if has_dpkg is not None:
+                dpkg_available = has_dpkg
+            else:
+                dpkg_available = _is_debian_like_linux() and (shutil.which("dpkg") is not None)
+            if running_appimage:
+                suffixes = (".appimage", ".deb", "-portable.tar.gz", ".tar.gz")
+            elif dpkg_available:
+                suffixes = (".deb", "-portable.tar.gz", ".tar.gz")
+            else:
+                suffixes = ("-portable.tar.gz", ".tar.gz")
         return _find_matching_asset(assets, suffixes, arch), sha256sums_url
 
     if platform_name == "windows":
-        return _find_matching_asset(assets, ("-setup.exe", ".exe", "-portable.zip", ".zip"), arch), sha256sums_url
+        if install_method == "windows_portable":
+            suffixes = ("-portable.zip", ".zip")
+        else:
+            suffixes = ("-setup.exe", ".exe", "-portable.zip", ".zip")
+        return _find_matching_asset(assets, suffixes, arch), sha256sums_url
 
     if platform_name == "darwin":
         return _find_matching_asset(assets, (".dmg",), arch), sha256sums_url
@@ -380,22 +476,29 @@ async def check_for_update(
     tag_name = str(release.get("tag_name") or "").strip()
     latest_version = tag_name.lstrip("vV")
     assets = release.get("assets") or []
+    manifest = None if docker_env else read_install_manifest()
+    install_method_source = "manifest" if manifest is not None else "detected"
     install_method = detect_install_method(platform_name, in_docker=docker_env)
-    asset, sha256sums_url = select_asset(assets, platform_name, arch, in_docker=docker_env)
+    asset, sha256sums_url = select_asset(
+        assets,
+        platform_name,
+        arch,
+        in_docker=docker_env,
+        install_method=install_method if manifest is not None else None,
+    )
     asset_name_lower = str((asset or {}).get("name") or "").lower()
-    if (
-        not docker_env
-        and asset
-        and (asset_name_lower.endswith(".tar.gz") or asset_name_lower.endswith(".zip"))
-    ):
-        install_method = "portable"
+    if not docker_env and asset:
+        if asset_name_lower.endswith(".tar.gz"):
+            install_method = "portable"
+        elif asset_name_lower.endswith(".zip"):
+            install_method = "windows_portable" if platform_name == "windows" else "portable"
 
     can_auto_install = bool(
         not docker_env
         and asset
         and install_method != "unknown"
         and (
-            install_method in ("appimage", "portable", "windows_installer", "macos_dmg")
+            install_method in ("appimage", "portable", "windows_installer", "windows_portable", "macos_dmg")
             or (install_method == "deb" and asset_name_lower.endswith(".deb"))
         )
     )
@@ -415,6 +518,7 @@ async def check_for_update(
         "arch": arch,
         "is_docker": docker_env,
         "install_method": install_method,
+        "install_method_source": install_method_source,
         "can_auto_install": can_auto_install,
         "asset": asset,
         "sha256sums_url": sha256sums_url,
@@ -434,6 +538,133 @@ async def _download_file(client: httpx.AsyncClient, url: str, dest: Path) -> Non
                 f.write(chunk)
 
 
+def build_relaunch_command() -> Optional[List[str]]:
+    """Builds the command used to relaunch the current application after an update."""
+    appimage = os.getenv("APPIMAGE", "").strip()
+    if appimage:
+        return [appimage, *sys.argv[1:]]
+    if getattr(sys, "frozen", False):
+        return [sys.executable, *sys.argv[1:]]
+    if sys.executable and sys.argv:
+        return [sys.executable, *sys.argv]
+    return None
+
+
+def _resolve_portable_target_dir() -> Optional[Path]:
+    """Resolves the target directory for portable archive updates."""
+    env_dir = os.getenv("TPOTG_PORTABLE_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir).expanduser().resolve()
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return None
+
+
+def _is_within_directory(root: Path, target: Path) -> bool:
+    """Returns True if `target` resolves inside `root`."""
+    try:
+        target.resolve().relative_to(root.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def _safe_extract_tar_gz(asset_path: Path, extract_dir: Path) -> Path:
+    """Safely extracts a .tar.gz archive, blocking path traversal and escaping links."""
+    extract_dir.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(asset_path, "r:gz") as tf:
+        for member in tf.getmembers():
+            member_path = extract_dir / member.name
+            if not _is_within_directory(extract_dir, member_path):
+                raise ValueError(f"Unsafe archive entry path: {member.name}")
+            if member.issym() or member.islnk():
+                link_target = (member_path.parent / member.linkname) if not os.path.isabs(member.linkname) else Path(member.linkname)
+                if not _is_within_directory(extract_dir, link_target):
+                    raise ValueError(f"Unsafe archive link target: {member.name} -> {member.linkname}")
+        tf.extractall(extract_dir)
+    return extract_dir
+
+
+def _safe_extract_zip(asset_path: Path, extract_dir: Path) -> Path:
+    """Safely extracts a .zip archive, blocking path traversal entries."""
+    extract_dir.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(asset_path, "r") as zf:
+        for info in zf.infolist():
+            member_path = extract_dir / info.filename
+            if not _is_within_directory(extract_dir, member_path):
+                raise ValueError(f"Unsafe archive entry path: {info.filename}")
+        zf.extractall(extract_dir)
+    return extract_dir
+
+
+def _write_posix_portable_helper(
+    script_path: Path,
+    extract_dir: Path,
+    target_dir: Path,
+    relaunch_cmd: Optional[List[str]] = None,
+) -> Path:
+    """Writes a POSIX shell helper script to swap extracted portable files and relaunch."""
+    lines = [
+        "#!/bin/sh",
+        "set -e",
+        'WAIT_PID="${1:-}"',
+        'if [ -n "$WAIT_PID" ]; then',
+        '  i=0',
+        '  while kill -0 "$WAIT_PID" 2>/dev/null && [ "$i" -lt 60 ]; do',
+        '    sleep 0.5',
+        '    i=$((i + 1))',
+        '  done',
+        "fi",
+        f"mkdir -p {shlex.quote(str(target_dir))}",
+        f"cp -rf {shlex.quote(str(extract_dir))}/. {shlex.quote(str(target_dir))}/",
+    ]
+    if relaunch_cmd:
+        quoted_cmd = " ".join(shlex.quote(part) for part in relaunch_cmd)
+        lines.append(f"nohup {quoted_cmd} >/dev/null 2>&1 &")
+    script_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    os.chmod(script_path, 0o755)
+    return script_path
+
+
+def _write_windows_portable_helper(
+    script_path: Path,
+    extract_dir: Path,
+    target_dir: Path,
+    relaunch_cmd: Optional[List[str]] = None,
+) -> Path:
+    """Writes a Windows .cmd helper script to swap extracted portable files after exit and relaunch."""
+    lines = [
+        "@echo off",
+        "setlocal",
+        "set WAIT_PID=%~1",
+        "if not \"%WAIT_PID%\"==\"\" (",
+        "  for /l %%i in (1,1,60) do (",
+        "    tasklist /FI \"PID eq %WAIT_PID%\" 2>NUL | find /I \"%WAIT_PID%\" >NUL",
+        "    if errorlevel 1 goto copy_files",
+        "    ping -n 2 127.0.0.1 >NUL",
+        "  )",
+        ")",
+        ":copy_files",
+        f'if not exist "{target_dir}" mkdir "{target_dir}"',
+        f'robocopy "{extract_dir}" "{target_dir}" /E /IS /IT /NFL /NDL /NJH /NJS /NC /NS >NUL',
+        "if errorlevel 8 exit /b %errorlevel%",
+    ]
+    if relaunch_cmd:
+        quoted_cmd = " ".join(f'"{part}"' if " " in part else part for part in relaunch_cmd)
+        lines.append(f'start "" {quoted_cmd}')
+    script_path.write_text("\r\n".join(lines) + "\r\n", encoding="utf-8")
+    return script_path
+
+
+def _spawn_detached(cmd: List[str]) -> None:
+    """Spawns a detached background process across Linux/macOS/Windows."""
+    if sys.platform == "win32":
+        flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        subprocess.Popen(cmd, creationflags=flags, close_fds=True)
+    else:
+        subprocess.Popen(cmd, close_fds=True, start_new_session=True)
+
+
 def _install_deb(asset_path: Path) -> Dict[str, Any]:
     has_display = bool(os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY"))
     commands: List[List[str]] = []
@@ -446,11 +677,21 @@ def _install_deb(asset_path: Path) -> Dict[str, Any]:
         try:
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
             if proc.returncode == 0:
+                relaunch_cmd = build_relaunch_command()
+                set_pending_restart({
+                    "method": "deb",
+                    "path": str(asset_path),
+                    "relaunch_cmd": relaunch_cmd,
+                    "helper_script": None,
+                })
                 return {
                     "status": "installed",
                     "path": str(asset_path),
                     "restart_required": True,
-                    "message": "Package installed successfully. Please restart the application.",
+                    "can_restart_now": bool(relaunch_cmd),
+                    "relaunch_cmd": relaunch_cmd,
+                    "helper_status": "ready" if relaunch_cmd else "manual",
+                    "message": "Package installed successfully. Restart now or later to apply.",
                 }
         except Exception as exc:
             logger.warning("Elevation command %s failed: %s", cmd[0], exc)
@@ -460,6 +701,9 @@ def _install_deb(asset_path: Path) -> Dict[str, Any]:
         "status": "downloaded_only",
         "path": str(asset_path),
         "command": manual_cmd,
+        "restart_required": False,
+        "can_restart_now": False,
+        "helper_status": "manual",
         "message": f"Update downloaded and verified. Run: {manual_cmd}",
     }
 
@@ -473,47 +717,185 @@ def _install_appimage(asset_path: Path) -> Dict[str, Any]:
         shutil.copy2(asset_path, tmp_target)
         os.chmod(tmp_target, 0o755)
         os.replace(tmp_target, target)
+        relaunch_cmd = build_relaunch_command()
+        set_pending_restart({
+            "method": "appimage",
+            "path": str(target),
+            "relaunch_cmd": relaunch_cmd,
+            "helper_script": None,
+        })
         return {
             "status": "installed",
             "path": str(target),
             "restart_required": True,
-            "message": "AppImage replaced atomically. Please restart the application.",
+            "can_restart_now": bool(relaunch_cmd),
+            "relaunch_cmd": relaunch_cmd,
+            "helper_status": "ready" if relaunch_cmd else "manual",
+            "message": "AppImage replaced atomically. Restart now or later to apply.",
         }
     return {
         "status": "downloaded_only",
         "path": str(asset_path),
+        "restart_required": False,
+        "can_restart_now": False,
+        "helper_status": "manual",
         "message": f"AppImage downloaded and marked executable at {asset_path}",
     }
 
 
 def _install_portable_tar_gz(asset_path: Path) -> Dict[str, Any]:
-    extract_dir = asset_path.parent / "extracted"
-    extract_dir.mkdir(parents=True, exist_ok=True)
-    extract_root = extract_dir.resolve()
-    with tarfile.open(asset_path, "r:gz") as tf:
-        for member in tf.getmembers():
-            member_path = (extract_dir / member.name).resolve()
-            if not str(member_path).startswith(str(extract_root)):
-                raise ValueError(f"Unsafe archive entry path: {member.name}")
-        tf.extractall(extract_dir)
-
-    portable_target = os.getenv("TPOTG_PORTABLE_DIR", "").strip()
-    if portable_target:
-        target_dir = Path(portable_target)
-        target_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(extract_dir, target_dir, dirs_exist_ok=True)
+    extract_dir = _safe_extract_tar_gz(asset_path, asset_path.parent / "extracted")
+    target_dir = _resolve_portable_target_dir()
+    if target_dir is not None:
+        relaunch_cmd = build_relaunch_command()
+        helper_path = _write_posix_portable_helper(
+            asset_path.parent / "apply_update.sh",
+            extract_dir=extract_dir,
+            target_dir=target_dir,
+            relaunch_cmd=relaunch_cmd,
+        )
+        set_pending_restart({
+            "method": "portable",
+            "path": str(target_dir),
+            "extract_dir": str(extract_dir),
+            "helper_script": str(helper_path),
+            "relaunch_cmd": relaunch_cmd,
+        })
         return {
             "status": "installed",
             "path": str(target_dir),
+            "extract_dir": str(extract_dir),
+            "helper_script": str(helper_path),
             "restart_required": True,
-            "message": f"Portable update installed to {target_dir}. Please restart the application.",
+            "can_restart_now": True,
+            "relaunch_cmd": relaunch_cmd,
+            "helper_status": "staged",
+            "message": f"Portable update staged for {target_dir}. Restart now or later to apply.",
         }
 
     return {
         "status": "installed",
         "path": str(extract_dir),
+        "extract_dir": str(extract_dir),
         "restart_required": True,
+        "can_restart_now": False,
+        "relaunch_cmd": None,
+        "helper_status": "manual",
         "message": f"Portable update downloaded, verified, and extracted to {extract_dir}.",
+    }
+
+
+def _install_portable_zip(asset_path: Path) -> Dict[str, Any]:
+    extract_dir = _safe_extract_zip(asset_path, asset_path.parent / "extracted")
+    target_dir = _resolve_portable_target_dir()
+    if target_dir is not None:
+        relaunch_cmd = build_relaunch_command()
+        helper_path = _write_windows_portable_helper(
+            asset_path.parent / "apply_update.cmd",
+            extract_dir=extract_dir,
+            target_dir=target_dir,
+            relaunch_cmd=relaunch_cmd,
+        )
+        set_pending_restart({
+            "method": "windows_portable",
+            "path": str(target_dir),
+            "extract_dir": str(extract_dir),
+            "helper_script": str(helper_path),
+            "relaunch_cmd": relaunch_cmd,
+        })
+        return {
+            "status": "installed",
+            "path": str(target_dir),
+            "extract_dir": str(extract_dir),
+            "helper_script": str(helper_path),
+            "restart_required": True,
+            "can_restart_now": True,
+            "relaunch_cmd": relaunch_cmd,
+            "helper_status": "staged",
+            "message": f"Portable Windows update staged for {target_dir}. Restart now or later to apply.",
+        }
+
+    return {
+        "status": "installed",
+        "path": str(extract_dir),
+        "extract_dir": str(extract_dir),
+        "restart_required": True,
+        "can_restart_now": False,
+        "relaunch_cmd": None,
+        "helper_status": "manual",
+        "message": f"Portable archive downloaded, verified, and extracted to {extract_dir}.",
+    }
+
+
+def trigger_restart(
+    delay_seconds: float = 0.5,
+    exit_fn: Optional[Callable[[], None]] = None,
+) -> Dict[str, Any]:
+    """Triggers a clean stop and relaunch (or staged portable helper swap) to apply an update."""
+    if is_docker():
+        return {
+            "status": "docker_manual",
+            "restarting": False,
+            "helper_status": "manual",
+            "command": DOCKER_PULL_COMMAND,
+            "message": f"Run: {DOCKER_PULL_COMMAND}",
+        }
+
+    pending = get_pending_restart()
+    helper_script = pending.get("helper_script")
+    pid = os.getpid()
+
+    if helper_script and Path(helper_script).is_file():
+        script_str = str(helper_script)
+        if detect_platform() == "windows" or script_str.lower().endswith(".cmd"):
+            cmd = ["cmd.exe", "/c", script_str, str(pid)]
+        else:
+            cmd = ["sh", script_str, str(pid)]
+        _spawn_detached(cmd)
+        helper_status = "launched"
+    else:
+        relaunch_cmd = pending.get("relaunch_cmd") or build_relaunch_command()
+        if not relaunch_cmd:
+            return {
+                "status": "manual_restart_required",
+                "restarting": False,
+                "helper_status": "manual",
+                "message": "Automatic relaunch is unavailable. Please restart the application manually.",
+            }
+        wait_secs = max(0.2, float(delay_seconds) + 0.5)
+        relaunch_wrapper = [
+            sys.executable,
+            "-c",
+            (
+                "import time, subprocess, sys; "
+                "time.sleep(float(sys.argv[1])); "
+                "subprocess.Popen(sys.argv[2:], close_fds=True)"
+            ),
+            str(wait_secs),
+            *relaunch_cmd,
+        ]
+        _spawn_detached(relaunch_wrapper)
+        helper_status = "launched"
+
+    clear_pending_restart()
+
+    if exit_fn is not None:
+        exit_fn()
+    else:
+        def _delayed_exit() -> None:
+            time.sleep(max(0.1, float(delay_seconds)))
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except Exception as exc:
+                logger.warning("Failed to send SIGTERM for restart: %s", exc)
+
+        threading.Thread(target=_delayed_exit, daemon=True, name="updater-restart").start()
+
+    return {
+        "status": "restarting",
+        "restarting": True,
+        "helper_status": helper_status,
+        "message": "Restarting application to apply update...",
     }
 
 
@@ -587,14 +969,30 @@ async def install_update() -> Dict[str, Any]:
         if lower_name.endswith(".exe"):
             flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             subprocess.Popen([str(asset_path), "/SILENT"], creationflags=flags, close_fds=True)
+            relaunch_cmd = build_relaunch_command()
+            set_pending_restart({
+                "method": "windows_installer",
+                "path": str(asset_path),
+                "relaunch_cmd": relaunch_cmd,
+                "helper_script": None,
+            })
             return {
                 "status": "installing",
                 "path": str(asset_path),
-                "message": "Windows installer launched silently.",
+                "restart_required": True,
+                "can_restart_now": bool(relaunch_cmd),
+                "relaunch_cmd": relaunch_cmd,
+                "helper_status": "launched",
+                "message": "Windows installer launched silently. Restart now or later to complete.",
             }
+        if lower_name.endswith(".zip"):
+            return _install_portable_zip(asset_path)
         return {
             "status": "downloaded_only",
             "path": str(asset_path),
+            "restart_required": False,
+            "can_restart_now": False,
+            "helper_status": "manual",
             "message": f"Portable archive downloaded and verified at {asset_path}",
         }
 
@@ -603,11 +1001,17 @@ async def install_update() -> Dict[str, Any]:
         return {
             "status": "installing",
             "path": str(asset_path),
-            "message": "Opened macOS disk image.",
+            "restart_required": False,
+            "can_restart_now": False,
+            "helper_status": "manual",
+            "message": "Opened macOS disk image. Drag the app to Applications to complete the update.",
         }
 
     return {
         "status": "downloaded_only",
         "path": str(asset_path),
+        "restart_required": False,
+        "can_restart_now": False,
+        "helper_status": "manual",
         "message": f"Update downloaded to {asset_path}",
     }

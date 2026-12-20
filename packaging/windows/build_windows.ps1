@@ -49,7 +49,25 @@ if (-not (Test-Path (Join-Path $BundleDir "tpot.g.exe"))) {
   throw "Missing tpot.g.exe in $BundleDir"
 }
 
+$ManifestArch = if ($Arch -eq "arm64" -or $Arch -eq "aarch64") { "arm64" } else { "amd64" }
+function Write-InstallManifest {
+  param(
+    [string]$TargetDir,
+    [string]$Method
+  )
+  $ManifestPath = Join-Path $TargetDir "install.json"
+  $Manifest = [ordered]@{
+    method = $Method
+    platform = "windows"
+    arch = $ManifestArch
+    version = $Version
+    managed_by_updater = $true
+  }
+  $Manifest | ConvertTo-Json -Depth 2 | Set-Content -Encoding UTF8 $ManifestPath
+}
+
 # Portable ZIP
+Write-InstallManifest -TargetDir $BundleDir -Method "windows_portable"
 $PortableZip = Join-Path $OutDir "TPot.G-$Version-windows-$Arch-portable.zip"
 if (Test-Path $PortableZip) { Remove-Item $PortableZip -Force }
 if (Get-Command "7z" -ErrorAction SilentlyContinue) {
@@ -60,6 +78,7 @@ if (Get-Command "7z" -ErrorAction SilentlyContinue) {
 }
 
 # Inno Setup Installer
+Write-InstallManifest -TargetDir $BundleDir -Method "windows_installer"
 $IsccPath = $null
 $IsccCmd = Get-Command "ISCC.exe" -ErrorAction SilentlyContinue
 if ($IsccCmd -and $IsccCmd.Source) {

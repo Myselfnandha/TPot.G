@@ -226,6 +226,13 @@ async def install_system_update(_auth=Depends(verify_admin_auth)):
         raise HTTPException(status_code=502, detail=f"Failed to download update: {exc}")
 
 
+@router.post("/update/restart")
+async def restart_system_update(_auth=Depends(verify_admin_auth)):
+    """Cleanly stops and relaunches the application to complete an update (admin only)."""
+    from app.services.updater import trigger_restart
+    return trigger_restart()
+
+
 @router.get("/playback-diagnostics", dependencies=[Depends(verify_auth)])
 async def get_playback_diagnostics():
     """Returns structured timing diagnostics for the most recent playback session."""

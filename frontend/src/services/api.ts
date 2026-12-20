@@ -1129,6 +1129,12 @@ class ApiService {
     });
   }
 
+  async restartApp(): Promise<AppUpdateRestartResponse> {
+    return this.request<AppUpdateRestartResponse>('/api/system/update/restart', {
+      method: 'POST',
+    });
+  }
+
   async getPlaybackDiagnostics(): Promise<PlaybackDiagnosticsResponse> {
     return this.request<PlaybackDiagnosticsResponse>('/api/system/playback-diagnostics');
   }
@@ -1457,6 +1463,14 @@ export interface AppUpdateInstallResponse {
   asset_name?: string | null;
   version?: string | null;
   sha256_verified?: boolean;
+  restart_required?: boolean;
+  install_method?: string;
+}
+
+export interface AppUpdateRestartResponse {
+  status: string;
+  message: string;
+  restarting?: boolean;
 }
 
 export interface PlaybackDiagnosticsSummary {

@@ -3874,56 +3874,77 @@ export const CinemaView: React.FC = () => {
                               style={{ ...panelStyle, contain: 'layout style' }}
                               className="cinema-date-panel rounded-2xl border border-border/60 bg-card/90 overflow-hidden shadow-xs flex flex-col"
                             >
-                              {/* Date Container Header */}
-                              {!isContinuation && (
-                                <div
-                                  data-date-marker={group.key}
-                                  className={`cinema-date-header h-10 ${isSingleCardNarrow ? 'px-2.5' : 'px-3.5'} bg-gradient-to-r from-emerald-500/15 via-card/85 to-card/70 border-b border-emerald-500/25 flex items-center justify-between gap-1.5 select-none`}
-                                >
-                                  <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
-                                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0 shadow-xs shadow-emerald-500/40" />
-                                    <span className="text-sm font-bold text-foreground truncate" title={group.label}>
-                                      {group.label}
-                                    </span>
-                                    {!isSingleCardNarrow && group.subLabel && (
+                              {/* Date Container Header (matching h-10 bar for continuation panels so row cards align) */}
+                              <div
+                                data-date-marker={!isContinuation ? group.key : undefined}
+                                data-date-continuation-header={isContinuation ? 'true' : undefined}
+                                className={`cinema-date-header h-10 shrink-0 ${isSingleCardNarrow ? 'px-2.5' : 'px-3.5'} ${isContinuation
+                                    ? 'bg-muted/25 border-b border-border/50'
+                                    : 'bg-gradient-to-r from-emerald-500/15 via-card/85 to-card/70 border-b border-emerald-500/25'
+                                  } flex items-center justify-between gap-1.5 select-none`}
+                              >
+                                <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
+                                  <span
+                                    className={`rounded-full shrink-0 ${isContinuation
+                                        ? 'w-2 h-2 bg-emerald-500/45'
+                                        : 'w-2.5 h-2.5 bg-emerald-500 shadow-xs shadow-emerald-500/40'
+                                      }`}
+                                  />
+                                  <span
+                                    className={`text-sm truncate ${isContinuation
+                                        ? 'font-semibold text-muted-foreground'
+                                        : 'font-bold text-foreground'
+                                      }`}
+                                    title={isContinuation ? `${group.label} (cont.)` : group.label}
+                                  >
+                                    {group.label}
+                                  </span>
+                                  {isContinuation ? (
+                                    !isSingleCardNarrow && (
+                                      <span className="text-[11px] text-muted-foreground/60 font-medium shrink-0">
+                                        cont.
+                                      </span>
+                                    )
+                                  ) : (
+                                    !isSingleCardNarrow && group.subLabel && (
                                       <span className="text-xs text-muted-foreground/70 font-mono hidden sm:inline shrink-0">
                                         {group.subLabel}
                                       </span>
-                                    )}
-                                  </div>
-
-                                  {isSelectionMode && (
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        const vIds = chunkVideos.map((v) => v.message_id);
-                                        const allSel = vIds.every((id) => selectedIds.has(id));
-                                        setSelectedIds((prev) => {
-                                          const next = new Set(prev);
-                                          if (allSel) {
-                                            vIds.forEach((id) => next.delete(id));
-                                          } else {
-                                            vIds.forEach((id) => next.add(id));
-                                          }
-                                          return next;
-                                        });
-                                      }}
-                                      title={groupSelected ? `Deselect all in ${group.label}` : `Select all in ${group.label}`}
-                                      aria-label={groupSelected ? `Deselect all ${chunkVideos.length} files in ${group.label}` : `Select all ${chunkVideos.length} files in ${group.label}`}
-                                      className={`h-6 ${isSingleCardNarrow ? 'px-1.5' : 'px-2'} text-[10px] font-semibold shrink-0 rounded-lg cursor-pointer transition-colors ${groupSelected
-                                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/40 hover:bg-emerald-500/25'
-                                          : 'bg-muted/50 text-muted-foreground hover:text-foreground hover:bg-muted border border-border/50'
-                                        }`}
-                                    >
-                                      {groupSelected ? 'Deselect all' : 'Select all'}
-                                    </button>
+                                    )
                                   )}
                                 </div>
-                              )}
+
+                                {isSelectionMode && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      const vIds = chunkVideos.map((v) => v.message_id);
+                                      const allSel = vIds.every((id) => selectedIds.has(id));
+                                      setSelectedIds((prev) => {
+                                        const next = new Set(prev);
+                                        if (allSel) {
+                                          vIds.forEach((id) => next.delete(id));
+                                        } else {
+                                          vIds.forEach((id) => next.add(id));
+                                        }
+                                        return next;
+                                      });
+                                    }}
+                                    title={groupSelected ? `Deselect all in ${group.label}` : `Select all in ${group.label}`}
+                                    aria-label={groupSelected ? `Deselect all ${chunkVideos.length} files in ${group.label}` : `Select all ${chunkVideos.length} files in ${group.label}`}
+                                    className={`h-6 ${isSingleCardNarrow ? 'px-1.5' : 'px-2'} text-[10px] font-semibold shrink-0 rounded-lg cursor-pointer transition-colors ${groupSelected
+                                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/40 hover:bg-emerald-500/25'
+                                        : 'bg-muted/50 text-muted-foreground hover:text-foreground hover:bg-muted border border-border/50'
+                                      }`}
+                                  >
+                                    {groupSelected ? 'Deselect all' : 'Select all'}
+                                  </button>
+                                )}
+                              </div>
 
                               {/* Cards Grid Inside Date Container */}
-                              <div className="p-1.5 grid items-stretch" style={innerGridStyle}>
+                              <div className="p-1.5 grid items-stretch flex-1" style={innerGridStyle}>
                                 {chunkVideos.map((video) => {
                                   const media = visibleMediaInfoMap.get(`${video.chat_id}_${video.message_id}`) || parseMediaInfo(video.filename);
                                   const cardDensity = CINEMA_CARD_DENSITY_STYLES[viewMode === 'fit' || viewMode === 'large' ? viewMode : 'dense'];

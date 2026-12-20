@@ -227,6 +227,8 @@ export const SettingsView: React.FC = () => {
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [installResult, setInstallResult] = useState<AppUpdateInstallResponse | null>(null);
+  const [restartingApp, setRestartingApp] = useState(false);
+  const [restartDismissed, setRestartDismissed] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const autoInstallAttemptedRef = React.useRef<string | null>(null);
 
@@ -301,6 +303,7 @@ export const SettingsView: React.FC = () => {
     setUpdateError(null);
     if (force) {
       setInstallResult(null);
+      setRestartDismissed(false);
     }
     try {
       const res = await api.checkAppUpdate(
@@ -378,12 +381,14 @@ export const SettingsView: React.FC = () => {
     setInstallingUpdate(true);
     setUpdateError(null);
     setInstallResult(null);
+    setRestartDismissed(false);
     try {
       const res = await api.installAppUpdate();
       setInstallResult(res);
+      const needsAction = res.status === 'docker_manual' || res.status === 'downloaded_only' || res.status === 'macos_dmg_opened';
       addToast({
-        type: res.status === 'docker_manual' || res.status === 'downloaded_only' ? 'info' : 'success',
-        title: res.status === 'docker_manual' || res.status === 'downloaded_only' ? 'Action Required' : 'Update Started',
+        type: needsAction ? 'info' : 'success',
+        title: res.restart_required ? 'Update Ready to Restart' : needsAction ? 'Action Required' : 'Update Started',
         message: res.message,
       });
     } catch (err: any) {
@@ -392,6 +397,58 @@ export const SettingsView: React.FC = () => {
       addToast({ type: 'error', title: 'Update Install Failed', message: msg });
     } finally {
       setInstallingUpdate(false);
+    }
+  };
+
+  const handleRestartNow = async () => {
+    if (restartingApp) return;
+    setRestartingApp(true);
+    setUpdateError(null);
+    try {
+      const res = await api.restartApp();
+      addToast({
+        type: 'success',
+        title: 'Restarting TPot.G',
+        message: res.message || 'The app is restarting to apply the update.',
+      });
+    } catch (err: any) {
+      const msg = err?.message || 'Unable to restart automatically. Please restart TPot.G manually.';
+      setUpdateError(msg);
+      addToast({ type: 'error', title: 'Restart Failed', message: msg });
+      setRestartingApp(false);
+    }
+  };
+
+  const handleRestartLater = () => {
+    setRestartDismissed(true);
+    addToast({
+      type: 'info',
+      title: 'Restart Later',
+      message: 'The update is staged. Please restart TPot.G manually when you are ready.',
+    });
+  };
+
+  const formatInstallMethod = (method?: string | null) => {
+    switch ((method || '').toLowerCase()) {
+      case 'deb':
+        return '.deb';
+      case 'appimage':
+        return 'AppImage';
+      case 'portable':
+        return 'Portable';
+      case 'windows_installer':
+        return 'Windows Installer';
+      case 'windows_portable':
+        return 'Windows Portable';
+      case 'macos_dmg':
+        return 'macOS DMG (manual)';
+      case 'docker':
+        return 'Docker';
+      case 'unknown':
+      case '':
+        return 'install method unknown';
+      default:
+        return method || 'install method unknown';
     }
   };
 
@@ -1542,10 +1599,7 @@ export const SettingsView: React.FC = () => {
                       )}
                       {updateInfo && (
                         <Badge variant="outline" className="text-xs font-mono text-foreground/80">
-                          {updateInfo.platform}/{updateInfo.arch}
-                          {updateInfo.install_method && updateInfo.install_method !== 'unknown'
-                            ? ` (${updateInfo.install_method})`
-                            : ' (install method unknown)'}
+                          {updateInfo.platform}/{updateInfo.arch} ({formatInstallMethod(updateInfo.install_method)})
                         </Badge>
                       )}
                     </div>
@@ -1647,6 +1701,12 @@ export const SettingsView: React.FC = () => {
                       </p>
                     )}
 
+                    {updateInfo.install_method === 'macos_dmg' && (
+                      <p className="text-xs text-foreground/80">
+                        macOS updates are manual: after opening the downloaded DMG, drag <span className="font-medium text-foreground">TPot.G</span> into your <span className="font-medium text-foreground">Applications</span> folder to replace the current version.
+                      </p>
+                    )}
+
                     <div className="flex flex-wrap items-center gap-2">
                       {updateInfo.can_auto_install && (
                         <Button
@@ -1720,6 +1780,47 @@ export const SettingsView: React.FC = () => {
                     {installResult.path && (
                       <div className="text-xs font-mono text-foreground/75">
                         Path: {installResult.path}
+                      </div>
+                    )}
+                    {installResult.restart_required && !restartDismissed && (
+                      <div className="pt-2 mt-2 border-t border-border/60 flex flex-wrap items-center justify-between gap-3">
+                        <span className="text-xs font-medium text-foreground">
+                          Restart required to finish applying this update.
+                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button
+                            size="sm"
+                            disabled={restartingApp}
+                            onClick={() => void handleRestartNow()}
+                            className="h-8 text-xs gap-1.5 cursor-pointer"
+                          >
+                            <RotateCcw className={`w-3.5 h-3.5 ${restartingApp ? 'animate-spin' : ''}`} />
+                            <span>{restartingApp ? 'Restarting...' : 'Restart Now'}</span>
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={restartingApp}
+                            onClick={handleRestartLater}
+                            className="h-8 text-xs cursor-pointer"
+                          >
+                            Restart Later
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+                    {installResult.restart_required && restartDismissed && (
+                      <div className="pt-2 mt-2 border-t border-border/60 flex flex-wrap items-center justify-between gap-2 text-xs text-foreground/75">
+                        <span>Update staged. Restart TPot.G manually when you are ready to finish installing.</span>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={restartingApp}
+                          onClick={() => void handleRestartNow()}
+                          className="h-7 px-2 text-xs cursor-pointer"
+                        >
+                          Restart Now
+                        </Button>
                       </div>
                     )}
                   </div>

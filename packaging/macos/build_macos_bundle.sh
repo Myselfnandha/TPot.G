@@ -58,8 +58,26 @@ if [ ! -d "${APP_DIR}" ]; then
   exit 1
 fi
 
+if [ "${ARCH_LABEL}" = "arm64" ] || [ "${ARCH_LABEL}" = "aarch64" ]; then
+  MANIFEST_ARCH="arm64"
+else
+  MANIFEST_ARCH="amd64"
+fi
+
 # Verify binary help execution inside the app bundle
 "${APP_DIR}/Contents/MacOS/tpot.g" --help >/dev/null || true
+
+# Write install manifest inside the .app bundle Resources/app dir
+mkdir -p "${APP_DIR}/Contents/Resources/app"
+cat > "${APP_DIR}/Contents/Resources/app/install.json" <<EOF
+{
+  "method": "macos_dmg",
+  "platform": "darwin",
+  "arch": "${MANIFEST_ARCH}",
+  "version": "${VERSION}",
+  "managed_by_updater": false
+}
+EOF
 
 DMG_PATH="${OUT_DIR}/TPot.G-${VERSION}-macos-${ARCH_LABEL}.dmg"
 hdiutil create -volname "TPot.G" -srcfolder "${APP_DIR}" -ov -format UDZO "${DMG_PATH}"

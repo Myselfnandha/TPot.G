@@ -1,8 +1,12 @@
 """Unit tests for GitHub auto-update check and platform-aware installer."""
 
 import hashlib
+import io
+import json
 import os
+import tarfile
 import tempfile
+import zipfile
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -31,8 +35,10 @@ SAMPLE_ASSETS = [
 @pytest.fixture(autouse=True)
 def _reset_updater_cache():
     updater.clear_update_cache()
+    updater.clear_pending_restart()
     yield
     updater.clear_update_cache()
+    updater.clear_pending_restart()
 
 
 def test_config_defaults():
@@ -455,3 +461,266 @@ def test_playback_diagnostics_summary_and_route(monkeypatch):
     assert resp.status_code == 200
     body = resp.json()
     assert body["last_playback"]["filename"] == "movie.mkv"
+
+
+def test_read_install_manifest_and_detect_fallback(monkeypatch, tmp_path):
+    manifest_file = tmp_path / "install.json"
+    manifest_file.write_text(json.dumps({"method": "Windows_Portable"}), encoding="utf-8")
+    monkeypatch.setenv("TPOTG_INSTALL_MANIFEST", str(manifest_file))
+
+    parsed = updater.read_install_manifest()
+    assert parsed is not None
+    assert parsed["method"] == "windows_portable"
+    assert updater.detect_install_method("windows", in_docker=False) == "windows_portable"
+    # Explicit Docker runtime still takes precedence over manifest
+    assert updater.detect_install_method("linux", in_docker=True) == "docker"
+
+    # Invalid JSON falls back to runtime detection
+    manifest_file.write_text("{not valid json", encoding="utf-8")
+    monkeypatch.setattr(updater, "_is_debian_like_linux", lambda: False)
+    monkeypatch.delenv("APPIMAGE", raising=False)
+    monkeypatch.delenv("TPOTG_PORTABLE_DIR", raising=False)
+    assert updater.read_install_manifest() is None
+    assert updater.detect_install_method("linux", in_docker=False) == "unknown"
+
+    # Unrecognized method falls back to runtime detection
+    manifest_file.write_text(json.dumps({"method": "unknown_pkg"}), encoding="utf-8")
+    assert updater.read_install_manifest() is None
+    assert updater.detect_install_method("windows", in_docker=False) == "windows_installer"
+
+    # Missing override file falls back safely
+    monkeypatch.setenv("TPOTG_INSTALL_MANIFEST", str(tmp_path / "does_not_exist.json"))
+    assert updater.read_install_manifest() is None
+    assert updater.detect_install_method("darwin", in_docker=False) == "macos_dmg"
+
+
+def test_select_asset_respects_windows_portable_manifest():
+    asset, sums_url = updater.select_asset(
+        SAMPLE_ASSETS,
+        "windows",
+        "amd64",
+        in_docker=False,
+        install_method="windows_portable",
+    )
+    assert asset["name"] == "TPotG-1.2.0-win-amd64-portable.zip"
+    assert sums_url == "https://example.com/SHA256SUMS.txt"
+
+
+@pytest.mark.asyncio
+async def test_check_for_update_uses_manifest_for_windows_portable(monkeypatch, tmp_path):
+    manifest_file = tmp_path / "install.json"
+    manifest_file.write_text(json.dumps({"method": "windows_portable"}), encoding="utf-8")
+    monkeypatch.setenv("TPOTG_INSTALL_MANIFEST", str(manifest_file))
+    monkeypatch.setattr(config, "APP_VERSION", "1.1.0")
+    monkeypatch.setattr(updater, "is_docker", lambda: False)
+    monkeypatch.setattr(updater, "detect_platform", lambda: "windows")
+    monkeypatch.setattr(updater, "detect_arch", lambda: "amd64")
+
+    mock_resp = MagicMock()
+    mock_resp.json.return_value = {
+        "tag_name": "v2.0.0",
+        "name": "v2.0.0",
+        "body": "Major release",
+        "html_url": "https://github.com/Myselfnandha/TPot.G/releases/tag/v2.0.0",
+        "published_at": "2026-12-01T00:00:00Z",
+        "assets": SAMPLE_ASSETS,
+    }
+    mock_resp.raise_for_status = MagicMock()
+
+    mock_client = AsyncMock()
+    mock_client.get = AsyncMock(return_value=mock_resp)
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=False)
+
+    with patch("app.services.updater.httpx.AsyncClient", return_value=mock_client):
+        res = await updater.check_for_update(force=True)
+
+    assert res["install_method"] == "windows_portable"
+    assert res["install_method_source"] == "manifest"
+    assert res["can_auto_install"] is True
+    assert res["asset"]["name"].endswith("-portable.zip")
+
+
+def _build_zip_bytes(entries):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name, data in entries:
+            zf.writestr(name, data)
+    return buf.getvalue()
+
+
+def _build_tar_gz_bytes(entries):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        for name, data in entries:
+            info = tarfile.TarInfo(name=name)
+            info.size = len(data)
+            tf.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+@pytest.mark.asyncio
+async def test_install_update_windows_portable_zip_stages_helper(monkeypatch, tmp_path):
+    dl_dir = tmp_path / "dl"
+    target_dir = tmp_path / "app_portable"
+    dl_dir.mkdir()
+    target_dir.mkdir()
+    monkeypatch.setattr(updater, "is_docker", lambda: False)
+    monkeypatch.setattr(tempfile, "mkdtemp", lambda prefix="": str(dl_dir))
+    monkeypatch.setenv("TPOTG_PORTABLE_DIR", str(target_dir))
+
+    payload = _build_zip_bytes([("bin/tpotg.exe", b"new-binary"), ("README.txt", b"hello")])
+    digest = hashlib.sha256(payload).hexdigest()
+    asset_name = "TPotG-1.2.0-win-amd64-portable.zip"
+    check_payload = {
+        "current_version": "1.1.0",
+        "latest_version": "1.2.0",
+        "update_available": True,
+        "platform": "windows",
+        "arch": "amd64",
+        "is_docker": False,
+        "asset": {"name": asset_name, "url": f"https://example.com/{asset_name}", "size": len(payload)},
+        "sha256sums_url": "https://example.com/SHA256SUMS.txt",
+    }
+    monkeypatch.setattr(updater, "check_for_update", AsyncMock(return_value=check_payload))
+
+    client = _make_download_client(payload, f"{digest}  {asset_name}\n")
+    with patch("app.services.updater.httpx.AsyncClient", return_value=client):
+        res = await updater.install_update()
+
+    assert res["status"] == "installed"
+    assert res["restart_required"] is True
+    assert res["can_restart_now"] is True
+    assert res["helper_status"] == "staged"
+    helper_path = Path(res["helper_script"])
+    assert helper_path.exists()
+    assert helper_path.name == "apply_update.cmd"
+    assert (Path(res["extract_dir"]) / "bin" / "tpotg.exe").read_bytes() == b"new-binary"
+    assert updater.get_pending_restart()["helper_script"] == str(helper_path)
+
+
+def test_safe_extract_zip_and_tar_reject_path_traversal(tmp_path):
+    bad_zip = tmp_path / "bad.zip"
+    bad_zip.write_bytes(_build_zip_bytes([("../evil.txt", b"boom")]))
+    with pytest.raises(ValueError, match="Unsafe archive entry path"):
+        updater._safe_extract_zip(bad_zip, tmp_path / "out_zip")
+
+    bad_tar = tmp_path / "bad.tar.gz"
+    bad_tar.write_bytes(_build_tar_gz_bytes([("../evil.txt", b"boom")]))
+    with pytest.raises(ValueError, match="Unsafe archive entry path"):
+        updater._safe_extract_tar_gz(bad_tar, tmp_path / "out_tar")
+
+
+@pytest.mark.asyncio
+async def test_install_update_macos_dmg_is_manual_no_restart(monkeypatch, tmp_path):
+    monkeypatch.setattr(updater, "is_docker", lambda: False)
+    monkeypatch.setattr(tempfile, "mkdtemp", lambda prefix="": str(tmp_path))
+
+    payload = b"dmg-bytes"
+    digest = hashlib.sha256(payload).hexdigest()
+    asset_name = "TPotG-1.2.0-macos-arm64.dmg"
+    check_payload = {
+        "current_version": "1.1.0",
+        "latest_version": "1.2.0",
+        "update_available": True,
+        "platform": "darwin",
+        "arch": "arm64",
+        "is_docker": False,
+        "asset": {"name": asset_name, "url": f"https://example.com/{asset_name}", "size": len(payload)},
+        "sha256sums_url": "https://example.com/SHA256SUMS.txt",
+    }
+    monkeypatch.setattr(updater, "check_for_update", AsyncMock(return_value=check_payload))
+
+    client = _make_download_client(payload, f"{digest}  {asset_name}\n")
+    with patch("app.services.updater.httpx.AsyncClient", return_value=client), \
+         patch("app.services.updater.subprocess.Popen") as mock_popen:
+        res = await updater.install_update()
+
+    assert res["status"] == "installing"
+    assert res["restart_required"] is False
+    assert res["can_restart_now"] is False
+    assert res["helper_status"] == "manual"
+    assert mock_popen.call_args[0][0][0] == "open"
+
+
+@pytest.mark.asyncio
+async def test_install_update_linux_portable_tar_gz_stages_helper(monkeypatch, tmp_path):
+    dl_dir = tmp_path / "dl"
+    target_dir = tmp_path / "app_portable"
+    dl_dir.mkdir()
+    target_dir.mkdir()
+    monkeypatch.setattr(updater, "is_docker", lambda: False)
+    monkeypatch.setattr(tempfile, "mkdtemp", lambda prefix="": str(dl_dir))
+    monkeypatch.setenv("TPOTG_PORTABLE_DIR", str(target_dir))
+
+    payload = _build_tar_gz_bytes([("tpotg", b"new-linux-bin")])
+    digest = hashlib.sha256(payload).hexdigest()
+    asset_name = "TPotG-1.2.0-linux-amd64-portable.tar.gz"
+    check_payload = {
+        "current_version": "1.1.0",
+        "latest_version": "1.2.0",
+        "update_available": True,
+        "platform": "linux",
+        "arch": "amd64",
+        "is_docker": False,
+        "asset": {"name": asset_name, "url": f"https://example.com/{asset_name}", "size": len(payload)},
+        "sha256sums_url": "https://example.com/SHA256SUMS.txt",
+    }
+    monkeypatch.setattr(updater, "check_for_update", AsyncMock(return_value=check_payload))
+
+    client = _make_download_client(payload, f"{digest}  {asset_name}\n")
+    with patch("app.services.updater.httpx.AsyncClient", return_value=client):
+        res = await updater.install_update()
+
+    assert res["status"] == "installed"
+    assert res["restart_required"] is True
+    assert res["can_restart_now"] is True
+    assert res["helper_status"] == "staged"
+    helper_path = Path(res["helper_script"])
+    assert helper_path.exists()
+    assert os.access(helper_path, os.X_OK)
+
+
+def test_trigger_restart_with_staged_helper_and_docker(monkeypatch, tmp_path):
+    monkeypatch.setattr(updater, "is_docker", lambda: True)
+    res_docker = updater.trigger_restart()
+    assert res_docker["status"] == "docker_manual"
+    assert res_docker["restarting"] is False
+
+    monkeypatch.setattr(updater, "is_docker", lambda: False)
+    monkeypatch.setattr(updater, "detect_platform", lambda: "linux")
+    helper = tmp_path / "apply_update.sh"
+    helper.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+    updater.set_pending_restart({"helper_script": str(helper), "relaunch_cmd": ["/app/tpotg"]})
+
+    exited = {"called": False}
+    with patch("app.services.updater._spawn_detached") as mock_spawn:
+        res = updater.trigger_restart(exit_fn=lambda: exited.__setitem__("called", True))
+
+    assert res["status"] == "restarting"
+    assert res["restarting"] is True
+    assert res["helper_status"] == "launched"
+    assert exited["called"] is True
+    spawned_cmd = mock_spawn.call_args[0][0]
+    assert spawned_cmd[0] == "sh"
+    assert spawned_cmd[1] == str(helper)
+    assert updater.get_pending_restart() == {}
+
+
+def test_system_update_restart_route(monkeypatch):
+    app = FastAPI()
+    app.include_router(system_router)
+    from app.auth import verify_admin_auth
+    app.dependency_overrides[verify_admin_auth] = lambda: {"is_admin": True}
+
+    monkeypatch.setattr(
+        updater,
+        "trigger_restart",
+        MagicMock(return_value={"status": "restarting", "restarting": True, "helper_status": "launched"}),
+    )
+
+    client = TestClient(app)
+    resp = client.post("/api/system/update/restart")
+    assert resp.status_code == 200
+    assert resp.json()["restarting"] is True
+    assert resp.json()["status"] == "restarting"

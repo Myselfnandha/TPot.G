@@ -53,11 +53,26 @@ pyinstaller --noconfirm --onedir \
 # Smoke-test frozen binary help output
 "${OUT_DIR}/pyi-dist/tpot.g/tpot.g" --help >/dev/null
 
+write_install_manifest() {
+  local target_dir="$1"
+  local method="$2"
+  cat > "${target_dir}/install.json" <<EOF
+{
+  "method": "${method}",
+  "platform": "linux",
+  "arch": "${DEB_ARCH}",
+  "version": "${VERSION}",
+  "managed_by_updater": true
+}
+EOF
+}
+
 # 1. Build Portable Linux Archive (.tar.gz)
 PORTABLE_DIR="${OUT_DIR}/TPot.G-${VERSION}-linux-${ARCHIVE_ARCH}"
 rm -rf "${PORTABLE_DIR}"
 mkdir -p "${PORTABLE_DIR}"
 cp -a "${OUT_DIR}/pyi-dist/tpot.g/." "${PORTABLE_DIR}/"
+write_install_manifest "${PORTABLE_DIR}" "portable"
 [ -f "${ROOT_DIR}/LICENSE" ] && cp "${ROOT_DIR}/LICENSE" "${PORTABLE_DIR}/" || true
 [ -f "${ROOT_DIR}/README.md" ] && cp "${ROOT_DIR}/README.md" "${PORTABLE_DIR}/" || true
 tar -C "${OUT_DIR}" -czf "${OUT_DIR}/TPot.G-${VERSION}-linux-${ARCHIVE_ARCH}-portable.tar.gz" "TPot.G-${VERSION}-linux-${ARCHIVE_ARCH}"
@@ -73,6 +88,7 @@ mkdir -p \
   "${DEB_STAGE}/usr/share/icons/hicolor/256x256/apps" \
   "${DEB_STAGE}/usr/lib/systemd/user"
 cp -a "${OUT_DIR}/pyi-dist/tpot.g/." "${DEB_STAGE}/opt/tpot.g/"
+write_install_manifest "${DEB_STAGE}/opt/tpot.g" "deb"
 [ -f "${ROOT_DIR}/assets/tg-power-suite.png" ] && cp "${ROOT_DIR}/assets/tg-power-suite.png" "${DEB_STAGE}/usr/share/icons/hicolor/256x256/apps/tpot.g.png" || true
 [ -f "${ROOT_DIR}/packaging/linux/tpot.g.service" ] && cp "${ROOT_DIR}/packaging/linux/tpot.g.service" "${DEB_STAGE}/usr/lib/systemd/user/tpot.g.service" || true
 
@@ -111,6 +127,7 @@ APPDIR="${OUT_DIR}/tpot.g.AppDir"
 rm -rf "${APPDIR}"
 mkdir -p "${APPDIR}/usr/bin" "${APPDIR}/usr/share/applications" "${APPDIR}/usr/share/icons/hicolor/256x256/apps" "${APPDIR}/usr/share/metainfo"
 cp -a "${OUT_DIR}/pyi-dist/tpot.g/." "${APPDIR}/usr/bin/"
+write_install_manifest "${APPDIR}/usr/bin" "appimage"
 [ -f "${ROOT_DIR}/assets/tg-power-suite.png" ] && cp "${ROOT_DIR}/assets/tg-power-suite.png" "${APPDIR}/tpot.g.png" && cp "${ROOT_DIR}/assets/tg-power-suite.png" "${APPDIR}/usr/share/icons/hicolor/256x256/apps/tpot.g.png" || true
 
 cat > "${APPDIR}/tpot.g.desktop" <<'EOF'

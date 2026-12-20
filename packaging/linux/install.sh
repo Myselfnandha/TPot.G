@@ -58,10 +58,34 @@ resolve_port() {
     echo "${p:-8088}"
 }
 
+write_install_manifest() {
+    local raw_arch norm_arch app_version
+    raw_arch="$(uname -m)"
+    case "$raw_arch" in
+        aarch64|arm64) norm_arch="arm64" ;;
+        *) norm_arch="amd64" ;;
+    esac
+    if [ -f "$APP_DIR/VERSION" ]; then
+        app_version="$(tr -d '[:space:]' < "$APP_DIR/VERSION")"
+    else
+        app_version="dev"
+    fi
+    cat > "$APP_DIR/install.json" <<EOF
+{
+  "method": "portable",
+  "platform": "linux",
+  "arch": "${norm_arch}",
+  "version": "${app_version}",
+  "managed_by_updater": false
+}
+EOF
+}
+
 install_launchers_and_units() {
     local app_port
     app_port="$(resolve_port)"
 
+    write_install_manifest
     mkdir -p "$SYSTEMD_DIR" "$APPLICATIONS_DIR" "$ICONS_DIR" "$BIN_DIR"
 
     if [ -f "$APP_DIR/assets/tg-power-suite.png" ]; then
