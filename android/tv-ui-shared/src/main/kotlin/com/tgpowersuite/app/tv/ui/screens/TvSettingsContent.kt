@@ -1,5 +1,6 @@
 package com.tgpowersuite.app.tv.ui.screens
 
+import com.tgpowersuite.app.tv.ui.components.TvChoice
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.animation.core.animateFloatAsState
@@ -274,46 +275,28 @@ fun TvSettingsContent(
                                     title = "Default player",
                                     description = "Choose whether clicking Play opens external VLC Media Player or built-in Media3.",
                                 ) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        TvActionButton(label = "VLC Media", primary = useVlcPlayer, onClick = { onSelectPlayer(true) }, compact = true)
-                                        TvActionButton(label = "Media3 TV", primary = !useVlcPlayer, onClick = { onSelectPlayer(false) }, compact = true)
-                                    }
+                                    TvChoice("Default player", if (useVlcPlayer) "VLC Media" else "Media3 TV",
+                                        listOf("Media3 TV", "VLC Media")) { onSelectPlayer(it == "VLC Media") }
                                 }
                                 SettingsDivider()
                                 SettingsRow(
                                     title = "Audio language fallback",
                                     description = "Order in which audio tracks are selected when a video has multiple languages.",
                                 ) {
-                                    TvSecondaryButton(
-                                        label = audioLang,
-                                        onClick = {
-                                            audioLang = if (audioLang.startsWith("Tamil")) {
-                                                "English -> Tamil -> File's default"
-                                            } else {
-                                                "Tamil -> English -> Regional -> File's default"
-                                            }
-                                            onAudioLangChange(audioLang)
-                                        },
-                                        compact = true,
-                                    )
+                                    TvChoice("Audio language", audioLang, listOf("Tamil -> English -> Regional -> File's default", "English -> Tamil -> File's default")) {
+                                        audioLang = it
+                                        onAudioLangChange(it)
+                                    }
                                 }
                                 SettingsDivider()
                                 SettingsRow(
                                     title = "Subtitle fallback",
                                     description = "Explicit fallback chain for embedded and sidecar subtitles before turning subtitles off.",
                                 ) {
-                                    TvSecondaryButton(
-                                        label = subtitleLang,
-                                        onClick = {
-                                            subtitleLang = if (subtitleLang.startsWith("English")) {
-                                                "Tamil -> English -> Off"
-                                            } else {
-                                                "English -> Tamil -> Hindi -> Any (Default)"
-                                            }
-                                            onSubtitleLangChange(subtitleLang)
-                                        },
-                                        compact = true,
-                                    )
+                                    TvChoice("Subtitles", subtitleLang, listOf("English -> Tamil -> Hindi -> Any (Default)", "Tamil -> English -> Off")) {
+                                        subtitleLang = it
+                                        onSubtitleLangChange(it)
+                                    }
                                 }
                             }
                         }

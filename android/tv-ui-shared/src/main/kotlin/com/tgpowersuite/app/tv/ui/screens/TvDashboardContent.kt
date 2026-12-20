@@ -1,5 +1,6 @@
 package com.tgpowersuite.app.tv.ui.screens
 
+import com.tgpowersuite.app.tv.ui.components.TvSidePanel
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tgpowersuite.app.tv.ui.components.TvActionButton
 import com.tgpowersuite.app.tv.ui.components.TvBadge
+import com.tgpowersuite.app.tv.ui.components.TvConfirmButton
 import com.tgpowersuite.app.tv.ui.components.TvDpadTextField
 import com.tgpowersuite.app.tv.ui.components.TvFocusPill
 import com.tgpowersuite.app.tv.ui.components.TvIconButton
@@ -176,7 +178,12 @@ private fun SnifferTabContent(
         }
 
         items(rules, key = { "rule_${it.id}" }) { rule ->
-            TvSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+            var panelOpen by remember { mutableStateOf(false) }
+            if (panelOpen) TvSidePanel(rule.pattern, { panelOpen = false }) { first ->
+                    TvSecondaryButton(label = if (rule.enabled) "Pause" else "Resume", icon = if (rule.enabled) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, onClick = { panelOpen = false; onToggleRule(rule) }, modifier = first, compact = true)
+                    TvConfirmButton(label = "Delete", prompt = "Stop tracking ${rule.pattern} and delete this rule?", icon = Icons.Rounded.Delete, onClick = { panelOpen = false; onDeleteRule(rule) }, compact = true, accentColor = p.danger)
+            }
+            TvSurfaceCard(modifier = Modifier.fillMaxWidth(), onClick = { panelOpen = true }) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -190,8 +197,7 @@ private fun SnifferTabContent(
                         }
                         Text("${rule.chatTitle} · Last watched: S%02dE%02d".format(rule.lastSeason, rule.lastEpisode), color = p.textSecondary, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
                     }
-                    TvSecondaryButton(label = if (rule.enabled) "Pause" else "Resume", icon = if (rule.enabled) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, onClick = { onToggleRule(rule) }, compact = true)
-                    TvSecondaryButton(label = "Delete", icon = Icons.Rounded.Delete, onClick = { onDeleteRule(rule) }, compact = true, accentColor = p.danger)
+                    Text("Options ›", color = p.accentBright)
                 }
             }
         }
@@ -199,7 +205,12 @@ private fun SnifferTabContent(
         item { Text("Detected Episodes (${detections.size})", color = p.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold) }
 
         items(detections, key = { "det_${it.id}" }) { det ->
-            TvSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+            var panelOpen by remember { mutableStateOf(false) }
+            if (panelOpen) TvSidePanel(det.title.ifBlank { "Detected episode" }, { panelOpen = false }, showBack = false) { first ->
+                    Text("${det.filename} · ${TvFormatters.formatBytes(det.sizeBytes)}", color = p.textSecondary, fontSize = 16.sp)
+                    TvPrimaryButton("Done", { panelOpen = false }, first)
+            }
+            TvSurfaceCard(modifier = Modifier.fillMaxWidth(), onClick = { panelOpen = true }) {
                 Row(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     TvBadge(det.title.ifBlank { "#${det.id}" }, p.accentDim, p.accentBright)
                     Column(modifier = Modifier.weight(1f)) {
@@ -253,8 +264,12 @@ private fun ActiveTransfersContent(activeTransfers: List<TvTransferItem>) {
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(activeTransfers, key = { it.id }) { item ->
-                    var focused by remember { mutableStateOf(false) }
-                    TvSurfaceCard(selected = focused, modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }.focusable()) {
+                    var panelOpen by remember { mutableStateOf(false) }
+                    if (panelOpen) TvSidePanel(item.filename, { panelOpen = false }, showBack = false) { first ->
+                            Text("${item.kind} · ${item.progressPercent}% · ${TvFormatters.formatBytes(item.progressBytes)} / ${TvFormatters.formatBytes(item.totalBytes)}", color = p.textSecondary, fontSize = 16.sp)
+                            TvPrimaryButton("Done", { panelOpen = false }, first)
+                    }
+                    TvSurfaceCard(modifier = Modifier.fillMaxWidth(), onClick = { panelOpen = true }) {
                         Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Text(item.filename, color = p.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
@@ -322,8 +337,12 @@ private fun HistoryTabContent(
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(filtered, key = { it.id }) { item ->
                     val isFailed = item.status.equals("failed", true)
-                    var focused by remember { mutableStateOf(false) }
-                    TvSurfaceCard(selected = focused, modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }.focusable()) {
+                    var panelOpen by remember { mutableStateOf(false) }
+                    if (panelOpen) TvSidePanel(item.filename, { panelOpen = false }, showBack = false) { first ->
+                            Text("${item.status} · ${TvFormatters.formatBytes(item.sizeBytes)}", color = p.textSecondary, fontSize = 16.sp)
+                            TvPrimaryButton("Done", { panelOpen = false }, first)
+                    }
+                    TvSurfaceCard(modifier = Modifier.fillMaxWidth(), onClick = { panelOpen = true }) {
                         Row(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             TvBadge(item.kind.uppercase(Locale.US), p.accentDim, p.accentBright)
                             Column(modifier = Modifier.weight(1f)) {

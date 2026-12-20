@@ -92,7 +92,7 @@ fun TvAppShell(
     val creds = TgPowerApp.instance.credentialStore
     val uiPrefs = remember(context) { context.getSharedPreferences("tv_ui_prefs", Context.MODE_PRIVATE) }
     var themeMode by remember { mutableStateOf(TPotThemeMode.fromKey(creds.suiteTheme)) }
-    var autoTimeTheme by remember { mutableStateOf(uiPrefs.getBoolean("auto_time_theme", true)) }
+    var autoTimeTheme by remember { mutableStateOf(uiPrefs.getBoolean("auto_time_theme", false)) }
     var dayTheme by remember { mutableStateOf(TPotThemeMode.fromKey(uiPrefs.getString("day_theme", TPotThemeMode.LIGHT.key))) }
     var nightTheme by remember { mutableStateOf(TPotThemeMode.fromKey(uiPrefs.getString("night_theme", TPotThemeMode.CYBER_EMERALD.key))) }
     var isDayClock by remember { mutableStateOf(isDaytimeNow()) }

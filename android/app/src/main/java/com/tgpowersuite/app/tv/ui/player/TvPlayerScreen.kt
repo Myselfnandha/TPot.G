@@ -1,5 +1,6 @@
 package com.tgpowersuite.app.tv.ui.player
 
+import com.tgpowersuite.app.tv.ui.components.TvSidePanel
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -51,7 +52,6 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -245,6 +245,8 @@ fun TvPlayerScreen(
     var hudVisible by remember { mutableStateOf(true) }
     var hudInteractionTick by remember { mutableIntStateOf(0) }
     var playbackSpeed by remember { mutableFloatStateOf(1f) }
+    var showQuality by remember { mutableStateOf(false) }
+    var showSpeed by remember { mutableStateOf(false) }
     var showAudioDialog by remember { mutableStateOf(false) }
     var showSubtitleDialog by remember { mutableStateOf(false) }
     var tracksSnapshot by remember { mutableStateOf<Tracks>(Tracks.EMPTY) }
@@ -371,16 +373,16 @@ fun TvPlayerScreen(
     }
 
     // Auto-hide HUD after 5s when playing
-    LaunchedEffect(hudVisible, isPlaying, showAudioDialog, showSubtitleDialog, hudInteractionTick, isScrubbing) {
-        if (hudVisible && isPlaying && !showAudioDialog && !showSubtitleDialog && !isScrubbing) {
+    LaunchedEffect(hudVisible, isPlaying, showAudioDialog, showSubtitleDialog, showSpeed, showQuality, hudInteractionTick, isScrubbing) {
+        if (hudVisible && isPlaying && !showAudioDialog && !showSubtitleDialog && !showSpeed && !showQuality && !isScrubbing) {
             delay(5_000L)
             hudVisible = false
         }
     }
 
     // Transfer D-pad focus reliably when HUD visibility or track picker dialogs change
-    LaunchedEffect(hudVisible, showAudioDialog, showSubtitleDialog) {
-        if (!showAudioDialog && !showSubtitleDialog) {
+    LaunchedEffect(hudVisible, showAudioDialog, showSubtitleDialog, showSpeed, showQuality) {
+        if (!showAudioDialog && !showSubtitleDialog && !showSpeed && !showQuality) {
             val target = if (hudVisible) {
                 pendingDialogReturnTarget ?: playPauseFocus
             } else {
@@ -753,14 +755,8 @@ fun TvPlayerScreen(
                             icon = Icons.Rounded.Speed,
                             onClick = {
                                 hudInteractionTick++
-                                val next = when (playbackSpeed) {
-                                    1f -> 1.25f
-                                    1.25f -> 1.5f
-                                    1.5f -> 2f
-                                    else -> 1f
-                                }
-                                playbackSpeed = next
-                                player.playbackParameters = PlaybackParameters(next)
+                                pendingDialogReturnTarget = speedFocus
+                                showSpeed = true
                             },
                             modifier = Modifier
                                 .focusRequester(speedFocus)
@@ -772,11 +768,39 @@ fun TvPlayerScreen(
                                 },
                             compact = true,
                         )
+                        if (extractTracks(tracksSnapshot, C.TRACK_TYPE_VIDEO).size > 1) {
+                            TvSecondaryButton("Quality", {
+                                hudInteractionTick++
+                                showQuality = true
+                            }, compact = true)
+                        }
                     }
                 }
             }
         }
 
+        if (showSpeed) TvSidePanel("Playback speed", { showSpeed = false }) { first ->
+            listOf(1f, 1.25f, 1.5f, 2f).forEachIndexed { i, speed ->
+                TvActionButton("${speed}×", {
+                    player.playbackParameters = PlaybackParameters(speed)
+                    playbackSpeed = speed
+                    showSpeed = false
+                }, if (i == 0) first else Modifier.fillMaxWidth(), primary = playbackSpeed == speed)
+            }
+        }
+        if (showQuality) TrackPickerDialog(
+            title = "Video quality", options = extractTracks(tracksSnapshot, C.TRACK_TYPE_VIDEO),
+            onSelect = { opt ->
+                player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                    .setOverrideForType(TrackSelectionOverride(opt.group.mediaTrackGroup, opt.trackIndex)).build()
+                showQuality = false
+            },
+            onDisable = {
+                player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                    .clearOverridesOfType(C.TRACK_TYPE_VIDEO).build()
+                showQuality = false
+            }, onDismiss = { showQuality = false }, resetLabel = "Automatic"
+        )
         if (showAudioDialog) {
             TrackPickerDialog(
                 title = "Audio Track",
@@ -888,6 +912,7 @@ private fun extractTracks(tracks: Tracks, trackType: Int): List<TrackOption> {
             val trackTitle = fmt.label?.trim()?.takeIf { it.isNotBlank() && !it.equals("und", ignoreCase = true) }
             val meta = if (trackType == C.TRACK_TYPE_AUDIO) formatAudioMeta(fmt) else null
             val parts = buildList {
+                if (trackType == C.TRACK_TYPE_VIDEO && fmt.height > 0) add("${fmt.height}p")
                 if (langName != null) add(langName)
                 if (trackTitle != null && !trackTitle.equals(langName, ignoreCase = true)) add(trackTitle)
                 if (meta != null) add(meta)
@@ -913,64 +938,18 @@ private fun TrackPickerDialog(
     onSelect: (TrackOption) -> Unit,
     onDisable: (() -> Unit)?,
     onDismiss: () -> Unit,
+    resetLabel: String = "Off",
 ) {
-    val p = LocalTPotPalette.current
-    val firstFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        for (attempt in 0 until 8) {
-            withFrameNanos {}
-            if (runCatching { firstFocus.requestFocus() }.isSuccess) break
-            delay(16L)
+    TvSidePanel(title, onDismiss) { first ->
+        if (onDisable != null) TvActionButton(resetLabel, onDisable, first, primary = options.none { it.selected })
+        if (options.isEmpty() && onDisable == null) {
+            TvSecondaryButton("No tracks available", onDismiss, first)
+        }
+        options.forEachIndexed { i, opt ->
+            TvActionButton(opt.label, { onSelect(opt) },
+                if (i == 0 && onDisable == null) first else Modifier.fillMaxWidth(), primary = opt.selected)
         }
     }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = p.bgSurface,
-        titleContentColor = p.textPrimary,
-        title = { Text(title, fontWeight = FontWeight.Bold) },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (onDisable != null) {
-                    TvActionButton(
-                        label = "Off (Disable Subtitles)",
-                        primary = options.none { it.selected },
-                        onClick = onDisable,
-                        modifier = Modifier.fillMaxWidth().focusRequester(firstFocus),
-                        compact = true,
-                    )
-                }
-                if (options.isEmpty()) {
-                    Text("No tracks detected in this stream.", color = p.textSecondary, fontSize = 13.sp)
-                } else {
-                    options.forEachIndexed { idx, opt ->
-                        val itemModifier = if (onDisable == null && idx == 0) {
-                            Modifier.fillMaxWidth().focusRequester(firstFocus)
-                        } else {
-                            Modifier.fillMaxWidth()
-                        }
-                        TvActionButton(
-                            label = opt.label,
-                            primary = opt.selected,
-                            onClick = { onSelect(opt) },
-                            modifier = itemModifier,
-                            compact = true,
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            val closeModifier = if (onDisable == null && options.isEmpty()) {
-                Modifier.focusRequester(firstFocus)
-            } else {
-                Modifier
-            }
-            TvSecondaryButton(label = "Close", onClick = onDismiss, modifier = closeModifier, compact = true)
-        },
-    )
 }
 
 private fun formatPlayerMs(ms: Long): String {

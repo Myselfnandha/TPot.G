@@ -1,5 +1,6 @@
 package com.tgpowersuite.app.tv.ui.screens
 
+import com.tgpowersuite.app.tv.ui.components.TvSidePanel
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -1547,6 +1548,11 @@ private fun CinemaCardsArea(
                             } else false
                         },
                     onClick = { anchor = video.mediaKey; detail = video.mediaKey },
+                    quickPlay = {
+                        anchor = video.mediaKey
+                        restoreAfterPlay = true
+                        onPlay(video, watch?.positionMs?.takeIf { it > 0L && (duration <= 0L || it < duration) } ?: 0L)
+                    },
                 ) {
                     Column(Modifier.fillMaxWidth()) {
                         Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
@@ -1568,19 +1574,30 @@ private fun CinemaCardsArea(
     if (video != null && visible) {
         val watch = progress[video.chatId to video.messageId]
         val resume = watch?.let { if (it.durationMs <= 0 || it.positionMs < it.durationMs) it.positionMs.coerceAtLeast(0L) else 0L } ?: 0L
-        androidx.compose.ui.window.Dialog(onDismissRequest = { detail = null }) {
-            val primary = remember { FocusRequester() }
-            LaunchedEffect(Unit) { withFrameNanos { }; primary.tryTvFocus() }
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(p.bgSurfaceAlt)
-                .verticalScroll(rememberScrollState()).padding(22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(video.filename.ifBlank { video.title }, color = p.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        TvSidePanel(video.title, { detail = null }) { primary ->
+                Text(video.filename, color = p.textSecondary, fontSize = 14.sp)
+                Text(listOfNotNull(video.height.takeIf { it > 0 }?.let { "${it}p" },
+                    video.sizeBytes.takeIf { it > 0 }?.let { TvFormatters.formatBytes(it) },
+                    video.durationSecs.takeIf { it > 0 }?.let { TvFormatters.formatDurationSecs(it) }
+                ).joinToString(" · "), color = p.accentBright, fontSize = 14.sp)
                 TvPrimaryButton(if (resume > 0) "Resume · " + TvFormatters.formatDurationSecs((resume / 1000L).toInt()) else "Play",
-                    { detail = null; restoreAfterPlay = true; onPlay(video, resume) }, Modifier.fillMaxWidth().focusRequester(primary))
+                    { detail = null; restoreAfterPlay = true; onPlay(video, resume) }, primary)
                 if (resume > 0) TvSecondaryButton("Start over", { detail = null; restoreAfterPlay = true; onPlay(video, 0L) }, Modifier.fillMaxWidth())
                 TvSecondaryButton("Open in VLC", { detail = null; restoreAfterPlay = true; onPlayVlc(video, resume) }, Modifier.fillMaxWidth())
                 TvSecondaryButton("Download", { detail = null; onDownload(video) }, Modifier.fillMaxWidth())
-                TvSecondaryButton("Close", { detail = null }, Modifier.fillMaxWidth())
-            }
+                video.episodeInfo?.let { ep ->
+                    val next = remember(videos, ep) {
+                        videos.filter { candidate -> candidate.episodeInfo?.let {
+                            it.showTitle == ep.showTitle && it.season == ep.season && it.episode > ep.episode
+                        } == true }.minByOrNull { it.episodeInfo!!.episode }
+                    }
+                    if (next != null) TvSecondaryButton("Play next · E${next.episodeInfo?.episode}", {
+                        detail = null
+                        restoreAfterPlay = true
+                        onPlay(next, 0L)
+                    }, Modifier.fillMaxWidth())
+                }
+                Text("Hold OK on a card for quick play", color = p.textMuted, fontSize = 13.sp)
         }
     }
 }

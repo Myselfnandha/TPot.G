@@ -14,6 +14,9 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -396,12 +399,14 @@ fun TvIconButton(
     accentColor = accentColor,
 )
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun TvSurfaceCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
     selected: Boolean = false,
     cornerRadius: Dp = TvTokens.CardRadius,
+    quickPlay: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val p = LocalTPotPalette.current
@@ -439,7 +444,9 @@ fun TvSurfaceCard(
         Modifier
             .zIndex(if (focused) 1f else 0f)
             .scale(scale)
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .combinedClickable(interactionSource = interactionSource, indication = null,
+                onLongClickLabel = if (quickPlay != null) "Quick play" else null,
+                onLongClick = quickPlay, onClick = onClick)
     } else {
         Modifier
     }
@@ -1042,6 +1049,84 @@ fun TvFixedCanvas(
                     .padding(overscanPadding),
             ) {
                 content()
+            }
+        }
+    }
+}
+@Composable
+fun TvConfirmButton(
+    label: String,
+    prompt: String,
+    onClick: () -> Unit,
+    icon: ImageVector? = null,
+    compact: Boolean = true,
+    accentColor: Color? = null,
+) {
+    val confirming = remember(label, prompt) { androidx.compose.runtime.mutableStateOf(false) }
+    TvSecondaryButton(label, { confirming.value = true }, icon = icon, compact = compact, accentColor = accentColor)
+    if (confirming.value) {
+        val cancel = remember { FocusRequester() }
+        val p = LocalTPotPalette.current
+        androidx.compose.ui.window.Dialog(onDismissRequest = { confirming.value = false }) {
+            LaunchedEffect(Unit) {
+                androidx.compose.runtime.withFrameNanos { }
+                runCatching { cancel.requestFocus() }
+            }
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(p.bgSurfaceAlt)
+                .verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text(prompt, color = p.textPrimary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                TvPrimaryButton("Cancel", { confirming.value = false }, Modifier.fillMaxWidth().focusRequester(cancel))
+                TvSecondaryButton(label, {
+                    if (confirming.value) {
+                        confirming.value = false
+                        onClick()
+                    }
+                }, Modifier.fillMaxWidth(), accentColor = p.danger)
+            }
+        }
+    }
+}
+
+@Composable
+fun TvSidePanel(title: String, dismiss: () -> Unit, showBack: Boolean = true, actions: @Composable (Modifier) -> Unit) {
+    val p = LocalTPotPalette.current
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = dismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        val first = remember { FocusRequester() }
+        val slide = remember { androidx.compose.animation.core.Animatable(1f) }
+        LaunchedEffect(Unit) {
+            androidx.compose.runtime.withFrameNanos { }
+            first.requestFocus()
+            slide.animateTo(0f, androidx.compose.animation.core.tween(200))
+        }
+        BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.28f))) {
+            Column(Modifier.align(Alignment.CenterEnd).width((maxWidth * .30f).coerceAtLeast(300.dp).coerceAtMost(maxWidth))
+                .fillMaxHeight().graphicsLayer { translationX = size.width * slide.value }
+                .clip(RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp))
+                .background(p.bgSurface).verticalScroll(rememberScrollState()).padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(title, color = p.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                actions(Modifier.fillMaxWidth().focusRequester(first))
+                if (showBack) TvSecondaryButton("Back", dismiss, Modifier.fillMaxWidth())
+            }
+        }
+    }
+}
+
+@Composable
+fun TvChoice(title: String, current: String, choices: List<String>, select: (String) -> Unit) {
+    val panelOpen = remember { androidx.compose.runtime.mutableStateOf(false) }
+    val origin = remember { FocusRequester() }
+    val close = { panelOpen.value = false }
+    TvSecondaryButton(current, { panelOpen.value = true }, Modifier.focusRequester(origin), compact = true)
+    if (panelOpen.value) {
+        TvSidePanel(title, close) { first ->
+            choices.forEachIndexed { index, value ->
+                TvActionButton(label = value, primary = current == value,
+                    modifier = if (index == 0) first else Modifier.fillMaxWidth(),
+                    onClick = { close(); select(value) })
             }
         }
     }
