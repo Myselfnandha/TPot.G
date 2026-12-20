@@ -24,7 +24,7 @@ fun TvSettingsScreen(
     currentTheme: TPotThemeMode,
     onSelectTheme: (TPotThemeMode) -> Unit,
     sessionVm: MainSessionViewModel,
-    autoTimeTheme: Boolean = false,
+    autoTimeTheme: Boolean = true,
     dayTheme: TPotThemeMode = TPotThemeMode.LIGHT,
     nightTheme: TPotThemeMode = TPotThemeMode.CYBER_EMERALD,
     onToggleAutoTimeTheme: (Boolean) -> Unit = {},

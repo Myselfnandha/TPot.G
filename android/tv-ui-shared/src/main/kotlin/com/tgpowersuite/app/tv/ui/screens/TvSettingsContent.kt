@@ -108,7 +108,7 @@ fun TvSettingsContent(
     onClearCache: () -> Unit,
     onSaveLanConfig: (String, String) -> Unit,
     onRunHealthCheck: () -> Unit,
-    autoTimeTheme: Boolean = false,
+    autoTimeTheme: Boolean = true,
     dayTheme: TPotThemeMode = TPotThemeMode.LIGHT,
     nightTheme: TPotThemeMode = TPotThemeMode.CYBER_EMERALD,
     onToggleAutoTimeTheme: (Boolean) -> Unit = {},
@@ -759,10 +759,10 @@ fun TvSettingsContent(
                                             onMultiAccountChange(true)
                                             onSaveCompletedChange(false)
                                             onSelectPlayer(false)
-                                            onToggleAutoTimeTheme(true)
+                                            onSelectTheme(TPotThemeMode.CYBER_EMERALD)
                                             onSelectDayTheme(TPotThemeMode.LIGHT)
                                             onSelectNightTheme(TPotThemeMode.CYBER_EMERALD)
-                                            onSelectTheme(TPotThemeMode.CYBER_EMERALD)
+                                            onToggleAutoTimeTheme(true)
                                             onToggleAutoUpdate(true)
                                             onToggleMinorUpdates(false)
                                             onToggleBetaUpdates(false)
