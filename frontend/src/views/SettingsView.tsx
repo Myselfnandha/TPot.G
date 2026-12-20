@@ -385,10 +385,20 @@ export const SettingsView: React.FC = () => {
     try {
       const res = await api.installAppUpdate();
       setInstallResult(res);
+      const isError = res.status === 'dirty_working_tree' || res.status === 'error';
       const needsAction = res.status === 'docker_manual' || res.status === 'downloaded_only' || res.status === 'macos_dmg_opened';
       addToast({
-        type: needsAction ? 'info' : 'success',
-        title: res.restart_required ? 'Update Ready to Restart' : needsAction ? 'Action Required' : 'Update Started',
+        type: isError ? 'error' : needsAction ? 'info' : 'success',
+        title:
+          res.status === 'dirty_working_tree'
+            ? 'Uncommitted Changes'
+            : res.status === 'error'
+              ? 'Update Failed'
+              : res.restart_required
+                ? 'Update Ready to Restart'
+                : needsAction
+                  ? 'Action Required'
+                  : 'Update Started',
         message: res.message,
       });
     } catch (err: any) {
@@ -444,6 +454,8 @@ export const SettingsView: React.FC = () => {
         return 'macOS DMG (manual)';
       case 'docker':
         return 'Docker';
+      case 'source_git':
+        return 'Git Source Checkout';
       case 'unknown':
       case '':
         return 'install method unknown';
@@ -1695,9 +1707,15 @@ export const SettingsView: React.FC = () => {
                       </div>
                     )}
 
-                    {updateInfo.install_method === 'unknown' && (
+                    {updateInfo.install_method === 'unknown' && !updateInfo.can_auto_install && (
                       <p className="text-xs text-foreground/80">
                         Install method could not be determined automatically for {updateInfo.platform}/{updateInfo.arch}. Download the appropriate package from the release page.
+                      </p>
+                    )}
+
+                    {updateInfo.install_method === 'source_git' && (
+                      <p className="text-xs text-foreground/80">
+                        Updating a Git source checkout runs <span className="font-mono text-foreground">git pull --ff-only</span> and refreshes Python/Node dependencies automatically if lockfiles change.
                       </p>
                     )}
 
@@ -1716,7 +1734,15 @@ export const SettingsView: React.FC = () => {
                           className="h-8 text-xs gap-1.5 cursor-pointer"
                         >
                           <Download className="w-3.5 h-3.5" />
-                          <span>{installingUpdate ? 'Downloading & Installing...' : 'Download & Install Update'}</span>
+                          <span>
+                            {installingUpdate
+                              ? updateInfo.install_method === 'source_git'
+                                ? 'Pulling & Updating...'
+                                : 'Downloading & Installing...'
+                              : updateInfo.install_method === 'source_git'
+                                ? 'Pull & Update'
+                                : 'Download & Install Update'}
+                          </span>
                         </Button>
                       )}
                       {(() => {
@@ -1767,9 +1793,24 @@ export const SettingsView: React.FC = () => {
                 )}
 
                 {installResult && (
-                  <div className="p-3 rounded-lg bg-accent/40 border border-border/70 space-y-1.5 text-xs">
+                  <div
+                    className={`p-3 rounded-lg border space-y-1.5 text-xs ${
+                      installResult.status === 'dirty_working_tree' || installResult.status === 'error'
+                        ? 'bg-destructive/10 border-destructive/25'
+                        : 'bg-accent/40 border-border/70'
+                    }`}
+                  >
                     <div className="font-medium text-foreground">
-                      Install status: <span className="font-mono text-primary">{installResult.status}</span>
+                      Install status:{' '}
+                      <span
+                        className={`font-mono ${
+                          installResult.status === 'dirty_working_tree' || installResult.status === 'error'
+                            ? 'text-destructive'
+                            : 'text-primary'
+                        }`}
+                      >
+                        {installResult.status}
+                      </span>
                     </div>
                     <p className="text-foreground/80">{installResult.message}</p>
                     {installResult.command && (
@@ -1782,7 +1823,7 @@ export const SettingsView: React.FC = () => {
                         Path: {installResult.path}
                       </div>
                     )}
-                    {installResult.restart_required && !restartDismissed && (
+                    {installResult.restart_required && installResult.status !== 'dirty_working_tree' && !restartDismissed && (
                       <div className="pt-2 mt-2 border-t border-border/60 flex flex-wrap items-center justify-between gap-3">
                         <span className="text-xs font-medium text-foreground">
                           Restart required to finish applying this update.
@@ -1809,7 +1850,7 @@ export const SettingsView: React.FC = () => {
                         </div>
                       </div>
                     )}
-                    {installResult.restart_required && restartDismissed && (
+                    {installResult.restart_required && installResult.status !== 'dirty_working_tree' && restartDismissed && (
                       <div className="pt-2 mt-2 border-t border-border/60 flex flex-wrap items-center justify-between gap-2 text-xs text-foreground/75">
                         <span>Update staged. Restart TPot.G manually when you are ready to finish installing.</span>
                         <Button

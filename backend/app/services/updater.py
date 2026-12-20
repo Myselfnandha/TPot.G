@@ -33,6 +33,7 @@ VALID_INSTALL_METHODS = frozenset({
     "deb",
     "appimage",
     "portable",
+    "source_git",
     "windows_installer",
     "windows_portable",
     "macos_dmg",
@@ -238,6 +239,11 @@ def read_install_manifest(manifest_path: Optional[Union[str, Path]] = None) -> O
     return None
 
 
+def _is_source_git_checkout() -> bool:
+    """Returns True when running from a git source checkout with `git` available."""
+    return (Path(config.ROOT_DIR) / ".git").exists() and shutil.which("git") is not None
+
+
 def detect_install_method(
     platform_name: Optional[str] = None,
     is_appimage: Optional[bool] = None,
@@ -259,18 +265,22 @@ def detect_install_method(
         running_appimage = bool(os.getenv("APPIMAGE")) if is_appimage is None else is_appimage
         if running_appimage:
             return "appimage"
+        if is_appimage is not True and has_dpkg is not True and _is_source_git_checkout():
+            return "source_git"
         if has_dpkg is True:
             return "deb"
         if has_dpkg is None and _is_debian_like_linux() and shutil.which("dpkg") is not None:
             return "deb"
-        if os.getenv("TPOTG_PORTABLE_DIR", "").strip():
-            return "portable"
-        return "unknown"
+        return "portable"
     if plat == "windows":
+        if _is_source_git_checkout():
+            return "source_git"
         if os.getenv("TPOTG_PORTABLE_DIR", "").strip():
             return "windows_portable"
         return "windows_installer"
     if plat == "darwin":
+        if _is_source_git_checkout():
+            return "source_git"
         return "macos_dmg"
     return "unknown"
 
@@ -341,7 +351,7 @@ def select_asset(
             break
 
     docker_env = is_docker() if in_docker is None else in_docker
-    if docker_env or install_method == "docker":
+    if docker_env or install_method in ("docker", "source_git"):
         return None, sha256sums_url
 
     if platform_name == "linux":
@@ -479,29 +489,33 @@ async def check_for_update(
     manifest = None if docker_env else read_install_manifest()
     install_method_source = "manifest" if manifest is not None else "detected"
     install_method = detect_install_method(platform_name, in_docker=docker_env)
-    asset, sha256sums_url = select_asset(
-        assets,
-        platform_name,
-        arch,
-        in_docker=docker_env,
-        install_method=install_method if manifest is not None else None,
-    )
-    asset_name_lower = str((asset or {}).get("name") or "").lower()
-    if not docker_env and asset:
-        if asset_name_lower.endswith(".tar.gz"):
-            install_method = "portable"
-        elif asset_name_lower.endswith(".zip"):
-            install_method = "windows_portable" if platform_name == "windows" else "portable"
-
-    can_auto_install = bool(
-        not docker_env
-        and asset
-        and install_method != "unknown"
-        and (
-            install_method in ("appimage", "portable", "windows_installer", "windows_portable", "macos_dmg")
-            or (install_method == "deb" and asset_name_lower.endswith(".deb"))
+    if install_method == "source_git":
+        asset, sha256sums_url = None, None
+        can_auto_install = True
+    else:
+        asset, sha256sums_url = select_asset(
+            assets,
+            platform_name,
+            arch,
+            in_docker=docker_env,
+            install_method=install_method if manifest is not None else None,
         )
-    )
+        asset_name_lower = str((asset or {}).get("name") or "").lower()
+        if not docker_env and asset:
+            if asset_name_lower.endswith(".tar.gz"):
+                install_method = "portable"
+            elif asset_name_lower.endswith(".zip"):
+                install_method = "windows_portable" if platform_name == "windows" else "portable"
+
+        can_auto_install = bool(
+            not docker_env
+            and asset
+            and install_method != "unknown"
+            and (
+                install_method in ("appimage", "portable", "windows_installer", "windows_portable", "macos_dmg")
+                or (install_method == "deb" and asset_name_lower.endswith(".deb"))
+            )
+        )
 
     result: Dict[str, Any] = {
         "current_version": current_version,
@@ -899,6 +913,182 @@ def trigger_restart(
     }
 
 
+def _install_source_git() -> Dict[str, Any]:
+    """Updates a git source checkout via `git pull --ff-only` and refreshes changed lockfiles."""
+    repo_root = Path(config.ROOT_DIR)
+    try:
+        status_proc = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except Exception as exc:
+        return {
+            "status": "error",
+            "install_method": "source_git",
+            "restart_required": False,
+            "can_restart_now": False,
+            "message": f"Failed to inspect git working tree: {exc}",
+        }
+
+    if status_proc.returncode != 0:
+        err = (status_proc.stderr or status_proc.stdout or "").strip()
+        return {
+            "status": "error",
+            "install_method": "source_git",
+            "restart_required": False,
+            "can_restart_now": False,
+            "message": f"git status failed: {err}",
+        }
+
+    if (status_proc.stdout or "").strip():
+        return {
+            "status": "dirty_working_tree",
+            "install_method": "source_git",
+            "restart_required": False,
+            "can_restart_now": False,
+            "message": "Working tree has uncommitted changes. Commit or stash them before updating.",
+        }
+
+    try:
+        before_proc = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        before = (before_proc.stdout or "").strip() if before_proc.returncode == 0 else ""
+
+        pull_proc = subprocess.run(
+            ["git", "pull", "--ff-only"],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+        if pull_proc.returncode != 0:
+            err = (pull_proc.stderr or pull_proc.stdout or "").strip()
+            return {
+                "status": "error",
+                "install_method": "source_git",
+                "restart_required": False,
+                "can_restart_now": False,
+                "message": f"git pull --ff-only failed: {err}",
+            }
+
+        after_proc = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        after = (after_proc.stdout or "").strip() if after_proc.returncode == 0 else ""
+    except Exception as exc:
+        return {
+            "status": "error",
+            "install_method": "source_git",
+            "restart_required": False,
+            "can_restart_now": False,
+            "message": f"Git update failed: {exc}",
+        }
+
+    updated_commits = bool(before and after and before != after)
+    dep_notes: List[str] = []
+    if updated_commits:
+        try:
+            diff_proc = subprocess.run(
+                ["git", "diff", "--name-only", before, after],
+                cwd=str(repo_root),
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            changed_files = {
+                line.strip().replace("\\", "/")
+                for line in (diff_proc.stdout or "").splitlines()
+                if line.strip()
+            } if diff_proc.returncode == 0 else set()
+        except Exception as exc:
+            logger.warning("Failed to inspect git diff after pull: %s", exc)
+            changed_files = set()
+
+        req_file = repo_root / "backend" / "requirements.txt"
+        if "backend/requirements.txt" in changed_files and req_file.is_file():
+            try:
+                pip_proc = subprocess.run(
+                    [sys.executable, "-m", "pip", "install", "-r", str(req_file)],
+                    cwd=str(repo_root),
+                    capture_output=True,
+                    text=True,
+                    timeout=300,
+                )
+                if pip_proc.returncode == 0:
+                    dep_notes.append("Python dependencies updated.")
+                else:
+                    dep_notes.append("Python dependency update failed (run pip install manually).")
+            except Exception as exc:
+                dep_notes.append(f"Python dependency update failed: {exc}")
+
+        frontend_dir = repo_root / "frontend"
+        if (
+            ("frontend/package-lock.json" in changed_files or "frontend/package.json" in changed_files)
+            and frontend_dir.is_dir()
+            and shutil.which("npm") is not None
+        ):
+            try:
+                npm_proc = subprocess.run(
+                    ["npm", "ci"],
+                    cwd=str(frontend_dir),
+                    capture_output=True,
+                    text=True,
+                    timeout=300,
+                )
+                if npm_proc.returncode != 0:
+                    npm_proc = subprocess.run(
+                        ["npm", "install"],
+                        cwd=str(frontend_dir),
+                        capture_output=True,
+                        text=True,
+                        timeout=300,
+                    )
+                if npm_proc.returncode == 0:
+                    dep_notes.append("Frontend dependencies updated.")
+                else:
+                    dep_notes.append("Frontend dependency update failed (run npm install manually).")
+            except Exception as exc:
+                dep_notes.append(f"Frontend dependency update failed: {exc}")
+
+    relaunch_cmd = build_relaunch_command()
+    set_pending_restart({
+        "method": "source_git",
+        "path": str(repo_root),
+        "relaunch_cmd": relaunch_cmd,
+        "helper_script": None,
+    })
+
+    base_msg = (
+        "Git source checkout updated via fast-forward pull."
+        if updated_commits
+        else "Git source checkout is already up to date with tracking branch."
+    )
+    if dep_notes:
+        base_msg = f"{base_msg} {' '.join(dep_notes)}"
+    return {
+        "status": "installed",
+        "install_method": "source_git",
+        "restart_required": True,
+        "can_restart_now": bool(relaunch_cmd),
+        "relaunch_cmd": relaunch_cmd,
+        "helper_status": "source_git",
+        "updated_commits": updated_commits,
+        "message": f"{base_msg} Restart now or later to apply.",
+    }
+
+
 async def install_update() -> Dict[str, Any]:
     """Downloads, verifies SHA256, and triggers platform-appropriate update installation."""
     if is_docker():
@@ -917,6 +1107,9 @@ async def install_update() -> Dict[str, Any]:
             "latest_version": info.get("latest_version"),
             "message": "Already running the latest version.",
         }
+
+    if info.get("install_method") == "source_git":
+        return _install_source_git()
 
     asset = info.get("asset")
     if not asset or not asset.get("url"):

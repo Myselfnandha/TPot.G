@@ -520,7 +520,7 @@ def _read_version_file() -> str:
     try:
         ver_path = ROOT_DIR / "VERSION"
         if ver_path.exists():
-            val = ver_path.read_text(encoding="utf-8").strip().lstrip("v")
+            val = ver_path.read_text(encoding="utf-8").strip().lstrip("vV")
             if val:
                 return val
     except Exception:
@@ -528,7 +528,28 @@ def _read_version_file() -> str:
     return "2.8.1"
 
 
-APP_VERSION = os.getenv("TPOTG_VERSION", _read_version_file())
+def _read_app_version() -> str:
+    """Prefers the latest git tag in a source checkout, falling back to VERSION file."""
+    try:
+        if (ROOT_DIR / ".git").exists():
+            import subprocess
+            proc = subprocess.run(
+                ["git", "describe", "--tags", "--abbrev=0", "--match", "v*"],
+                cwd=str(ROOT_DIR),
+                capture_output=True,
+                text=True,
+                timeout=3,
+            )
+            if proc.returncode == 0:
+                tag = (proc.stdout or "").strip().lstrip("vV")
+                if tag and any(ch.isdigit() for ch in tag):
+                    return tag
+    except Exception:
+        pass
+    return _read_version_file()
+
+
+APP_VERSION = os.getenv("TPOTG_VERSION", _read_app_version())
 GITHUB_REPO = "Myselfnandha/TPot.G"
 
 # Server Config

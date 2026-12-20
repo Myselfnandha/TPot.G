@@ -349,8 +349,10 @@ def test_system_update_routes(monkeypatch):
 
 def test_detect_install_method_non_debian_linux(monkeypatch):
     monkeypatch.setattr(updater, "_is_debian_like_linux", lambda: False)
+    monkeypatch.setattr(updater, "_is_source_git_checkout", lambda: False)
     monkeypatch.delenv("APPIMAGE", raising=False)
-    assert updater.detect_install_method("linux", in_docker=False) == "unknown"
+    monkeypatch.delenv("TPOTG_INSTALL_MANIFEST", raising=False)
+    assert updater.detect_install_method("linux", in_docker=False) == "portable"
 
 
 @pytest.mark.asyncio
@@ -360,6 +362,7 @@ async def test_check_for_update_unknown_install_disables_auto_install(monkeypatc
     monkeypatch.setattr(updater, "detect_platform", lambda: "linux")
     monkeypatch.setattr(updater, "detect_arch", lambda: "amd64")
     monkeypatch.setattr(updater, "_is_debian_like_linux", lambda: False)
+    monkeypatch.setattr(updater, "_is_source_git_checkout", lambda: False)
     monkeypatch.delenv("APPIMAGE", raising=False)
 
     mock_resp = MagicMock()
@@ -388,7 +391,8 @@ async def test_check_for_update_unknown_install_disables_auto_install(monkeypatc
     updater.clear_update_cache()
     with patch("app.services.updater.httpx.AsyncClient", return_value=mock_client):
         res_deb = await updater.check_for_update(force=True)
-    assert res_deb["install_method"] == "unknown"
+    assert res_deb["install_method"] == "portable"
+    assert res_deb["asset"] is None
     assert res_deb["can_auto_install"] is False
 
 
@@ -399,6 +403,7 @@ async def test_check_for_update_debian_portable_fallback_enables_auto_install(mo
     monkeypatch.setattr(updater, "detect_platform", lambda: "linux")
     monkeypatch.setattr(updater, "detect_arch", lambda: "amd64")
     monkeypatch.setattr(updater, "_is_debian_like_linux", lambda: True)
+    monkeypatch.setattr(updater, "_is_source_git_checkout", lambda: False)
     monkeypatch.setattr(updater.shutil, "which", lambda cmd: "/usr/bin/dpkg" if cmd == "dpkg" else None)
     monkeypatch.delenv("APPIMAGE", raising=False)
 
@@ -475,13 +480,14 @@ def test_read_install_manifest_and_detect_fallback(monkeypatch, tmp_path):
     # Explicit Docker runtime still takes precedence over manifest
     assert updater.detect_install_method("linux", in_docker=True) == "docker"
 
-    # Invalid JSON falls back to runtime detection
+    # Invalid JSON falls back to runtime detection (non-deb, non-git Linux -> portable)
     manifest_file.write_text("{not valid json", encoding="utf-8")
     monkeypatch.setattr(updater, "_is_debian_like_linux", lambda: False)
+    monkeypatch.setattr(updater, "_is_source_git_checkout", lambda: False)
     monkeypatch.delenv("APPIMAGE", raising=False)
     monkeypatch.delenv("TPOTG_PORTABLE_DIR", raising=False)
     assert updater.read_install_manifest() is None
-    assert updater.detect_install_method("linux", in_docker=False) == "unknown"
+    assert updater.detect_install_method("linux", in_docker=False) == "portable"
 
     # Unrecognized method falls back to runtime detection
     manifest_file.write_text(json.dumps({"method": "unknown_pkg"}), encoding="utf-8")
@@ -724,3 +730,110 @@ def test_system_update_restart_route(monkeypatch):
     assert resp.status_code == 200
     assert resp.json()["restarting"] is True
     assert resp.json()["status"] == "restarting"
+
+
+def test_detect_install_method_source_git_priority(monkeypatch):
+    monkeypatch.setattr(updater, "_is_source_git_checkout", lambda: True)
+    monkeypatch.delenv("APPIMAGE", raising=False)
+    monkeypatch.delenv("TPOTG_INSTALL_MANIFEST", raising=False)
+    assert updater.detect_install_method("linux", in_docker=False) == "source_git"
+    assert updater.detect_install_method("windows", in_docker=False) == "source_git"
+    assert updater.detect_install_method("darwin", in_docker=False) == "source_git"
+    # Docker and explicit AppImage still take precedence over source_git
+    assert updater.detect_install_method("linux", in_docker=True) == "docker"
+    assert updater.detect_install_method("linux", is_appimage=True, in_docker=False) == "appimage"
+
+
+@pytest.mark.asyncio
+async def test_check_for_update_source_git_enables_auto_install(monkeypatch):
+    monkeypatch.setattr(config, "APP_VERSION", "1.0.0")
+    monkeypatch.setattr(updater, "is_docker", lambda: False)
+    monkeypatch.setattr(updater, "detect_platform", lambda: "linux")
+    monkeypatch.setattr(updater, "detect_arch", lambda: "amd64")
+    monkeypatch.setattr(updater, "_is_source_git_checkout", lambda: True)
+    monkeypatch.delenv("APPIMAGE", raising=False)
+    monkeypatch.delenv("TPOTG_INSTALL_MANIFEST", raising=False)
+
+    mock_resp = MagicMock()
+    mock_resp.json.return_value = {
+        "tag_name": "v2.0.0",
+        "name": "v2.0.0",
+        "body": "Major update",
+        "html_url": "https://github.com/Myselfnandha/TPot.G/releases/tag/v2.0.0",
+        "published_at": "2026-12-20T00:00:00Z",
+        "assets": [],  # No binary asset required for source_git
+    }
+    mock_resp.raise_for_status = MagicMock()
+
+    mock_client = AsyncMock()
+    mock_client.get = AsyncMock(return_value=mock_resp)
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=False)
+
+    with patch("app.services.updater.httpx.AsyncClient", return_value=mock_client):
+        res = await updater.check_for_update(force=True)
+
+    assert res["install_method"] == "source_git"
+    assert res["can_auto_install"] is True
+    assert res["asset"] is None
+    assert res["update_available"] is True
+
+
+def test_install_source_git_dirty_working_tree(monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "ROOT_DIR", tmp_path)
+    dirty_proc = MagicMock(returncode=0, stdout=" M backend/app/main.py\n", stderr="")
+    with patch("app.services.updater.subprocess.run", return_value=dirty_proc) as mock_run:
+        res = updater._install_source_git()
+
+    assert res["status"] == "dirty_working_tree"
+    assert res["restart_required"] is False
+    assert res["can_restart_now"] is False
+    assert mock_run.call_count == 1
+
+
+def test_install_source_git_pull_and_lockfile_dep_install(monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "ROOT_DIR", tmp_path)
+    (tmp_path / "backend").mkdir()
+    (tmp_path / "backend" / "requirements.txt").write_text("httpx\n", encoding="utf-8")
+    (tmp_path / "frontend").mkdir()
+    (tmp_path / "frontend" / "package-lock.json").write_text("{}\n", encoding="utf-8")
+    monkeypatch.setattr(updater.shutil, "which", lambda cmd: "/usr/bin/npm" if cmd == "npm" else "/usr/bin/git")
+
+    responses = [
+        MagicMock(returncode=0, stdout="", stderr=""),  # git status --porcelain
+        MagicMock(returncode=0, stdout="aaa111\n", stderr=""),  # git rev-parse HEAD (before)
+        MagicMock(returncode=0, stdout="Fast-forward\n", stderr=""),  # git pull --ff-only
+        MagicMock(returncode=0, stdout="bbb222\n", stderr=""),  # git rev-parse HEAD (after)
+        MagicMock(returncode=0, stdout="backend/requirements.txt\nfrontend/package-lock.json\n", stderr=""),  # git diff --name-only
+        MagicMock(returncode=0, stdout="ok", stderr=""),  # pip install
+        MagicMock(returncode=0, stdout="ok", stderr=""),  # npm ci
+    ]
+    with patch("app.services.updater.subprocess.run", side_effect=responses) as mock_run:
+        res = updater._install_source_git()
+
+    assert res["status"] == "installed"
+    assert res["install_method"] == "source_git"
+    assert res["restart_required"] is True
+    assert res["can_restart_now"] is True
+    assert res["helper_status"] == "source_git"
+    assert res["updated_commits"] is True
+    assert "Python dependencies updated." in res["message"]
+    assert "Frontend dependencies updated." in res["message"]
+    assert updater.get_pending_restart()["method"] == "source_git"
+
+    cmds = [call.args[0] for call in mock_run.call_args_list]
+    assert cmds[2] == ["git", "pull", "--ff-only"]
+    assert "-m" in cmds[5] and "pip" in cmds[5]
+    assert cmds[6] == ["npm", "ci"]
+
+
+def test_config_read_app_version_prefers_git_tag_with_fallback(monkeypatch, tmp_path):
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "VERSION").write_text("1.2.3\n", encoding="utf-8")
+    monkeypatch.setattr(config, "ROOT_DIR", tmp_path)
+
+    with patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="v6.0.0\n", stderr="")):
+        assert config._read_app_version() == "6.0.0"
+
+    with patch("subprocess.run", return_value=MagicMock(returncode=1, stdout="", stderr="no tags")):
+        assert config._read_app_version() == "1.2.3"
