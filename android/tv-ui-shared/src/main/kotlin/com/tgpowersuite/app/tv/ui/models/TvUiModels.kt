@@ -26,6 +26,7 @@ data class TvMediaItem(
     val height: Int,
     val dateEpoch: Long,
     val episodeInfo: TvEpisodeInfo? = null,
+    val hasThumb: Boolean = true,
 )
 
 data class TvContinueItem(

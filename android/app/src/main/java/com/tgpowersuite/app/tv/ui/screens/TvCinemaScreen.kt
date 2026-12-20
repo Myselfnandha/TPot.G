@@ -2,6 +2,7 @@ package com.tgpowersuite.app.tv.ui.screens
 
 import android.content.Context
 import android.graphics.BitmapFactory
+import android.util.Log
 import android.util.LruCache
 import android.widget.Toast
 import androidx.compose.runtime.Composable
@@ -26,11 +27,16 @@ import com.tgpowersuite.app.tv.ui.models.TvMediaItem
 import com.tgpowersuite.app.tv.ui.player.TvPlayerRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
+private val tvThumbSemaphore = Semaphore(4)
+
 private object AndroidTvThumbCache {
-    private val cache = object : LruCache<String, ImageBitmap>(64) {}
+    private val cache = object : LruCache<String, ImageBitmap>(256) {}
     fun get(key: String): ImageBitmap? = cache.get(key)
     fun put(key: String, bmp: ImageBitmap) {
         cache.put(key, bmp)
@@ -197,6 +203,7 @@ fun TvCinemaScreen(
                 height = media?.height ?: 0,
                 dateEpoch = msg.date,
                 episodeInfo = ep?.let { TvEpisodeInfo(it.showTitle, it.season, it.episode) },
+                hasThumb = media?.hasThumb ?: false,
             )
         }
     }
@@ -346,11 +353,23 @@ fun TvCinemaScreen(
             LaunchedEffect(key) {
                 if (bmp != null || chatId == 0L || messageId == 0L) return@LaunchedEffect
                 val loaded = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrNull() ?: return@runCatching null
-                        val bytes = api.fetchThumbnailBytes(chatId = chatId, messageId = messageId) ?: return@runCatching null
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                    }.getOrNull()
+                    tvThumbSemaphore.withPermit {
+                        val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrNull() ?: return@withPermit null
+                        var result: ImageBitmap? = null
+                        for (attempt in 0..1) {
+                            val attemptRes = runCatching {
+                                val bytes = api.fetchThumbnailBytes(chatId = chatId, messageId = messageId) ?: return@runCatching null
+                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                            }
+                            result = attemptRes.getOrNull()
+                            if (result != null) break
+                            attemptRes.exceptionOrNull()?.let { err ->
+                                Log.w("TvCinemaScreen", "Thumb fetch failed (attempt ${attempt + 1}) for $key: ${err.message}", err)
+                            }
+                            if (attempt == 0) delay(400L)
+                        }
+                        result
+                    }
                 }
                 if (loaded != null) {
                     AndroidTvThumbCache.put(key, loaded)

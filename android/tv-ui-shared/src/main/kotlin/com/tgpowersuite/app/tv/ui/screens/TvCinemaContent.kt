@@ -14,6 +14,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -21,8 +22,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -44,11 +43,13 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Chat
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.automirrored.rounded.ViewList
@@ -59,15 +60,12 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Window
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
@@ -183,7 +181,6 @@ val LocalTvBackHandler = compositionLocalOf<@Composable (enabled: Boolean, onBac
     { _, _ -> }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TvCinemaContent(
     dialogs: List<TvDialogItem>,
@@ -256,7 +253,9 @@ fun TvCinemaContent(
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val firstMediaPlayFocus = remember { FocusRequester() }
-    var pendingFocusToGrid by remember { mutableStateOf(false) }
+    val selectedChatFocus = remember { FocusRequester() }
+    var focusGridNonce by remember { mutableStateOf(0) }
+    var waitingForChatLoad by remember { mutableStateOf(false) }
 
     val filteredVideos = remember(videos, filter, sort, searchQuery) {
         val q = searchQuery.trim().lowercase(Locale.US)
@@ -276,15 +275,37 @@ fun TvCinemaContent(
         }
     }
 
-    LaunchedEffect(pendingFocusToGrid, loading, filteredVideos) {
-        if (!pendingFocusToGrid) return@LaunchedEffect
-        withFrameNanos { }
-        if (!loading && filteredVideos.isNotEmpty()) {
-            runCatching { firstMediaPlayFocus.requestFocus() }
-            pendingFocusToGrid = false
-        } else if (!loading) {
-            pendingFocusToGrid = false
+    LaunchedEffect(focusGridNonce, loading, selectedChatId, filteredVideos) {
+        if (focusGridNonce == 0) return@LaunchedEffect
+        if (loading) {
+            waitingForChatLoad = false
+            return@LaunchedEffect
         }
+        if (waitingForChatLoad) {
+            // Allow LaunchedEffect(selectedChatId) -> loadCinema() to flip loading = true.
+            withFrameNanos { }
+            if (loading) {
+                waitingForChatLoad = false
+                return@LaunchedEffect
+            }
+            withFrameNanos { }
+            if (loading) {
+                waitingForChatLoad = false
+                return@LaunchedEffect
+            }
+            waitingForChatLoad = false
+        }
+        if (filteredVideos.isNotEmpty()) {
+            repeat(3) {
+                withFrameNanos { }
+                val focused = runCatching { firstMediaPlayFocus.requestFocus() }.isSuccess
+                if (focused) {
+                    focusGridNonce = 0
+                    return@LaunchedEffect
+                }
+            }
+        }
+        focusGridNonce = 0
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(p.bgRoot)) {
@@ -367,13 +388,14 @@ fun TvCinemaContent(
                                         .clip(RoundedCornerShape(TvTokens.PillRadius))
                                         .background(
                                             when {
+                                                tabFocused -> p.accent.copy(alpha = 0.24f)
                                                 active && p.isDark -> Color.White
                                                 active -> p.textPrimary
                                                 else -> Color.Transparent
                                             },
                                         )
                                         .border(
-                                            width = if (tabFocused) TvTokens.FocusRingWidth else 0.dp,
+                                            width = if (tabFocused) 2.5.dp else 0.dp,
                                             color = if (tabFocused) p.accentBright else Color.Transparent,
                                             shape = RoundedCornerShape(TvTokens.PillRadius),
                                         )
@@ -386,6 +408,7 @@ fun TvCinemaContent(
                                     Text(
                                         text = label,
                                         color = when {
+                                            tabFocused -> p.textPrimary
                                             active && p.isDark -> Color(0xFF09131A)
                                             active -> p.bgSurface
                                             else -> p.textSecondary
@@ -864,12 +887,12 @@ fun TvCinemaContent(
                         }
                     }
 
-                    // Wrap category selector so All, Channels, Chats, Groups, Bots, Saved, Contacts stay visible like web UI
-                    @OptIn(ExperimentalLayoutApi::class)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.fillMaxWidth(),
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         DockChatFilter.entries.forEach { f ->
                             val selected = dockFilter == f
@@ -878,11 +901,17 @@ fun TvCinemaContent(
                             val chipPressed by chipInteraction.collectIsPressedAsState()
                             Box(
                                 modifier = Modifier
-                                    .height(24.dp)
+                                    .height(22.dp)
                                     .zIndex(if (chipFocused) 1f else 0f)
                                     .scale(if (chipPressed) TvTokens.PressScale else if (chipFocused) TvTokens.FocusScale else 1f)
                                     .clip(RoundedCornerShape(TvTokens.PillRadius))
-                                    .background(if (selected) p.accent else p.bgRoot.copy(alpha = 0.55f))
+                                    .background(
+                                        when {
+                                            chipFocused -> p.accent.copy(alpha = if (p.isDark) 0.28f else 0.18f)
+                                            selected -> p.accent
+                                            else -> p.bgRoot.copy(alpha = 0.55f)
+                                        },
+                                    )
                                     .border(
                                         width = if (chipFocused) TvTokens.FocusRingWidth else 1.dp,
                                         color = when {
@@ -896,33 +925,44 @@ fun TvCinemaContent(
                                         dockFilter = f
                                         onDockFilterChange(f)
                                     }
-                                    .padding(horizontal = 8.dp),
+                                    .padding(horizontal = 5.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
                                     text = f.label,
-                                    color = if (selected) p.onAccent else p.textSecondary,
-                                    fontSize = 10.sp,
+                                    color = when {
+                                        chipFocused -> p.textPrimary
+                                        selected -> p.onAccent
+                                        else -> p.textSecondary
+                                    },
+                                    fontSize = 9.sp,
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                     maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                         }
                     }
+
+                    val showSavedInDock = dockFilter == DockChatFilter.ALL || dockFilter == DockChatFilter.SAVED
+                    val savedIsSelected = selectedChatId == null || (resolvedSavedChatId != null && selectedChatId == resolvedSavedChatId)
+                    val hasSelectedInDock = (showSavedInDock && savedIsSelected) || dockDialogs.any { it.chatId == selectedChatId }
 
                     LazyColumn(
                         state = dockListState,
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        if (dockFilter == DockChatFilter.ALL || dockFilter == DockChatFilter.SAVED) {
+                        if (showSavedInDock) {
                             item(key = "saved_messages") {
-                                val isSelected = selectedChatId == null || (resolvedSavedChatId != null && selectedChatId == resolvedSavedChatId)
+                                val attachFocus = savedIsSelected || !hasSelectedInDock
                                 TvSurfaceCard(
-                                    selected = isSelected,
+                                    modifier = if (attachFocus) Modifier.focusRequester(selectedChatFocus) else Modifier,
+                                    selected = savedIsSelected,
                                     onClick = {
+                                        waitingForChatLoad = !savedIsSelected
                                         onSelectChat(resolvedSavedChatId, savedDialog?.title ?: "Saved Messages")
-                                        pendingFocusToGrid = true
+                                        focusGridNonce++
                                         if (isCompact) {
                                             showChatDock = false
                                             onToggleChatDock(false)
@@ -933,13 +973,6 @@ fun TvCinemaContent(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .background(
-                                                when {
-                                                    isSelected && p.isDark -> Color(0xFF282B30)
-                                                    isSelected -> p.bgSurfaceAlt
-                                                    else -> p.bgSurfaceAlt.copy(alpha = 0.5f)
-                                                },
-                                            )
                                             .padding(horizontal = 8.dp, vertical = 2.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -961,7 +994,7 @@ fun TvCinemaContent(
                                             }
                                             Text(savedDialog?.username?.let { "@$it" } ?: "Personal Cloud", color = p.textSecondary, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
                                         }
-                                        if (isSelected) {
+                                        if (savedIsSelected) {
                                             Icon(Icons.Rounded.Check, contentDescription = null, tint = p.textPrimary, modifier = Modifier.size(14.dp))
                                         }
                                     }
@@ -969,9 +1002,10 @@ fun TvCinemaContent(
                             }
                         }
 
-                        items(dockDialogs, key = { it.chatId }) { dlg ->
+                        itemsIndexed(dockDialogs, key = { _, it -> it.chatId }) { idx, dlg ->
                             val hasUnread = dlg.unreadCount > 0
                             val isSelected = selectedChatId == dlg.chatId
+                            val attachFocus = isSelected || (!hasSelectedInDock && !showSavedInDock && idx == 0)
                             val avatarLabel = remember(dlg.title, dlg.kind) {
                                 if (dlg.kind == "channel" || dlg.kind == "group") "#"
                                 else dlg.title.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "C"
@@ -990,11 +1024,13 @@ fun TvCinemaContent(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .then(if (attachFocus) Modifier.focusRequester(selectedChatFocus) else Modifier)
                                     .zIndex(if (focused) 1f else 0f)
                                     .scale(rowScale)
                                     .clip(RoundedCornerShape(TvTokens.CardRadiusSmall))
                                     .background(
                                         when {
+                                            focused -> p.accent.copy(alpha = if (p.isDark) 0.20f else 0.12f)
                                             isSelected && p.isDark -> Color(0xFF282B30)
                                             isSelected -> p.bgSurfaceAlt
                                             hasUnread -> p.bgSurface
@@ -1002,18 +1038,19 @@ fun TvCinemaContent(
                                         },
                                     )
                                     .border(
-                                        width = if (focused) TvTokens.FocusRingWidth else if (hasUnread || isSelected) 1.dp else 0.dp,
+                                        width = if (focused) 2.5.dp else if (isSelected) 1.5.dp else if (hasUnread) 1.dp else 0.dp,
                                         color = when {
                                             focused -> p.accentBright
-                                            isSelected -> p.borderSubtle
+                                            isSelected -> p.accent
                                             hasUnread -> p.borderSubtle
                                             else -> Color.Transparent
                                         },
                                         shape = RoundedCornerShape(TvTokens.CardRadiusSmall),
                                     )
                                     .clickable(interactionSource = interaction, indication = null) {
+                                        waitingForChatLoad = !isSelected
                                         onSelectChat(dlg.chatId, dlg.title)
-                                        pendingFocusToGrid = true
+                                        focusGridNonce++
                                         if (isCompact) {
                                             showChatDock = false
                                             onToggleChatDock(false)
@@ -1172,6 +1209,7 @@ fun TvCinemaContent(
                                                 onDownload = onDownload,
                                                 thumbProvider = thumbProvider,
                                                 firstPlayFocusRequester = firstMediaPlayFocus,
+                                                leftDockFocusRequester = if (showChatDock) selectedChatFocus else null,
                                             )
                                         }
                                     }
@@ -1220,6 +1258,7 @@ fun TvCinemaContent(
                                                     onDownload = onDownload,
                                                     thumbProvider = thumbProvider,
                                                     firstPlayFocusRequester = firstMediaPlayFocus,
+                                                    leftDockFocusRequester = if (showChatDock) selectedChatFocus else null,
                                                 )
                                             }
                                         }
@@ -1254,6 +1293,7 @@ fun TvCinemaContent(
                                                 onDownload = onDownload,
                                                 thumbProvider = thumbProvider,
                                                 firstPlayFocusRequester = firstMediaPlayFocus,
+                                                leftDockFocusRequester = if (showChatDock) selectedChatFocus else null,
                                             )
                                         }
                                     }
@@ -1288,6 +1328,7 @@ fun TvCinemaContent(
                                                     onDownload = onDownload,
                                                     thumbProvider = thumbProvider,
                                                     firstPlayFocusRequester = firstMediaPlayFocus,
+                                                    leftDockFocusRequester = if (showChatDock) selectedChatFocus else null,
                                                 )
                                             }
                                         }
@@ -1339,15 +1380,17 @@ fun TvCinemaContent(
                                                         ) {
                                                             rowItems.forEachIndexed { itemIdx, item ->
                                                                 val isFirst = rowIdx == 0 && groupIdx == 0 && chunkIdx == 0 && itemIdx == 0
+                                                                val isLeftmost = groupIdx == 0 && itemIdx == 0
                                                                 Box(modifier = Modifier.weight(1f)) {
                                                                     TvCinemaMediaCard(
                                                                         item = item,
                                                                         isGrid = true,
-                                                                        thumb = thumbProvider(item.chatId, item.messageId),
+                                                                        thumb = if (item.hasThumb) thumbProvider(item.chatId, item.messageId) else null,
                                                                         onPlay = { onPlay(item, 0L) },
                                                                         onPlayVlc = { onPlayVlc(item, 0L) },
                                                                         onDownload = { onDownload(item) },
                                                                         playFocusRequester = if (isFirst) firstMediaPlayFocus else null,
+                                                                        leftDockFocusRequester = if (isLeftmost && showChatDock) selectedChatFocus else null,
                                                                     )
                                                                 }
                                                             }
@@ -1435,6 +1478,7 @@ private fun CinemaCardsArea(
     onDownload: (TvMediaItem) -> Unit,
     thumbProvider: @Composable (Long, Long) -> ImageBitmap?,
     firstPlayFocusRequester: FocusRequester? = null,
+    leftDockFocusRequester: FocusRequester? = null,
 ) {
     val cols = if (isGrid) columns else 1
     LazyVerticalGrid(
@@ -1445,14 +1489,16 @@ private fun CinemaCardsArea(
         modifier = Modifier.fillMaxSize(),
     ) {
         itemsIndexed(videos, key = { _, it -> "${it.chatId}_${it.messageId}" }) { idx, item ->
+            val isLeftmost = idx % cols == 0
             TvCinemaMediaCard(
                 item = item,
                 isGrid = isGrid,
-                thumb = thumbProvider(item.chatId, item.messageId),
+                thumb = if (item.hasThumb) thumbProvider(item.chatId, item.messageId) else null,
                 onPlay = { onPlay(item) },
                 onPlayVlc = { onPlayVlc(item) },
                 onDownload = { onDownload(item) },
                 playFocusRequester = if (idx == 0) firstPlayFocusRequester else null,
+                leftDockFocusRequester = if (isLeftmost) leftDockFocusRequester else null,
             )
         }
     }
@@ -1467,6 +1513,7 @@ private fun TvCinemaMediaCard(
     onPlayVlc: () -> Unit,
     onDownload: () -> Unit,
     playFocusRequester: FocusRequester? = null,
+    leftDockFocusRequester: FocusRequester? = null,
 ) {
     val p = LocalTPotPalette.current
     val ep = item.episodeInfo
@@ -1546,6 +1593,7 @@ private fun TvCinemaMediaCard(
                         onDownload = onDownload,
                         isGrid = true,
                         playFocusRequester = playFocusRequester,
+                        leftDockFocusRequester = leftDockFocusRequester,
                     )
                 }
             }
@@ -1565,6 +1613,7 @@ private fun TvCinemaMediaCard(
                     onDownload = onDownload,
                     isGrid = false,
                     playFocusRequester = playFocusRequester,
+                    leftDockFocusRequester = leftDockFocusRequester,
                 )
             }
         }
@@ -1578,12 +1627,12 @@ private fun CinemaCardActionButtons(
     onDownload: () -> Unit,
     isGrid: Boolean,
     playFocusRequester: FocusRequester? = null,
+    leftDockFocusRequester: FocusRequester? = null,
 ) {
     val p = LocalTPotPalette.current
-    var menuOpen by remember { mutableStateOf(false) }
 
     Row(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (isGrid) 4.dp else 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         TvPrimaryButton(
@@ -1591,40 +1640,40 @@ private fun CinemaCardActionButtons(
             icon = Icons.Rounded.PlayArrow,
             compact = true,
             onClick = onPlay,
-            modifier = (if (isGrid) Modifier.weight(1f) else Modifier)
-                .then(if (playFocusRequester != null) Modifier.focusRequester(playFocusRequester) else Modifier),
+            modifier = (if (isGrid) Modifier.weight(1.15f) else Modifier)
+                .then(if (playFocusRequester != null) Modifier.focusRequester(playFocusRequester) else Modifier)
+                .then(
+                    if (leftDockFocusRequester != null) {
+                        Modifier.onPreviewKeyEvent { ev ->
+                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                runCatching { leftDockFocusRequester.requestFocus() }.isSuccess
+                            } else {
+                                false
+                            }
+                        }
+                    } else {
+                        Modifier
+                    },
+                ),
         )
         TvActionButton(
             label = "VLC",
-            icon = Icons.Rounded.PlayArrow,
+            icon = Icons.AutoMirrored.Rounded.OpenInNew,
             primary = false,
             compact = true,
             accentColor = p.accentAmber,
             onClick = onPlayVlc,
             modifier = if (isGrid) Modifier.weight(1f) else Modifier,
         )
-        Box {
-            TvIconButton(
-                icon = Icons.Rounded.MoreVert,
-                contentDescription = "More actions",
-                compact = true,
-                onClick = { menuOpen = true },
-            )
-            DropdownMenu(
-                expanded = menuOpen,
-                onDismissRequest = { menuOpen = false },
-                containerColor = p.bgSurface,
-            ) {
-                DropdownMenuItem(
-                    text = { Text("Download", color = p.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
-                    leadingIcon = { Icon(Icons.Rounded.Download, contentDescription = null, tint = p.accentBlue, modifier = Modifier.size(16.dp)) },
-                    onClick = {
-                        menuOpen = false
-                        onDownload()
-                    },
-                )
-            }
-        }
+        TvActionButton(
+            label = "DL",
+            icon = Icons.Rounded.Download,
+            primary = false,
+            compact = true,
+            accentColor = p.accentBlue,
+            onClick = onDownload,
+            modifier = if (isGrid) Modifier.weight(0.9f) else Modifier,
+        )
     }
 }
 
@@ -1777,6 +1826,7 @@ private fun CinemaViewSwitcher(
                 label = "viewSwitchScale",
             )
             val tint = when {
+                focused -> p.textPrimary
                 selected && p.isDark -> Color(0xFF09131A)
                 selected -> p.bgSurface
                 else -> p.textSecondary
@@ -1789,13 +1839,14 @@ private fun CinemaViewSwitcher(
                     .clip(RoundedCornerShape(TvTokens.ButtonRadiusSmall))
                     .background(
                         when {
+                            focused -> p.accent.copy(alpha = 0.24f)
                             selected && p.isDark -> Color(0xFFEDEDED)
                             selected -> p.textPrimary
                             else -> Color.Transparent
                         },
                     )
                     .border(
-                        width = if (focused) TvTokens.FocusRingWidth else 0.dp,
+                        width = if (focused) 2.5.dp else 0.dp,
                         color = if (focused) p.accentBright else Color.Transparent,
                         shape = RoundedCornerShape(TvTokens.ButtonRadiusSmall),
                     )

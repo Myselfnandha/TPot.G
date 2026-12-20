@@ -143,21 +143,20 @@ private fun TvGlassInteractiveButton(
         filled && focused && enabled -> activeAccent
         filled -> activeAccent.copy(alpha = 0.88f)
         pressed && isInteractive -> p.bgSurfaceAlt.copy(alpha = 0.92f)
-        focused && enabled -> p.bgSurfaceAlt.copy(alpha = 0.90f)
+        focused && enabled -> p.accent.copy(alpha = if (p.isDark) 0.28f else 0.18f)
         else -> p.bgSurface.copy(alpha = unfilledGlassAlpha)
     }
     val bg by animateColorAsState(targetBg, label = "tvBtnBg")
 
     val borderColor = when {
-        focused && enabled && filled -> if (p.isDark) Color.White.copy(alpha = 0.94f) else p.textPrimary
-        focused && enabled -> if (p.isDark) Color.White.copy(alpha = 0.92f) else p.textPrimary
+        focused && enabled && filled -> if (p.isDark) Color.White else p.textPrimary
+        focused && enabled -> p.accentBright
         filled -> activeAccent.copy(alpha = 0.92f)
         accentColor != null -> accentColor.copy(alpha = 0.55f)
         else -> p.borderSubtle.copy(alpha = 0.85f)
     }
     val borderWidth = when {
-        focused && enabled && filled -> TvTokens.FocusRingWidthFilled
-        focused && enabled -> TvTokens.FocusRingWidth
+        focused && enabled -> 3.dp
         else -> TvTokens.BorderThin
     }
     val elevation = when {
@@ -421,10 +420,15 @@ fun TvSurfaceCard(
     val borderColor = when {
         focused && onClick != null -> p.accentBright
         selected -> p.accent
-        else -> p.borderSubtle
+        else -> p.borderSubtle.copy(alpha = 0.75f)
     }
-    val borderWidth = if (focused && onClick != null) TvTokens.FocusRingWidth else TvTokens.BorderThin
+    val borderWidth = when {
+        focused && onClick != null -> 2.5.dp
+        selected -> 1.5.dp
+        else -> TvTokens.BorderThin
+    }
     val cardBg = when {
+        focused && onClick != null -> p.accent.copy(alpha = if (p.isDark) 0.20f else 0.12f)
         selected -> p.accentDim.copy(alpha = if (pressed && onClick != null) 0.45f else 0.55f)
         pressed && onClick != null -> p.bgSurfaceAlt.copy(alpha = 0.88f)
         else -> p.bgSurface.copy(alpha = 0.80f)
@@ -446,7 +450,7 @@ fun TvSurfaceCard(
             .background(cardBg)
             .border(
                 borderWidth,
-                if ((focused && onClick != null) || selected) borderColor else p.borderSubtle.copy(alpha = 0.75f),
+                borderColor,
                 RoundedCornerShape(cornerRadius),
             ),
         content = content,
