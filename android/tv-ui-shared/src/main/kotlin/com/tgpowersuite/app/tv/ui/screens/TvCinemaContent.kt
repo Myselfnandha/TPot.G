@@ -1546,7 +1546,6 @@ private fun CinemaCardsArea(
 ) {
     val p = LocalTPotPalette.current
     val source = videos.firstOrNull()?.chatId
-    var collapsed by remember(source, grouped) { mutableStateOf(emptySet<String>()) }
     var now by remember { mutableStateOf(Calendar.getInstance()) }
     LaunchedEffect(visible, grouped) {
         while (visible && grouped) {
@@ -1565,7 +1564,7 @@ private fun CinemaCardsArea(
     var detail by remember(source) { mutableStateOf<String?>(null) }
     var wasVisible by remember { mutableStateOf(visible) }
     var restoreAfterPlay by remember(source) { mutableStateOf(false) }
-    val first = shelves.firstOrNull { it.key !in collapsed }?.media?.firstOrNull()?.mediaKey
+    val first = shelves.firstOrNull()?.media?.firstOrNull()?.mediaKey
     LaunchedEffect(source, entryRequest) { if (entryRequest > 0) grid.scrollToItem(0) }
     LaunchedEffect(visible) {
         val returning = visible && !wasVisible
@@ -1585,21 +1584,16 @@ private fun CinemaCardsArea(
         modifier = Modifier.fillMaxSize().focusRequester(mediaAreaFocusRequester).focusGroup(),
     ) {
         shelves.forEach { shelf ->
-            val closed = shelf.key in collapsed
             if (grouped) {
                 item(key = "date:" + shelf.key, span = { GridItemSpan(maxLineSpan) }) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        TvFocusPill(
-                            label = (if (closed) "+ " else "− ") + shelf.title + "  ·  " + shelf.media.size,
-                            modifier = if (first == null && shelf == shelves.first()) Modifier.focusRequester(firstPlayFocusRequester) else Modifier,
-                            selected = false,
-                            onClick = { collapsed = if (closed) collapsed - shelf.key else collapsed + shelf.key },
-                        )
+                        Text(shelf.title, color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Text("${shelf.media.size}", color = p.textMuted, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
                         Box(Modifier.weight(1f).height(1.dp).background(p.borderSubtle))
                     }
                 }
             }
-            if (!closed) itemsIndexed(shelf.media, key = { _, video -> video.mediaKey }) { index, video ->
+            itemsIndexed(shelf.media, key = { _, video -> video.mediaKey }) { index, video ->
                 val watch = progress[video.chatId to video.messageId]
                 val duration = watch?.durationMs?.takeIf { it > 0 } ?: video.durationSecs * 1000L
                 val fraction = if (duration > 0) ((watch?.positionMs ?: 0L).toFloat() / duration).coerceIn(0f, 1f) else 0f

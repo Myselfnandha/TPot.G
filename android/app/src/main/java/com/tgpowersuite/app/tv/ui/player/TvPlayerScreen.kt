@@ -54,6 +54,7 @@ import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -185,6 +186,21 @@ fun TvPlayerScreen(
 ) {
     val context = LocalContext.current
     val p = LocalTPotPalette.current
+    val playerPalette = remember(p) {
+        p.copy(
+            isDark = true,
+            bgRoot = Color(0xFF070C10),
+            bgSurface = Color(0xFF141D24),
+            bgSurfaceAlt = Color(0xFF1D2832),
+            borderSubtle = Color(0xFF334155),
+            accentBright = if (p.isDark) p.accentBright else Color(0xFF65EBD4),
+            accentDim = if (p.isDark) p.accentDim else Color(0xFF0B2E26),
+            onAccent = if (p.isDark) p.onAccent else Color(0xFF081012),
+            textPrimary = Color(0xFFF8FAFC),
+            textSecondary = Color(0xFFCBD5E1),
+            textMuted = Color(0xFF94A3B8),
+        )
+    }
 
     DisposableEffect(context) {
         val window = context.findActivity()?.window
@@ -520,8 +536,9 @@ fun TvPlayerScreen(
             }
         }
 
-        AnimatedVisibility(
-            visible = hudVisible,
+        CompositionLocalProvider(LocalTPotPalette provides playerPalette) {
+            AnimatedVisibility(
+                visible = hudVisible,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize(),
@@ -608,7 +625,7 @@ fun TvPlayerScreen(
                         durationMs = safeDurationMs,
                         isScrubbing = isScrubbing,
                         baselinePosMs = currentPosMs,
-                        accentColor = p.accentBright,
+                        accentColor = playerPalette.accentBright,
                         focusRequester = seekbarFocus,
                         upFocus = backFocus,
                         downFocus = playPauseFocus,
@@ -651,7 +668,7 @@ fun TvPlayerScreen(
                         if (isScrubbing) {
                             Text(
                                 text = "Press OK to jump · Left/Right to scrub",
-                                color = p.accentBright,
+                                color = playerPalette.accentBright,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium,
                             )
@@ -852,6 +869,7 @@ fun TvPlayerScreen(
                 },
                 onDismiss = { showSubtitleDialog = false },
             )
+        }
         }
     }
 }

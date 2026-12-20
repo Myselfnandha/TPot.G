@@ -74,6 +74,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
@@ -142,12 +143,13 @@ private fun TvGlassInteractiveButton(
     val activeAccent = accentColor ?: p.accent
 
     val targetBg = when {
-        filled && pressed && isInteractive -> activeAccent.copy(alpha = 0.78f)
+        filled && pressed && isInteractive -> activeAccent.copy(alpha = 0.85f)
         filled && focused && enabled -> activeAccent
-        filled -> activeAccent.copy(alpha = 0.88f)
-        pressed && isInteractive -> p.bgSurfaceAlt.copy(alpha = 0.92f)
-        focused && enabled -> p.accent.copy(alpha = if (p.isDark) 0.28f else 0.18f)
-        else -> p.bgSurface.copy(alpha = unfilledGlassAlpha)
+        filled -> activeAccent.copy(alpha = 0.92f)
+        pressed && isInteractive -> p.bgSurfaceAlt.copy(alpha = 0.96f)
+        focused && enabled -> activeAccent.copy(alpha = if (p.isDark) 0.24f else 0.16f)
+            .compositeOver(p.bgSurface.copy(alpha = 1f))
+        else -> p.bgSurface.copy(alpha = if (p.isDark) unfilledGlassAlpha else 0.95f)
     }
     val bg by animateColorAsState(targetBg, label = "tvBtnBg")
 
@@ -161,11 +163,6 @@ private fun TvGlassInteractiveButton(
     val borderWidth = when {
         focused && enabled -> 3.dp
         else -> TvTokens.BorderThin
-    }
-    val elevation = when {
-        focused && enabled && filled -> 12.dp
-        focused && enabled -> 8.dp
-        else -> 0.dp
     }
     val contentColor = when {
         filled -> p.onAccent
@@ -204,7 +201,8 @@ private fun TvGlassInteractiveButton(
             ),
         shape = shape,
         color = bg,
-        shadowElevation = elevation,
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
         border = BorderStroke(
             width = borderWidth,
             color = borderColor,
@@ -439,21 +437,23 @@ fun TvSurfaceCard(
         else -> p.bgSurface.copy(alpha = 0.80f)
     }
 
-    val clickMod = if (onClick != null) {
-        Modifier
-            .zIndex(if (focused) 1f else 0f)
-            .scale(scale)
-            .combinedClickable(interactionSource = interactionSource, indication = null,
-                onLongClickLabel = if (quickPlay != null) "Quick play" else null,
-                onLongClick = quickPlay, onClick = onClick)
-    } else {
-        Modifier
-    }
-
     Box(
         modifier = modifier
-            .then(clickMod)
+            .then(if (onClick != null) Modifier.zIndex(if (focused) 1f else 0f).scale(scale) else Modifier)
             .clip(RoundedCornerShape(cornerRadius))
+            .then(
+                if (onClick != null) {
+                    Modifier.combinedClickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        onLongClickLabel = if (quickPlay != null) "Quick play" else null,
+                        onLongClick = quickPlay,
+                        onClick = onClick,
+                    )
+                } else {
+                    Modifier
+                },
+            )
             .background(cardBg)
             .border(
                 borderWidth,

@@ -879,10 +879,11 @@ private fun SettingsRow(
     description: String,
     badgeText: String? = null,
     badgeBg: Color = Color.Transparent,
-    badgeFg: Color = Color.White,
+    badgeFg: Color = Color.Unspecified,
     trailing: @Composable () -> Unit,
 ) {
     val p = LocalTPotPalette.current
+    val resolvedBadgeFg = if (badgeFg == Color.Unspecified) p.textPrimary else badgeFg
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         if (maxWidth < 500.dp) {
             Column(
@@ -893,7 +894,7 @@ private fun SettingsRow(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(title, color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         if (badgeText != null) {
-                            TvBadge(badgeText, badgeBg, badgeFg)
+                            TvBadge(badgeText, badgeBg, resolvedBadgeFg)
                         }
                     }
                     Text(description, color = p.textSecondary, fontSize = 11.sp)
@@ -910,7 +911,7 @@ private fun SettingsRow(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(title, color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         if (badgeText != null) {
-                            TvBadge(badgeText, badgeBg, badgeFg)
+                            TvBadge(badgeText, badgeBg, resolvedBadgeFg)
                         }
                     }
                     Text(description, color = p.textSecondary, fontSize = 11.sp)
