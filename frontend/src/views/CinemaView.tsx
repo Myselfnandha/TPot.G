@@ -3810,19 +3810,6 @@ export const CinemaView: React.FC = () => {
                   className="w-full cinema-date-panels-flow"
                 >
                   {packedDateRows.map((row, rowIdx) => {
-                    const isSoloFullRow =
-                      row.chunks.length === 1 &&
-                      (row.chunks[0].videos.length >= gridMetrics.cols || gridMetrics.cols <= 1);
-                    const rowSlots = isSoloFullRow
-                      ? gridMetrics.cols
-                      : row.chunks.reduce((acc, c) => acc + c.videos.length, 0);
-                    const isRowFull = gridMetrics.cols <= 1 || rowSlots >= gridMetrics.cols;
-                    const rowFixedPx =
-                      row.chunks.length * CINEMA_PANEL_CHROME_X +
-                      rowSlots * gridMetrics.cardWidth +
-                      Math.max(0, rowSlots - 1) * gridMetrics.gap;
-                    const rowExtraPx = isRowFull ? Math.max(0, gridMetrics.safeWidth - rowFixedPx) : 0;
-
                     return (
                       <div
                         key={row.chunks.map((c) => c.sliceKey).join('|') || `row-${rowIdx}`}
@@ -3831,7 +3818,7 @@ export const CinemaView: React.FC = () => {
                         className="cinema-date-row"
                         style={{ gap: `${gridMetrics.gap}px`, contentVisibility: 'auto', containIntrinsicSize: 'auto 340px' }}
                       >
-                        {row.chunks.map((chunk, chunkIdx) => {
+                        {row.chunks.map((chunk) => {
                           const { group, videos: chunkVideos, sliceKey, isContinuation, totalCount } = chunk;
                           const groupSelected = chunkVideos.length > 0 && chunkVideos.every((v) => selectedIds.has(v.message_id));
                           const count = chunkVideos.length;
@@ -3843,22 +3830,15 @@ export const CinemaView: React.FC = () => {
                             CINEMA_PANEL_CHROME_X +
                             panelCols * gridMetrics.cardWidth +
                             Math.max(0, panelCols - 1) * gridMetrics.gap;
-                          const extraShare = isRowFull
-                            ? Math.floor(rowExtraPx / row.chunks.length) +
-                            (chunkIdx === row.chunks.length - 1 ? rowExtraPx % row.chunks.length : 0)
-                            : 0;
                           const panelStyle: React.CSSProperties =
                             gridMetrics.cols <= 1
                               ? { width: '100%', flex: '1 1 100%' }
-                              : isRowFull
-                                ? { minWidth: `${panelWidth}px`, flex: `${panelCols} 0 ${panelWidth + extraShare}px` }
-                                : { width: `${panelWidth}px`, flex: `0 0 ${panelWidth}px` };
+                              : { width: `${panelWidth}px`, flex: `0 0 ${panelWidth}px` };
                           const innerGridStyle: React.CSSProperties = {
                             gridTemplateColumns: `repeat(${panelCols}, ${gridMetrics.cardWidth}px)`,
                             columnGap: `${gridMetrics.gap}px`,
                             rowGap: `${gridMetrics.gap}px`,
                             width: gridMetrics.cols <= 1 ? '100%' : 'fit-content',
-                            marginInline: isRowFull && gridMetrics.cols > 1 ? 'auto' : undefined,
                           };
 
                           return (
