@@ -12,10 +12,12 @@ import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -69,8 +71,10 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
@@ -91,6 +95,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -244,8 +249,16 @@ fun TvPlayerScreen(
     var showSubtitleDialog by remember { mutableStateOf(false) }
     var tracksSnapshot by remember { mutableStateOf<Tracks>(Tracks.EMPTY) }
     val rootFocus = remember { FocusRequester() }
-    val playPauseFocus = remember { FocusRequester() }
+    val backFocus = remember { FocusRequester() }
+    val vlcFocus = remember { FocusRequester() }
     val seekbarFocus = remember { FocusRequester() }
+    val rewFocus = remember { FocusRequester() }
+    val playPauseFocus = remember { FocusRequester() }
+    val fwdFocus = remember { FocusRequester() }
+    val audioFocus = remember { FocusRequester() }
+    val subtitlesFocus = remember { FocusRequester() }
+    val speedFocus = remember { FocusRequester() }
+    var pendingDialogReturnTarget by remember { mutableStateOf<FocusRequester?>(null) }
 
     fun effectiveDurationMs(): Long {
         val playerDur = player.duration
@@ -368,11 +381,18 @@ fun TvPlayerScreen(
     // Transfer D-pad focus reliably when HUD visibility or track picker dialogs change
     LaunchedEffect(hudVisible, showAudioDialog, showSubtitleDialog) {
         if (!showAudioDialog && !showSubtitleDialog) {
-            withFrameNanos {}
-            if (hudVisible) {
-                runCatching { playPauseFocus.requestFocus() }
+            val target = if (hudVisible) {
+                pendingDialogReturnTarget ?: playPauseFocus
             } else {
-                runCatching { rootFocus.requestFocus() }
+                rootFocus
+            }
+            if (hudVisible) {
+                pendingDialogReturnTarget = null
+            }
+            for (attempt in 0 until 6) {
+                withFrameNanos {}
+                if (runCatching { target.requestFocus() }.isSuccess) break
+                delay(16L)
             }
         }
     }
@@ -390,7 +410,11 @@ fun TvPlayerScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .focusGroup()
             .focusRequester(rootFocus)
+            .focusProperties {
+                canFocus = !hudVisible && !showAudioDialog && !showSubtitleDialog
+            }
             .focusable()
             .onPreviewKeyEvent { ev ->
                 if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
@@ -521,6 +545,14 @@ fun TvPlayerScreen(
                             saveProgressNow()
                             onClose()
                         },
+                        modifier = Modifier
+                            .focusRequester(backFocus)
+                            .focusProperties {
+                                up = backFocus
+                                left = backFocus
+                                right = vlcFocus
+                                down = seekbarFocus
+                            },
                         compact = true,
                     )
                     Text(
@@ -542,6 +574,14 @@ fun TvPlayerScreen(
                             player.pause()
                             onOpenExternalVlc(posMs)
                         },
+                        modifier = Modifier
+                            .focusRequester(vlcFocus)
+                            .focusProperties {
+                                up = vlcFocus
+                                left = backFocus
+                                right = vlcFocus
+                                down = seekbarFocus
+                            },
                         compact = true,
                     )
                 }
@@ -561,6 +601,12 @@ fun TvPlayerScreen(
                         baselinePosMs = currentPosMs,
                         accentColor = p.accentBright,
                         focusRequester = seekbarFocus,
+                        upFocus = backFocus,
+                        downFocus = playPauseFocus,
+                        onTogglePlayPause = {
+                            hudInteractionTick++
+                            if (player.isPlaying) player.pause() else player.play()
+                        },
                         onScrubStart = { targetMs ->
                             hudInteractionTick++
                             isScrubbing = true
@@ -615,6 +661,14 @@ fun TvPlayerScreen(
                                 hudInteractionTick++
                                 seekBySafe(-10_000L)
                             },
+                            modifier = Modifier
+                                .focusRequester(rewFocus)
+                                .focusProperties {
+                                    up = seekbarFocus
+                                    down = rewFocus
+                                    left = rewFocus
+                                    right = playPauseFocus
+                                },
                             compact = true,
                         )
                         TvPrimaryButton(
@@ -624,7 +678,14 @@ fun TvPlayerScreen(
                                 hudInteractionTick++
                                 if (player.isPlaying) player.pause() else player.play()
                             },
-                            modifier = Modifier.focusRequester(playPauseFocus),
+                            modifier = Modifier
+                                .focusRequester(playPauseFocus)
+                                .focusProperties {
+                                    up = seekbarFocus
+                                    down = playPauseFocus
+                                    left = rewFocus
+                                    right = fwdFocus
+                                },
                         )
                         TvSecondaryButton(
                             label = "+10s",
@@ -633,6 +694,14 @@ fun TvPlayerScreen(
                                 hudInteractionTick++
                                 seekBySafe(10_000L)
                             },
+                            modifier = Modifier
+                                .focusRequester(fwdFocus)
+                                .focusProperties {
+                                    up = seekbarFocus
+                                    down = fwdFocus
+                                    left = playPauseFocus
+                                    right = audioFocus
+                                },
                             compact = true,
                         )
                         Spacer(Modifier.weight(1f))
@@ -641,8 +710,17 @@ fun TvPlayerScreen(
                             icon = Icons.Rounded.Audiotrack,
                             onClick = {
                                 hudInteractionTick++
+                                pendingDialogReturnTarget = audioFocus
                                 showAudioDialog = true
                             },
+                            modifier = Modifier
+                                .focusRequester(audioFocus)
+                                .focusProperties {
+                                    up = seekbarFocus
+                                    down = audioFocus
+                                    left = fwdFocus
+                                    right = subtitlesFocus
+                                },
                             compact = true,
                         )
                         TvSecondaryButton(
@@ -650,8 +728,17 @@ fun TvPlayerScreen(
                             icon = Icons.Rounded.Subtitles,
                             onClick = {
                                 hudInteractionTick++
+                                pendingDialogReturnTarget = subtitlesFocus
                                 showSubtitleDialog = true
                             },
+                            modifier = Modifier
+                                .focusRequester(subtitlesFocus)
+                                .focusProperties {
+                                    up = seekbarFocus
+                                    down = subtitlesFocus
+                                    left = audioFocus
+                                    right = speedFocus
+                                },
                             compact = true,
                         )
                         TvSecondaryButton(
@@ -668,6 +755,14 @@ fun TvPlayerScreen(
                                 playbackSpeed = next
                                 player.playbackParameters = PlaybackParameters(next)
                             },
+                            modifier = Modifier
+                                .focusRequester(speedFocus)
+                                .focusProperties {
+                                    up = seekbarFocus
+                                    down = speedFocus
+                                    left = subtitlesFocus
+                                    right = speedFocus
+                                },
                             compact = true,
                         )
                     }
@@ -815,8 +910,11 @@ private fun TrackPickerDialog(
     val p = LocalTPotPalette.current
     val firstFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) {
-        withFrameNanos {}
-        runCatching { firstFocus.requestFocus() }
+        for (attempt in 0 until 8) {
+            withFrameNanos {}
+            if (runCatching { firstFocus.requestFocus() }.isSuccess) break
+            delay(16L)
+        }
     }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -885,6 +983,9 @@ private fun YouTubeTimelineSeekBar(
     baselinePosMs: Long,
     accentColor: Color,
     focusRequester: FocusRequester,
+    upFocus: FocusRequester,
+    downFocus: FocusRequester,
+    onTogglePlayPause: () -> Unit,
     onScrubStart: (Long) -> Unit,
     onScrubMove: (Long) -> Unit,
     onScrubCommit: (Long) -> Unit,
@@ -899,6 +1000,7 @@ private fun YouTubeTimelineSeekBar(
 
     val trackHeight by animateDpAsState(if (focused || isScrubbing) 8.dp else 5.dp, label = "ytTrackH")
     val thumbSize by animateDpAsState(if (focused || isScrubbing) 18.dp else 12.dp, label = "ytThumb")
+    val focusScale by animateFloatAsState(if (focused || isScrubbing) 1.015f else 1f, label = "ytSeekScale")
     var barWidthPx by remember { mutableIntStateOf(1) }
 
     fun xToMs(x: Float): Long {
@@ -945,8 +1047,24 @@ private fun YouTubeTimelineSeekBar(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(26.dp)
+                .height(34.dp)
+                .zIndex(if (focused || isScrubbing) 1f else 0f)
+                .scale(focusScale)
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (focused || isScrubbing) accentColor.copy(alpha = 0.18f) else Color.Transparent)
+                .border(
+                    width = if (focused || isScrubbing) 2.5.dp else 0.dp,
+                    color = if (focused || isScrubbing) accentColor else Color.Transparent,
+                    shape = RoundedCornerShape(10.dp),
+                )
+                .padding(horizontal = 10.dp)
                 .focusRequester(focusRequester)
+                .focusProperties {
+                    up = upFocus
+                    down = downFocus
+                    left = focusRequester
+                    right = focusRequester
+                }
                 .onFocusChanged { state ->
                     if (!state.isFocused && isScrubbing) {
                         onScrubCancel()
@@ -1000,7 +1118,10 @@ private fun YouTubeTimelineSeekBar(
                             if (isScrubbing) {
                                 onScrubCommit(currentPosMs)
                                 true
-                            } else false
+                            } else {
+                                onTogglePlayPause()
+                                true
+                            }
                         }
                         else -> false
                     }

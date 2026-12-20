@@ -73,11 +73,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -254,8 +254,7 @@ fun TvCinemaContent(
     val keyboard = LocalSoftwareKeyboardController.current
     val firstMediaPlayFocus = remember { FocusRequester() }
     val selectedChatFocus = remember { FocusRequester() }
-    var focusGridNonce by remember { mutableStateOf(0) }
-    var waitingForChatLoad by remember { mutableStateOf(false) }
+    val firstVisibleChatFocus = remember { FocusRequester() }
 
     val filteredVideos = remember(videos, filter, sort, searchQuery) {
         val q = searchQuery.trim().lowercase(Locale.US)
@@ -273,39 +272,6 @@ fun TvCinemaContent(
             TvCinemaSort.SIZE -> base.sortedByDescending { it.sizeBytes }
             TvCinemaSort.NAME -> base.sortedBy { it.title.lowercase(Locale.US) }
         }
-    }
-
-    LaunchedEffect(focusGridNonce, loading, selectedChatId, filteredVideos) {
-        if (focusGridNonce == 0) return@LaunchedEffect
-        if (loading) {
-            waitingForChatLoad = false
-            return@LaunchedEffect
-        }
-        if (waitingForChatLoad) {
-            // Allow LaunchedEffect(selectedChatId) -> loadCinema() to flip loading = true.
-            withFrameNanos { }
-            if (loading) {
-                waitingForChatLoad = false
-                return@LaunchedEffect
-            }
-            withFrameNanos { }
-            if (loading) {
-                waitingForChatLoad = false
-                return@LaunchedEffect
-            }
-            waitingForChatLoad = false
-        }
-        if (filteredVideos.isNotEmpty()) {
-            repeat(3) {
-                withFrameNanos { }
-                val focused = runCatching { firstMediaPlayFocus.requestFocus() }.isSuccess
-                if (focused) {
-                    focusGridNonce = 0
-                    return@LaunchedEffect
-                }
-            }
-        }
-        focusGridNonce = 0
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(p.bgRoot)) {
@@ -890,7 +856,8 @@ fun TvCinemaContent(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 3.dp, vertical = 3.dp),
                         horizontalArrangement = Arrangement.spacedBy(3.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -921,6 +888,13 @@ fun TvCinemaContent(
                                         },
                                         shape = RoundedCornerShape(TvTokens.PillRadius),
                                     )
+                                    .onPreviewKeyEvent { ev ->
+                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown) {
+                                            runCatching { firstVisibleChatFocus.requestFocus() }.isSuccess
+                                        } else {
+                                            false
+                                        }
+                                    }
                                     .clickable(interactionSource = chipInteraction, indication = null) {
                                         dockFilter = f
                                         onDockFilterChange(f)
@@ -947,22 +921,38 @@ fun TvCinemaContent(
                     val showSavedInDock = dockFilter == DockChatFilter.ALL || dockFilter == DockChatFilter.SAVED
                     val savedIsSelected = selectedChatId == null || (resolvedSavedChatId != null && selectedChatId == resolvedSavedChatId)
                     val hasSelectedInDock = (showSavedInDock && savedIsSelected) || dockDialogs.any { it.chatId == selectedChatId }
+                    val firstVisibleLazyIdx by remember(dockListState) {
+                        derivedStateOf {
+                            dockListState.layoutInfo.visibleItemsInfo
+                                .firstOrNull { it.offset >= -it.size / 2 }
+                                ?.index ?: dockListState.firstVisibleItemIndex
+                        }
+                    }
 
                     LazyColumn(
                         state = dockListState,
                         modifier = Modifier.weight(1f).fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         if (showSavedInDock) {
                             item(key = "saved_messages") {
                                 val attachFocus = savedIsSelected || !hasSelectedInDock
+                                val attachFirstVisible = firstVisibleLazyIdx == 0
                                 TvSurfaceCard(
-                                    modifier = if (attachFocus) Modifier.focusRequester(selectedChatFocus) else Modifier,
+                                    modifier = Modifier
+                                        .then(if (attachFocus) Modifier.focusRequester(selectedChatFocus) else Modifier)
+                                        .then(if (attachFirstVisible) Modifier.focusRequester(firstVisibleChatFocus) else Modifier)
+                                        .onPreviewKeyEvent { ev ->
+                                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight && !loading && filteredVideos.isNotEmpty()) {
+                                                runCatching { firstMediaPlayFocus.requestFocus() }.isSuccess
+                                            } else {
+                                                false
+                                            }
+                                        },
                                     selected = savedIsSelected,
                                     onClick = {
-                                        waitingForChatLoad = !savedIsSelected
                                         onSelectChat(resolvedSavedChatId, savedDialog?.title ?: "Saved Messages")
-                                        focusGridNonce++
                                         if (isCompact) {
                                             showChatDock = false
                                             onToggleChatDock(false)
@@ -1006,6 +996,8 @@ fun TvCinemaContent(
                             val hasUnread = dlg.unreadCount > 0
                             val isSelected = selectedChatId == dlg.chatId
                             val attachFocus = isSelected || (!hasSelectedInDock && !showSavedInDock && idx == 0)
+                            val lazyIdx = idx + if (showSavedInDock) 1 else 0
+                            val attachFirstVisible = lazyIdx == firstVisibleLazyIdx
                             val avatarLabel = remember(dlg.title, dlg.kind) {
                                 if (dlg.kind == "channel" || dlg.kind == "group") "#"
                                 else dlg.title.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "C"
@@ -1025,12 +1017,13 @@ fun TvCinemaContent(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .then(if (attachFocus) Modifier.focusRequester(selectedChatFocus) else Modifier)
+                                    .then(if (attachFirstVisible) Modifier.focusRequester(firstVisibleChatFocus) else Modifier)
                                     .zIndex(if (focused) 1f else 0f)
                                     .scale(rowScale)
                                     .clip(RoundedCornerShape(TvTokens.CardRadiusSmall))
                                     .background(
                                         when {
-                                            focused -> p.accent.copy(alpha = if (p.isDark) 0.20f else 0.12f)
+                                            focused -> p.accent.copy(alpha = if (p.isDark) 0.28f else 0.18f)
                                             isSelected && p.isDark -> Color(0xFF282B30)
                                             isSelected -> p.bgSurfaceAlt
                                             hasUnread -> p.bgSurface
@@ -1047,10 +1040,15 @@ fun TvCinemaContent(
                                         },
                                         shape = RoundedCornerShape(TvTokens.CardRadiusSmall),
                                     )
+                                    .onPreviewKeyEvent { ev ->
+                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight && !loading && filteredVideos.isNotEmpty()) {
+                                            runCatching { firstMediaPlayFocus.requestFocus() }.isSuccess
+                                        } else {
+                                            false
+                                        }
+                                    }
                                     .clickable(interactionSource = interaction, indication = null) {
-                                        waitingForChatLoad = !isSelected
                                         onSelectChat(dlg.chatId, dlg.title)
-                                        focusGridNonce++
                                         if (isCompact) {
                                             showChatDock = false
                                             onToggleChatDock(false)
