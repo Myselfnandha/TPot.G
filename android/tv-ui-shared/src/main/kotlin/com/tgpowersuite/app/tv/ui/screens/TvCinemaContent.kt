@@ -259,8 +259,12 @@ fun TvCinemaContent(
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val firstMediaPlayFocus = remember { FocusRequester() }
+    val restoreMediaFocus = remember { FocusRequester() }
+    val mediaAreaFocus = remember { FocusRequester() }
+    val sidebarFirstFocus = remember { FocusRequester() }
     val selectedChatFocus = remember { FocusRequester() }
     val firstVisibleChatFocus = remember { FocusRequester() }
+    val firstChipFocus = remember { FocusRequester() }
 
     val filteredVideos = remember(videos, filter, sort, searchQuery) {
         val q = searchQuery.trim().lowercase(Locale.US)
@@ -289,6 +293,23 @@ fun TvCinemaContent(
             showChatDock = false
             onToggleChatDock(false)
         }
+        val focusMediaArea: () -> Boolean = {
+            restoreMediaFocus.tryTvFocus() || firstMediaPlayFocus.tryTvFocus() || mediaAreaFocus.tryTvFocus()
+        }
+        val focusDownFromFilterBar: () -> Boolean = {
+            if (!isCompact && (filter == TvCinemaFilter.MOVIES || filter == TvCinemaFilter.SERIES)) {
+                sidebarFirstFocus.tryTvFocus() || focusMediaArea()
+            } else {
+                focusMediaArea()
+            }
+        }
+        val filterBarDownModifier = Modifier.onPreviewKeyEvent { ev ->
+            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown) {
+                focusDownFromFilterBar()
+            } else {
+                false
+            }
+        }
         Column(modifier = Modifier.fillMaxSize()) {
             if (loadNotice != null) Text(loadNotice, color = p.accentAmber, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp))
             // Responsive Toolbar: 1-row Web UI layout at >=1200dp (1920x1080), 2-row at <1200dp (960x540), compact at <700dp
@@ -310,6 +331,7 @@ fun TvCinemaContent(
                             icon = Icons.AutoMirrored.Rounded.Chat,
                             primary = showChatDock,
                             compact = true,
+                            modifier = if (!showChatDock) filterBarDownModifier else Modifier,
                             onClick = {
                                 showChatDock = !showChatDock
                                 onToggleChatDock(showChatDock)
@@ -361,6 +383,7 @@ fun TvCinemaContent(
                                 )
                                 Box(
                                     modifier = Modifier
+                                        .then(filterBarDownModifier)
                                         .zIndex(if (tabFocused) 1f else 0f)
                                         .scale(tabScale)
                                         .clip(RoundedCornerShape(TvTokens.PillRadius))
@@ -401,6 +424,7 @@ fun TvCinemaContent(
                             label = "Date: ${sort.label}",
                             icon = Icons.AutoMirrored.Rounded.Sort,
                             compact = true,
+                            modifier = filterBarDownModifier,
                             onClick = {
                                 val entries = TvCinemaSort.entries
                                 sort = entries[(sort.ordinal + 1) % entries.size]
@@ -452,6 +476,7 @@ fun TvCinemaContent(
                                 icon = Icons.Rounded.Search,
                                 contentDescription = "Search archive",
                                 compact = true,
+                                modifier = filterBarDownModifier,
                                 onClick = { searchExpanded = true },
                             )
                         }
@@ -460,11 +485,13 @@ fun TvCinemaContent(
                             contentDescription = "Refresh Cinema",
                             compact = true,
                             loading = loading,
+                            modifier = filterBarDownModifier,
                             onClick = onRefresh,
                         )
                         Spacer(Modifier.weight(1f))
                         CinemaViewSwitcher(
                             viewMode = viewMode,
+                            modifier = filterBarDownModifier,
                             onSelect = {
                                 viewMode = it
                                 onViewModeChange(it)
@@ -552,7 +579,7 @@ fun TvCinemaContent(
                     }
 
                     LazyRow(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().focusGroup(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
@@ -560,6 +587,7 @@ fun TvCinemaContent(
                             TvFocusPill(
                                 label = if (f == TvCinemaFilter.SERIES) "Series" else f.label,
                                 selected = filter == f,
+                                modifier = filterBarDownModifier,
                                 onClick = {
                                     filter = f
                                     onFilterChange(f)
@@ -571,6 +599,7 @@ fun TvCinemaContent(
                                 label = sort.label,
                                 icon = Icons.AutoMirrored.Rounded.Sort,
                                 compact = true,
+                                modifier = filterBarDownModifier,
                                 onClick = {
                                     val entries = TvCinemaSort.entries
                                     sort = entries[(sort.ordinal + 1) % entries.size]
@@ -581,6 +610,7 @@ fun TvCinemaContent(
                         item(key = "view_switcher") {
                             CinemaViewSwitcher(
                                 viewMode = viewMode,
+                                modifier = filterBarDownModifier,
                                 onSelect = {
                                     viewMode = it
                                     onViewModeChange(it)
@@ -613,6 +643,7 @@ fun TvCinemaContent(
                             TvFocusPill(
                                 label = f.label,
                                 selected = filter == f,
+                                modifier = filterBarDownModifier,
                                 onClick = {
                                     filter = f
                                     onFilterChange(f)
@@ -665,6 +696,7 @@ fun TvCinemaContent(
                                 icon = Icons.Rounded.Search,
                                 contentDescription = "Search archive",
                                 compact = true,
+                                modifier = filterBarDownModifier,
                                 onClick = { searchExpanded = true },
                             )
                         }
@@ -672,6 +704,7 @@ fun TvCinemaContent(
                             label = sort.label,
                             icon = Icons.AutoMirrored.Rounded.Sort,
                             compact = true,
+                            modifier = filterBarDownModifier,
                             onClick = {
                                 val entries = TvCinemaSort.entries
                                 sort = entries[(sort.ordinal + 1) % entries.size]
@@ -680,6 +713,7 @@ fun TvCinemaContent(
                         )
                         CinemaViewSwitcher(
                             viewMode = viewMode,
+                            modifier = filterBarDownModifier,
                             onSelect = {
                                 viewMode = it
                                 onViewModeChange(it)
@@ -690,6 +724,7 @@ fun TvCinemaContent(
                             contentDescription = "Refresh Cinema",
                             compact = true,
                             loading = loading,
+                            modifier = filterBarDownModifier,
                             onClick = onRefresh,
                         )
                     }
@@ -770,11 +805,19 @@ fun TvCinemaContent(
                                 Text(dialogs.size.toString(), color = p.accentBright, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                             }
                         }
+                        val dockHeaderDownModifier = Modifier.onPreviewKeyEvent { ev ->
+                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown && !dockSearchExpanded) {
+                                firstChipFocus.tryTvFocus() || firstVisibleChatFocus.tryTvFocus() || selectedChatFocus.tryTvFocus()
+                            } else {
+                                false
+                            }
+                        }
                         TvIconButton(
                             icon = if (dockSearchExpanded) Icons.Rounded.Close else Icons.Rounded.Search,
                             contentDescription = if (dockSearchExpanded) "Close chat search" else "Search chats",
                             primary = dockSearchExpanded,
                             compact = true,
+                            modifier = dockHeaderDownModifier,
                             onClick = {
                                 if (dockSearchExpanded) {
                                     dockSearch = ""
@@ -789,6 +832,7 @@ fun TvCinemaContent(
                             contentDescription = "Refresh chats",
                             compact = true,
                             loading = loading,
+                            modifier = dockHeaderDownModifier,
                             onClick = onRefresh,
                         )
                         if (isCompact) {
@@ -796,6 +840,7 @@ fun TvCinemaContent(
                                 icon = Icons.Rounded.Close,
                                 contentDescription = "Close chats",
                                 compact = true,
+                                modifier = dockHeaderDownModifier,
                                 onClick = {
                                     showChatDock = false
                                     onToggleChatDock(false)
@@ -868,18 +913,20 @@ fun TvCinemaContent(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .focusGroup()
                             .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 3.dp, vertical = 3.dp),
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            .padding(horizontal = 2.dp, vertical = 3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        DockChatFilter.entries.forEach { f ->
+                        DockChatFilter.entries.forEachIndexed { chipIdx, f ->
                             val selected = dockFilter == f
                             val chipInteraction = remember { MutableInteractionSource() }
                             val chipFocused by chipInteraction.collectIsFocusedAsState()
                             val chipPressed by chipInteraction.collectIsPressedAsState()
                             Box(
                                 modifier = Modifier
+                                    .then(if (chipIdx == 0) Modifier.focusRequester(firstChipFocus) else Modifier)
                                     .height(30.dp)
                                     .zIndex(if (chipFocused) 1f else 0f)
                                     .scale(if (chipPressed) TvTokens.PressScale else if (chipFocused) TvTokens.FocusScale else 1f)
@@ -902,7 +949,7 @@ fun TvCinemaContent(
                                     )
                                     .onPreviewKeyEvent { ev ->
                                         if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown) {
-                                            runCatching { firstVisibleChatFocus.requestFocus() }.isSuccess
+                                            firstVisibleChatFocus.tryTvFocus() || selectedChatFocus.tryTvFocus()
                                         } else {
                                             false
                                         }
@@ -911,7 +958,7 @@ fun TvCinemaContent(
                                         dockFilter = f
                                         onDockFilterChange(f)
                                     }
-                                    .padding(horizontal = 5.dp),
+                                    .padding(horizontal = 4.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
@@ -921,7 +968,7 @@ fun TvCinemaContent(
                                         selected -> p.onAccent
                                         else -> p.textSecondary
                                     },
-                                    fontSize = 11.sp,
+                                    fontSize = 8.5.sp,
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                     maxLines = 1,
                                     softWrap = false,
@@ -943,7 +990,7 @@ fun TvCinemaContent(
 
                     LazyColumn(
                         state = dockListState,
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        modifier = Modifier.weight(1f).fillMaxWidth().focusGroup(),
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
@@ -957,7 +1004,7 @@ fun TvCinemaContent(
                                         .then(if (attachFirstVisible) Modifier.focusRequester(firstVisibleChatFocus) else Modifier)
                                         .onPreviewKeyEvent { ev ->
                                             if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight && !loading && filteredVideos.isNotEmpty()) {
-                                                runCatching { firstMediaPlayFocus.requestFocus() }.isSuccess
+                                                focusDownFromFilterBar()
                                             } else {
                                                 false
                                             }
@@ -1054,7 +1101,7 @@ fun TvCinemaContent(
                                     )
                                     .onPreviewKeyEvent { ev ->
                                         if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight && !loading && filteredVideos.isNotEmpty()) {
-                                            runCatching { firstMediaPlayFocus.requestFocus() }.isSuccess
+                                            focusDownFromFilterBar()
                                         } else {
                                             false
                                         }
@@ -1221,16 +1268,27 @@ fun TvCinemaContent(
                                                 thumbProvider = thumbProvider,
                                                 entryRequest = 0,
                                                 firstPlayFocusRequester = firstMediaPlayFocus,
+                                                restoreFocusRequester = restoreMediaFocus,
+                                                mediaAreaFocusRequester = mediaAreaFocus,
                                                 leftDockFocusRequester = if (showChatDock && (isCompact || filter == TvCinemaFilter.ALL)) selectedChatFocus else null,
                                             )
                                         }
                                     }
                                 } else {
                                     Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                                        LazyColumn(modifier = Modifier.width(sidebarWidth).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        LazyColumn(modifier = Modifier.width(sidebarWidth).fillMaxHeight().focusGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                             item { Text("Web Series (${seriesGroups.size})", color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
-                                            items(seriesGroups, key = { it.showTitle }) { show ->
+                                            itemsIndexed(seriesGroups, key = { _, it -> it.showTitle }) { idx, show ->
                                                 TvSurfaceCard(
+                                                    modifier = Modifier
+                                                        .then(if (idx == 0) Modifier.focusRequester(sidebarFirstFocus) else Modifier)
+                                                        .onPreviewKeyEvent { ev ->
+                                                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft && showChatDock) {
+                                                                selectedChatFocus.tryTvFocus() || firstVisibleChatFocus.tryTvFocus()
+                                                            } else {
+                                                                false
+                                                            }
+                                                        },
                                                     selected = activeSeries?.showTitle == show.showTitle,
                                                     onClick = {
                                                         selectedSeriesTitle = show.showTitle
@@ -1272,6 +1330,8 @@ fun TvCinemaContent(
                                                     thumbProvider = thumbProvider,
                                                     entryRequest = 0,
                                                     firstPlayFocusRequester = firstMediaPlayFocus,
+                                                    restoreFocusRequester = restoreMediaFocus,
+                                                    mediaAreaFocusRequester = mediaAreaFocus,
                                                     leftDockFocusRequester = if (showChatDock && (isCompact || filter == TvCinemaFilter.ALL)) selectedChatFocus else null,
                                                 )
                                             }
@@ -1309,16 +1369,27 @@ fun TvCinemaContent(
                                                 thumbProvider = thumbProvider,
                                                 entryRequest = 0,
                                                 firstPlayFocusRequester = firstMediaPlayFocus,
+                                                restoreFocusRequester = restoreMediaFocus,
+                                                mediaAreaFocusRequester = mediaAreaFocus,
                                                 leftDockFocusRequester = if (showChatDock && (isCompact || filter == TvCinemaFilter.ALL)) selectedChatFocus else null,
                                             )
                                         }
                                     }
                                 } else {
                                     Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                                        LazyColumn(modifier = Modifier.width(sidebarWidth).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        LazyColumn(modifier = Modifier.width(sidebarWidth).fillMaxHeight().focusGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                             item { Text("Movie Catalog (${yearGroups.size})", color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
-                                            items(yearGroups, key = { it.yearLabel }) { yg ->
+                                            itemsIndexed(yearGroups, key = { _, it -> it.yearLabel }) { idx, yg ->
                                                 TvSurfaceCard(
+                                                    modifier = Modifier
+                                                        .then(if (idx == 0) Modifier.focusRequester(sidebarFirstFocus) else Modifier)
+                                                        .onPreviewKeyEvent { ev ->
+                                                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft && showChatDock) {
+                                                                selectedChatFocus.tryTvFocus() || firstVisibleChatFocus.tryTvFocus()
+                                                            } else {
+                                                                false
+                                                            }
+                                                        },
                                                     selected = activeYear?.yearLabel == yg.yearLabel,
                                                     onClick = {
                                                         selectedYearLabel = yg.yearLabel
@@ -1346,6 +1417,8 @@ fun TvCinemaContent(
                                                     thumbProvider = thumbProvider,
                                                     entryRequest = 0,
                                                     firstPlayFocusRequester = firstMediaPlayFocus,
+                                                    restoreFocusRequester = restoreMediaFocus,
+                                                    mediaAreaFocusRequester = mediaAreaFocus,
                                                     leftDockFocusRequester = if (showChatDock && (isCompact || filter == TvCinemaFilter.ALL)) selectedChatFocus else null,
                                                 )
                                             }
@@ -1366,6 +1439,8 @@ fun TvCinemaContent(
                                 thumbProvider = thumbProvider,
                                 entryRequest = 0,
                                 firstPlayFocusRequester = firstMediaPlayFocus,
+                                restoreFocusRequester = restoreMediaFocus,
+                                mediaAreaFocusRequester = mediaAreaFocus,
                                 leftDockFocusRequester = if (showChatDock && (isCompact || filter == TvCinemaFilter.ALL)) selectedChatFocus else null,
                             )
                         }
@@ -1463,6 +1538,8 @@ private fun CinemaCardsArea(
     thumbProvider: @Composable (Long, Long) -> ImageBitmap?,
     entryRequest: Int,
     firstPlayFocusRequester: FocusRequester,
+    restoreFocusRequester: FocusRequester,
+    mediaAreaFocusRequester: FocusRequester,
     leftDockFocusRequester: FocusRequester?,
     visible: Boolean,
     grouped: Boolean = false,
@@ -1486,7 +1563,6 @@ private fun CinemaCardsArea(
     val grid = rememberLazyGridState()
     var anchor by remember(source) { mutableStateOf<String?>(null) }
     var detail by remember(source) { mutableStateOf<String?>(null) }
-    val restore = remember { FocusRequester() }
     var wasVisible by remember { mutableStateOf(visible) }
     var restoreAfterPlay by remember(source) { mutableStateOf(false) }
     val first = shelves.firstOrNull { it.key !in collapsed }?.media?.firstOrNull()?.mediaKey
@@ -1497,7 +1573,7 @@ private fun CinemaCardsArea(
         if (returning && restoreAfterPlay && anchor != null) {
             restoreAfterPlay = false
             withFrameNanos { }
-            if (!restore.tryTvFocus()) firstPlayFocusRequester.tryTvFocus()
+            if (!restoreFocusRequester.tryTvFocus()) firstPlayFocusRequester.tryTvFocus()
         }
     }
     LazyVerticalGrid(
@@ -1506,7 +1582,7 @@ private fun CinemaCardsArea(
         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(TvTokens.CardGap),
         verticalArrangement = Arrangement.spacedBy(TvTokens.CardGap),
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().focusRequester(mediaAreaFocusRequester).focusGroup(),
     ) {
         shelves.forEach { shelf ->
             val closed = shelf.key in collapsed
@@ -1539,7 +1615,7 @@ private fun CinemaCardsArea(
                 TvSurfaceCard(
                     modifier = Modifier.fillMaxWidth()
                         .then(if (first == video.mediaKey) Modifier.focusRequester(firstPlayFocusRequester) else Modifier)
-                        .then(if (anchor == video.mediaKey) Modifier.focusRequester(restore) else Modifier)
+                        .then(if (anchor == video.mediaKey) Modifier.focusRequester(restoreFocusRequester) else Modifier)
                         .onFocusChanged { if (it.isFocused) anchor = video.mediaKey }
                         .onPreviewKeyEvent { event ->
                             if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionLeft &&
@@ -1669,10 +1745,11 @@ private fun adaptiveGridCols(availableWidth: Dp, mode: TvCinemaViewMode): Int {
 private fun CinemaViewSwitcher(
     viewMode: TvCinemaViewMode,
     onSelect: (TvCinemaViewMode) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val p = LocalTPotPalette.current
     Row(
-        modifier = Modifier
+        modifier = modifier
             .clip(RoundedCornerShape(TvTokens.ButtonRadiusSmall))
             .background(p.bgRoot.copy(alpha = 0.92f))
             .border(1.dp, p.borderSubtle, RoundedCornerShape(TvTokens.ButtonRadiusSmall))

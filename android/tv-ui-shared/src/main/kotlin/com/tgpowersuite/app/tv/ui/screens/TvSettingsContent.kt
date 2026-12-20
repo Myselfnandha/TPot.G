@@ -7,6 +7,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -59,8 +60,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -94,6 +99,7 @@ private enum class TvSettingsCategory(
     SYSTEM("System", "Playback diagnostics, backend connection test, and reset", Icons.Rounded.Memory),
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun TvSettingsContent(
     currentTheme: TPotThemeMode,
@@ -140,6 +146,7 @@ fun TvSettingsContent(
 ) {
     val p = LocalTPotPalette.current
     var category by remember { mutableStateOf(TvSettingsCategory.PLAYBACK) }
+    val categoryRequesters = remember { List(TvSettingsCategory.entries.size) { FocusRequester() } }
     var audioLang by remember(initialAudioLang) { mutableStateOf(initialAudioLang) }
     var subtitleLang by remember(initialSubtitleLang) { mutableStateOf(initialSubtitleLang) }
     var multiAccountEnabled by remember(initialMultiAccount) { mutableStateOf(initialMultiAccount) }
@@ -154,7 +161,14 @@ fun TvSettingsContent(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = if (isCompact) 12.dp else TvTokens.ScreenPadding, vertical = 14.dp),
+                .padding(horizontal = if (isCompact) 12.dp else TvTokens.ScreenPadding, vertical = 14.dp)
+                .focusProperties {
+                    @Suppress("DEPRECATION")
+                    enter = {
+                        if (!isCompact) categoryRequesters[category.ordinal] else FocusRequester.Default
+                    }
+                }
+                .focusGroup(),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             // Web UI Settings Header
@@ -229,12 +243,15 @@ fun TvSettingsContent(
 
             if (isCompact) {
                 LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().focusGroup(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     items(TvSettingsCategory.entries, key = { it.name }) { cat ->
-                        renderCategoryChip(cat, Modifier)
+                        renderCategoryChip(
+                            cat,
+                            Modifier.focusRequester(categoryRequesters[cat.ordinal]),
+                        )
                     }
                 }
             }
@@ -245,9 +262,27 @@ fun TvSettingsContent(
             ) {
                 if (!isCompact) {
                     // Left Sidebar
-                    Column(modifier = Modifier.width(235.dp).fillMaxHeight().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        TvSettingsCategory.entries.forEach { cat ->
-                            renderCategoryChip(cat, Modifier.fillMaxWidth())
+                    Column(
+                        modifier = Modifier
+                            .width(235.dp)
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState())
+                            .focusGroup(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        TvSettingsCategory.entries.forEachIndexed { idx, cat ->
+                            renderCategoryChip(
+                                cat,
+                                Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(categoryRequesters[idx])
+                                    .focusProperties {
+                                        up = if (idx > 0) categoryRequesters[idx - 1] else FocusRequester.Default
+                                        down = if (idx < TvSettingsCategory.entries.lastIndex) categoryRequesters[idx + 1] else FocusRequester.Cancel
+                                        left = FocusRequester.Cancel
+                                        right = FocusRequester.Default
+                                    },
+                            )
                         }
                     }
                 }
@@ -257,7 +292,7 @@ fun TvSettingsContent(
                 // Right Detail Pane
                 LazyColumn(
                     state = detailState,
-                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    modifier = Modifier.weight(1f).fillMaxHeight().focusGroup(),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                 item {

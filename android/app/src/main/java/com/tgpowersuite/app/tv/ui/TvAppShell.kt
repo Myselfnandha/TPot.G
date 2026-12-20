@@ -46,7 +46,6 @@ import com.tgpowersuite.app.tv.ui.player.TvPlayerRequestSaver
 import com.tgpowersuite.app.tv.ui.player.TvPlayerScreen
 import com.tgpowersuite.app.tv.ui.screens.LocalTvBackHandler
 import com.tgpowersuite.app.tv.ui.screens.TvCinemaScreen
-import com.tgpowersuite.app.tv.ui.screens.TvChatsScreen
 import com.tgpowersuite.app.tv.ui.screens.TvDashboardScreen
 import com.tgpowersuite.app.tv.ui.screens.TvSettingsScreen
 import com.tgpowersuite.app.tv.ui.theme.LocalTPotPalette
@@ -211,7 +210,6 @@ fun TvAppShell(
                                     ?: "Authorized"
                                 val userStatus = when (activeTab) {
                                     TvNavTab.CINEMA -> "Video library"
-                                    TvNavTab.CHATS -> "Messages"
                                     TvNavTab.DASHBOARD -> "Transfers · Sniffer"
                                     TvNavTab.SETTINGS -> "TV preferences"
                                 }
@@ -255,11 +253,7 @@ fun TvAppShell(
                                                 },
                                             )
                                         }
-                                        if (activeTab == TvNavTab.CHATS) {
-                                            Box(modifier = Modifier.fillMaxSize().zIndex(2f).background(p.bgRoot)) {
-                                                TvChatsScreen()
-                                            }
-                                        } else if (activeTab == TvNavTab.DASHBOARD) {
+                                        if (activeTab == TvNavTab.DASHBOARD) {
                                             Box(modifier = Modifier.fillMaxSize().zIndex(2f).background(p.bgRoot)) {
                                                 TvDashboardScreen()
                                             }

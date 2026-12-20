@@ -49,7 +49,6 @@ import com.tgpowersuite.app.tv.ui.models.TvHistoryItem
 import com.tgpowersuite.app.tv.ui.models.TvMediaItem
 import com.tgpowersuite.app.tv.ui.models.TvTransferItem
 import com.tgpowersuite.app.tv.ui.models.TvWatchlistItem
-import com.tgpowersuite.app.tv.ui.screens.TvChatsContent
 import com.tgpowersuite.app.tv.ui.screens.TvCinemaContent
 import com.tgpowersuite.app.tv.ui.screens.TvCinemaFilter
 import com.tgpowersuite.app.tv.ui.screens.TvCinemaSort
@@ -289,19 +288,6 @@ private fun TvPreviewApp() {
                                     onSortChange = { prefs.put("cinema_sort", it.name) },
                                     onViewModeChange = { prefs.put("cinema_view_mode", it.name) },
                                     onToggleChatDock = { prefs.putBoolean("show_chat_dock", it) },
-                                )
-                                TvNavTab.CHATS -> TvChatsContent(
-                                    dialogs = mockDialogs,
-                                    selectedDialog = mockDialogs.firstOrNull { it.chatId == selectedCinemaChatId },
-                                    messages = emptyList(),
-                                    loadingDialogs = false,
-                                    loadingMessages = false,
-                                    onRefreshDialogs = { toastText = "Chats refreshed" },
-                                    onSelectDialog = { d ->
-                                        selectedCinemaChatId = d.chatId
-                                        selectedCinemaChatName = d.title
-                                    },
-                                    onSendMessage = { _, text -> toastText = "Preview send: $text" },
                                 )
                                 TvNavTab.DASHBOARD -> TvDashboardContent(
                                     rules = rules,

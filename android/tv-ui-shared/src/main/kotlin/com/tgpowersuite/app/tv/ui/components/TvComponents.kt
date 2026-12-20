@@ -99,7 +99,6 @@ import com.tgpowersuite.app.tv.ui.theme.TvTokens
 
 enum class TvNavTab(val label: String, val icon: ImageVector) {
     CINEMA("Cinema", Icons.Rounded.Movie),
-    CHATS("Chats", Icons.AutoMirrored.Rounded.Send),
     DASHBOARD("Dashboard", Icons.Rounded.Radar),
     SETTINGS("Settings", Icons.Rounded.Settings),
 }
@@ -672,6 +671,7 @@ fun TvTopHeader(
                                 .focusProperties {
                                     left = FocusRequester.Cancel
                                     right = FocusRequester.Cancel
+                                    up = FocusRequester.Cancel
                                     down = tabRequesters.last()
                                 },
                         )
@@ -739,7 +739,8 @@ fun TvTopHeader(
                                 .focusProperties {
                                     left = if (idx > 0) tabRequesters[idx - 1] else FocusRequester.Cancel
                                     right = if (idx < TvNavTab.entries.lastIndex) tabRequesters[idx + 1] else FocusRequester.Cancel
-                                    if (hasUpdate) up = updateFocus
+                                    up = if (hasUpdate) updateFocus else FocusRequester.Cancel
+                                    down = FocusRequester.Default
                                 },
                         )
                     }
@@ -784,6 +785,8 @@ fun TvTopHeader(
                                             hasUpdate -> updateFocus
                                             else -> FocusRequester.Cancel
                                         }
+                                        up = FocusRequester.Cancel
+                                        down = FocusRequester.Default
                                     },
                             )
                         }
@@ -802,6 +805,8 @@ fun TvTopHeader(
                                 .focusProperties {
                                     left = tabRequesters.last()
                                     right = FocusRequester.Cancel
+                                    up = FocusRequester.Cancel
+                                    down = FocusRequester.Default
                                 },
                         )
                     }
