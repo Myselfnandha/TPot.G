@@ -664,14 +664,13 @@ export const CinemaView: React.FC = () => {
   });
   const prevChatIdRef = useRef(selectedChat.id);
   const shouldAnchorBottomRef = useRef(false);
-  const prevScrollHeightRef = useRef(0);
-  const pendingPrependAdjustRef = useRef(false);
   const vlcTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadSeqRef = useRef(0);
   const mountedRef = useRef(true);
 
   useEffect(() => {
     mountedRef.current = true;
+    const scrollEl = catalogScrollRef.current;
     return () => {
       mountedRef.current = false;
       if (scrollRafRef.current !== null) {
@@ -681,13 +680,12 @@ export const CinemaView: React.FC = () => {
       if (scrollSaveTimerRef.current) {
         clearTimeout(scrollSaveTimerRef.current);
         scrollSaveTimerRef.current = null;
-        const el = catalogScrollRef.current;
-        if (el && el.scrollTop > 0) {
+        if (scrollEl && scrollEl.scrollTop > 0) {
           const { key, visibleCount: vc } = latestScrollMetaRef.current;
           if (key) {
             writeJsonStorage(
               CINEMA_SCROLL_STORAGE_KEY,
-              { key, scrollTop: el.scrollTop, visibleCount: vc } satisfies CinemaScrollState,
+              { key, scrollTop: scrollEl.scrollTop, visibleCount: vc } satisfies CinemaScrollState,
               'session',
             );
           }

@@ -186,8 +186,8 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
   const [hoverPct, setHoverPct] = useState<number | null>(null);
   const [measuredDuration, setMeasuredDuration] = useState<number>(0);
 
-  // Truthful Diagnostics Metrics
-  const streamStartTimeRef = useRef<number>(performance.now());
+  // Diagnostics metrics
+  const streamStartTimeRef = useRef<number>(0);
   const [ttfbMs, setTtfbMs] = useState<number | null>(null);
   const [firstFrameMs, setFirstFrameMs] = useState<number | null>(null);
   const [diagnosticDetail, setDiagnosticDetail] = useState<string | null>(null);
