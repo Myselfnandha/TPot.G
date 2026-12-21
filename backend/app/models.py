@@ -75,3 +75,4 @@ class AuthStatus(BaseModel):
     last_name: Optional[str] = None
     session_string: Optional[str] = None
     error: Optional[str] = None
+    relogin_required: bool = False

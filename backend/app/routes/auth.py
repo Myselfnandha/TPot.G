@@ -309,7 +309,22 @@ async def check_auth(request: Request):
         from app.config import PHONE_NUMBER
         is_auth = await TelegramClientManager.is_authorized()
         if not is_auth:
-            return AuthStatus(authenticated=False, phone=PHONE_NUMBER if PHONE_NUMBER else None)
+            # Determine whether tg-rust-core still holds active accounts so we can
+            # distinguish "never logged in" from "session was revoked / needs relogin".
+            rust_has_accounts = False
+            try:
+                from app.services.rust_bridge import rust_bridge
+                health = await rust_bridge.get_status()
+                if isinstance(health, dict):
+                    rust_has_accounts = int(health.get("active_accounts", 0)) > 0
+            except Exception:
+                pass
+            return AuthStatus(
+                authenticated=False,
+                phone=PHONE_NUMBER if PHONE_NUMBER else None,
+                relogin_required=rust_has_accounts,
+                error=None if rust_has_accounts else "No active Telegram session found",
+            )
 
         info = await TelegramClientManager.get_me_info()
         if info:

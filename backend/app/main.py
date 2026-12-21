@@ -287,6 +287,18 @@ async def lifespan(app: FastAPI):
                     logger.debug(f"Preload chats launch notice: {pce}")
             else:
                 logger.info("Telegram client is not authorized yet. Log in via backend/scripts/setup_auth.py or Web Settings.")
+                # Proactively surface whether tg-rust-core still holds active accounts,
+                # so operators can tell if a session was revoked vs. never logged in.
+                try:
+                    from app.services.rust_bridge import rust_bridge
+                    health = await rust_bridge.get_status()
+                    if isinstance(health, dict) and int(health.get("active_accounts", 0)) > 0:
+                        logger.warning(
+                            "Telethon session is NOT authorized but tg-rust-core still holds active accounts. "
+                            "Streaming continues via Rust core until it restarts; re-login Telethon via /api/auth/send-code."
+                        )
+                except Exception:
+                    pass
         except Exception as e:
             logger.warning(f"Could not auto-start Telegram client: {e}")
 
