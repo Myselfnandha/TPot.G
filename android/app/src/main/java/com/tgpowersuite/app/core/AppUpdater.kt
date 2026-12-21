@@ -230,7 +230,6 @@ object AppUpdater {
         release: ReleaseInfo,
         onProgress: ((Int) -> Unit)? = null,
     ): Result<File> = withContext(Dispatchers.IO) {
-        val isTv = isTvDevice(context)
         runCatching {
             val updatesDir = File(context.cacheDir, UPDATES_DIR).apply { mkdirs() }
             val safeFileName = File(release.assetName).name.ifBlank { "update-${release.versionName}.apk" }
@@ -244,28 +243,22 @@ object AppUpdater {
                 }
             }
 
-            // Phone: enforce HTTPS + SHA256SUMS verification; TV: previous simpler behavior
-            val expectedSha256 = if (!isTv) {
-                if (!release.downloadUrl.startsWith("https://", ignoreCase = true)) {
-                    throw SecurityException("Refusing non-HTTPS APK download URL")
-                }
-                val sumsUrl = release.sha256SumsUrl
-                if (sumsUrl.isNullOrBlank()) {
-                    throw SecurityException("Missing SHA256SUMS.txt in release; refusing unverified APK update")
-                }
-                if (!sumsUrl.startsWith("https://", ignoreCase = true)) {
-                    throw SecurityException("Refusing non-HTTPS SHA256SUMS.txt URL")
-                }
-                fetchExpectedSha256(sumsUrl, safeFileName)
-                    ?: throw SecurityException("SHA-256 entry for $safeFileName not found in SHA256SUMS.txt")
-            } else null
+            if (!release.downloadUrl.startsWith("https://", ignoreCase = true)) {
+                throw SecurityException("Refusing non-HTTPS APK download URL")
+            }
 
-            // Cache hit: phone verifies hash + signature, TV checks size only
+            val sumsUrl = release.sha256SumsUrl
+            if (sumsUrl.isNullOrBlank()) {
+                throw SecurityException("Missing SHA256SUMS.txt in release; refusing unverified APK update")
+            }
+            if (!sumsUrl.startsWith("https://", ignoreCase = true)) {
+                throw SecurityException("Refusing non-HTTPS SHA256SUMS.txt URL")
+            }
+
+            val expectedSha256 = fetchExpectedSha256(sumsUrl, safeFileName)
+                ?: throw SecurityException("SHA-256 entry for $safeFileName not found in SHA256SUMS.txt")
+
             if (targetFile.exists() && release.assetSizeBytes > 0L && targetFile.length() == release.assetSizeBytes) {
-                if (isTv) {
-                    onProgress?.invoke(100)
-                    return@runCatching targetFile
-                }
                 val cachedHash = computeFileSha256(targetFile)
                 if (cachedHash.equals(expectedSha256, ignoreCase = true) &&
                     verifyApkSignatureMatchesInstalled(context, targetFile)
@@ -307,17 +300,15 @@ object AppUpdater {
                     }
                 }
 
-                if (!isTv) {
-                    val actualSha256 = computeFileSha256(tempFile)
-                    if (!actualSha256.equals(expectedSha256, ignoreCase = true)) {
-                        tempFile.delete()
-                        throw SecurityException("APK SHA-256 verification failed for $safeFileName")
-                    }
+                val actualSha256 = computeFileSha256(tempFile)
+                if (!actualSha256.equals(expectedSha256, ignoreCase = true)) {
+                    tempFile.delete()
+                    throw SecurityException("APK SHA-256 verification failed for $safeFileName")
+                }
 
-                    if (!verifyApkSignatureMatchesInstalled(context, tempFile)) {
-                        tempFile.delete()
-                        throw SecurityException("APK signing certificate does not match the installed app")
-                    }
+                if (!verifyApkSignatureMatchesInstalled(context, tempFile)) {
+                    tempFile.delete()
+                    throw SecurityException("APK signing certificate does not match the installed app")
                 }
 
                 if (targetFile.exists()) {
