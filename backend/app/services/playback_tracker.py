@@ -357,6 +357,93 @@ class PlaybackTracker:
             ))
             conn.commit()
 
+    _BYTE_PROGRESS_UPSERT_SQL = """
+        INSERT INTO playback_history (
+            id, user_id, chat_id, message_id, filename, display_title,
+            file_size, duration_seconds, last_position_seconds,
+            progress_percent, last_watched_at, is_series,
+            series_title, season_num, episode_num, thumbnail_url,
+            last_chunk_index, last_byte_offset
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            user_id = excluded.user_id,
+            last_chunk_index = excluded.last_chunk_index,
+            last_byte_offset = excluded.last_byte_offset,
+            last_watched_at = excluded.last_watched_at,
+            file_size = CASE WHEN excluded.file_size > 0 THEN excluded.file_size ELSE playback_history.file_size END,
+            duration_seconds = CASE WHEN playback_history.duration_seconds > 0 THEN playback_history.duration_seconds ELSE excluded.duration_seconds END,
+            last_position_seconds = CASE
+                WHEN excluded.last_position_seconds > 0 AND NOT (excluded.last_position_seconds <= 10.0 AND playback_history.last_position_seconds >= 30.0) THEN excluded.last_position_seconds
+                ELSE playback_history.last_position_seconds
+            END,
+            progress_percent = CASE
+                WHEN excluded.progress_percent > 0 AND NOT (excluded.last_position_seconds <= 10.0 AND playback_history.last_position_seconds >= 30.0) THEN excluded.progress_percent
+                ELSE playback_history.progress_percent
+            END,
+            thumbnail_url = COALESCE(playback_history.thumbnail_url, excluded.thumbnail_url)
+    """
+
+    def _prepare_byte_progress(
+        self,
+        chat_id: str,
+        message_id: int,
+        filename: str,
+        streamed_byte_offset: int,
+        total_file_size: int,
+        chunk_size: int,
+        user_id: Optional[Any],
+    ):
+        if not filename or filename == "thumb" or total_file_size <= 0:
+            return None
+        tail_guard = max(32 * 1024 * 1024, int(total_file_size * 0.05))
+        if streamed_byte_offset <= 1024 * 1024 or streamed_byte_offset >= (total_file_size - tail_guard):
+            return None
+        uid = _norm_user_id(user_id)
+        if self.has_recent_player_heartbeat(chat_id, message_id, user_id=uid):
+            return None
+        prefix = _record_prefix(uid)
+        record_id = f"{prefix}{_canonicalize_chat_id(chat_id)}_{message_id}"
+        alias_ids = [
+            f"{prefix}{cid}_{message_id}"
+            for cid in _candidate_chat_ids(chat_id)
+            if f"{prefix}{cid}_{message_id}" != record_id
+        ]
+        return uid, record_id, alias_ids, streamed_byte_offset // chunk_size
+
+    @staticmethod
+    def _compute_byte_progress_payload(
+        chat_id: str,
+        message_id: int,
+        uid: str,
+        record_id: str,
+        filename: str,
+        streamed_byte_offset: int,
+        total_file_size: int,
+        chunk_index: int,
+        existing: Optional[Dict[str, Any]],
+    ):
+        duration_seconds = (existing.get("duration_seconds") or 0.0) if existing else 0.0
+        if duration_seconds <= 0:
+            duration_seconds = max(60.0, total_file_size / (350 * 1024))
+        ratio = min(1.0, max(0.0, streamed_byte_offset / total_file_size))
+        inferred_position_seconds = round(ratio * duration_seconds, 1) if duration_seconds > 0 else 0.0
+        inferred_percent = round(min(100.0, ratio * 100.0), 1)
+        display_title, is_series, series_title, season_num, episode_num = _parse_media_metadata(filename)
+        is_finished = (
+            inferred_percent >= 98.0
+            or (duration_seconds > 300.0 and inferred_position_seconds >= (duration_seconds - 90.0))
+            or (0 < duration_seconds <= 300.0 and inferred_position_seconds >= (duration_seconds - 15.0))
+        )
+        should_notify = is_finished or inferred_percent >= 90.0
+        params = (
+            record_id, uid, str(chat_id), message_id, filename, display_title,
+            total_file_size, duration_seconds, inferred_position_seconds,
+            inferred_percent, time.time(), is_series,
+            series_title, season_num, episode_num, f"/dl/{chat_id}/{message_id}/thumb",
+            chunk_index, streamed_byte_offset,
+        )
+        return display_title, is_finished, should_notify, params
+
     def update_byte_progress(
         self,
         chat_id: str,
@@ -367,53 +454,23 @@ class PlaybackTracker:
         chunk_size: int = 512 * 1024,
         user_id: Optional[Any] = None,
     ):
-        """
-        Updates chunk-aligned progress derived from VLC/browser byte-range streaming requests.
-        Protects existing progress from initial header/tail probes and live player heartbeats.
-        """
-        if not filename or filename == "thumb" or total_file_size <= 0:
-            return
-
-        tail_guard = max(32 * 1024 * 1024, int(total_file_size * 0.05))
-        if streamed_byte_offset <= 1024 * 1024 or streamed_byte_offset >= (total_file_size - tail_guard):
-            return
-
-        uid = _norm_user_id(user_id)
-        if self.has_recent_player_heartbeat(chat_id, message_id, user_id=uid):
-            return
-
-        prefix = _record_prefix(uid)
-        canonical_cid = _canonicalize_chat_id(chat_id)
-        record_id = f"{prefix}{canonical_cid}_{message_id}"
-        now = time.time()
-        chunk_index = streamed_byte_offset // chunk_size
-
-        existing = self.get_playback_progress(chat_id, message_id, user_id=uid)
-        duration_seconds = (existing.get("duration_seconds") or 0.0) if existing else 0.0
-        if duration_seconds <= 0:
-            duration_seconds = max(60.0, total_file_size / (350 * 1024))
-
-        ratio = min(1.0, max(0.0, streamed_byte_offset / total_file_size))
-        inferred_position_seconds = round(ratio * duration_seconds, 1) if duration_seconds > 0 else 0.0
-        inferred_percent = round(min(100.0, ratio * 100.0), 1)
-
-        display_title, is_series, series_title, season_num, episode_num = _parse_media_metadata(filename)
-        is_finished = (
-            inferred_percent >= 98.0
-            or (duration_seconds > 300.0 and inferred_position_seconds >= (duration_seconds - 90.0))
-            or (0 < duration_seconds <= 300.0 and inferred_position_seconds >= (duration_seconds - 15.0))
+        prep = self._prepare_byte_progress(
+            chat_id, message_id, filename, streamed_byte_offset, total_file_size, chunk_size, user_id
         )
-        if is_finished or inferred_percent >= 90.0:
+        if prep is None:
+            return
+        uid, record_id, alias_ids, chunk_index = prep
+        existing = self.get_playback_progress(chat_id, message_id, user_id=uid)
+        display_title, is_finished, should_notify, params = self._compute_byte_progress_payload(
+            chat_id, message_id, uid, record_id, filename, streamed_byte_offset, total_file_size, chunk_index, existing
+        )
+        if should_notify:
             self._notify_series_completed_sync(
                 chat_id, message_id, uid, filename=filename, display_title=display_title
             )
         if is_finished:
             self.remove_progress(chat_id, message_id, user_id=uid)
             return
-
-        thumb_url = f"/dl/{chat_id}/{message_id}/thumb"
-        alias_ids = [f"{prefix}{cid}_{message_id}" for cid in _candidate_chat_ids(chat_id) if f"{prefix}{cid}_{message_id}" != record_id]
-
         with self._get_connection() as conn:
             cursor = conn.cursor()
             if alias_ids:
@@ -421,37 +478,7 @@ class PlaybackTracker:
                     "DELETE FROM playback_history WHERE id IN (SELECT value FROM json_each(?))",
                     (json.dumps(alias_ids),),
                 )
-            cursor.execute("""
-                INSERT INTO playback_history (
-                    id, user_id, chat_id, message_id, filename, display_title,
-                    file_size, duration_seconds, last_position_seconds,
-                    progress_percent, last_watched_at, is_series,
-                    series_title, season_num, episode_num, thumbnail_url,
-                    last_chunk_index, last_byte_offset
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET
-                    user_id = excluded.user_id,
-                    last_chunk_index = excluded.last_chunk_index,
-                    last_byte_offset = excluded.last_byte_offset,
-                    last_watched_at = excluded.last_watched_at,
-                    file_size = CASE WHEN excluded.file_size > 0 THEN excluded.file_size ELSE playback_history.file_size END,
-                    duration_seconds = CASE WHEN playback_history.duration_seconds > 0 THEN playback_history.duration_seconds ELSE excluded.duration_seconds END,
-                    last_position_seconds = CASE
-                        WHEN excluded.last_position_seconds > 0 AND NOT (excluded.last_position_seconds <= 10.0 AND playback_history.last_position_seconds >= 30.0) THEN excluded.last_position_seconds
-                        ELSE playback_history.last_position_seconds
-                    END,
-                    progress_percent = CASE
-                        WHEN excluded.progress_percent > 0 AND NOT (excluded.last_position_seconds <= 10.0 AND playback_history.last_position_seconds >= 30.0) THEN excluded.progress_percent
-                        ELSE playback_history.progress_percent
-                    END,
-                    thumbnail_url = COALESCE(playback_history.thumbnail_url, excluded.thumbnail_url)
-            """, (
-                record_id, uid, str(chat_id), message_id, filename, display_title,
-                total_file_size, duration_seconds, inferred_position_seconds,
-                inferred_percent, now, is_series,
-                series_title, season_num, episode_num, thumb_url,
-                chunk_index, streamed_byte_offset
-            ))
+            cursor.execute(self._BYTE_PROGRESS_UPSERT_SQL, params)
             conn.commit()
 
     def get_playback_progress(self, chat_id: str, message_id: int, user_id: Optional[Any] = None) -> Optional[Dict[str, Any]]:
@@ -676,86 +703,30 @@ class PlaybackTracker:
         chunk_size: int = 512 * 1024,
         user_id: Optional[Any] = None,
     ):
-        if not filename or filename == "thumb" or total_file_size <= 0:
-            return
-
-        tail_guard = max(32 * 1024 * 1024, int(total_file_size * 0.05))
-        if streamed_byte_offset <= 1024 * 1024 or streamed_byte_offset >= (total_file_size - tail_guard):
-            return
-
-        uid = _norm_user_id(user_id)
-        if self.has_recent_player_heartbeat(chat_id, message_id, user_id=uid):
-            return
-
-        prefix = _record_prefix(uid)
-        canonical_cid = _canonicalize_chat_id(chat_id)
-        record_id = f"{prefix}{canonical_cid}_{message_id}"
-        now = time.time()
-        chunk_index = streamed_byte_offset // chunk_size
-
-        existing = await self.aget_playback_progress(chat_id, message_id, user_id=uid)
-        duration_seconds = (existing.get("duration_seconds") or 0.0) if existing else 0.0
-        if duration_seconds <= 0:
-            duration_seconds = max(60.0, total_file_size / (350 * 1024))
-
-        ratio = min(1.0, max(0.0, streamed_byte_offset / total_file_size))
-        inferred_position_seconds = round(ratio * duration_seconds, 1) if duration_seconds > 0 else 0.0
-        inferred_percent = round(min(100.0, ratio * 100.0), 1)
-
-        display_title, is_series, series_title, season_num, episode_num = _parse_media_metadata(filename)
-        is_finished = (
-            inferred_percent >= 98.0
-            or (duration_seconds > 300.0 and inferred_position_seconds >= (duration_seconds - 90.0))
-            or (0 < duration_seconds <= 300.0 and inferred_position_seconds >= (duration_seconds - 15.0))
+        prep = self._prepare_byte_progress(
+            chat_id, message_id, filename, streamed_byte_offset, total_file_size, chunk_size, user_id
         )
-        if is_finished or inferred_percent >= 90.0:
+        if prep is None:
+            return
+        uid, record_id, alias_ids, chunk_index = prep
+        existing = await self.aget_playback_progress(chat_id, message_id, user_id=uid)
+        display_title, is_finished, should_notify, params = self._compute_byte_progress_payload(
+            chat_id, message_id, uid, record_id, filename, streamed_byte_offset, total_file_size, chunk_index, existing
+        )
+        if should_notify:
             await self._notify_series_completed_async(
                 chat_id, message_id, uid, filename=filename, display_title=display_title
             )
         if is_finished:
             await self.aremove_progress(chat_id, message_id, user_id=uid)
             return
-
-        thumb_url = f"/dl/{chat_id}/{message_id}/thumb"
-        alias_ids = [f"{prefix}{cid}_{message_id}" for cid in _candidate_chat_ids(chat_id) if f"{prefix}{cid}_{message_id}" != record_id]
-
         async with aiosqlite.connect(str(DB_PATH), timeout=10.0) as db:
             if alias_ids:
                 await db.execute(
                     "DELETE FROM playback_history WHERE id IN (SELECT value FROM json_each(?))",
                     (json.dumps(alias_ids),),
                 )
-            await db.execute("""
-                INSERT INTO playback_history (
-                    id, user_id, chat_id, message_id, filename, display_title,
-                    file_size, duration_seconds, last_position_seconds,
-                    progress_percent, last_watched_at, is_series,
-                    series_title, season_num, episode_num, thumbnail_url,
-                    last_chunk_index, last_byte_offset
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET
-                    user_id = excluded.user_id,
-                    last_chunk_index = excluded.last_chunk_index,
-                    last_byte_offset = excluded.last_byte_offset,
-                    last_watched_at = excluded.last_watched_at,
-                    file_size = CASE WHEN excluded.file_size > 0 THEN excluded.file_size ELSE playback_history.file_size END,
-                    duration_seconds = CASE WHEN playback_history.duration_seconds > 0 THEN playback_history.duration_seconds ELSE excluded.duration_seconds END,
-                    last_position_seconds = CASE
-                        WHEN excluded.last_position_seconds > 0 AND NOT (excluded.last_position_seconds <= 10.0 AND playback_history.last_position_seconds >= 30.0) THEN excluded.last_position_seconds
-                        ELSE playback_history.last_position_seconds
-                    END,
-                    progress_percent = CASE
-                        WHEN excluded.progress_percent > 0 AND NOT (excluded.last_position_seconds <= 10.0 AND playback_history.last_position_seconds >= 30.0) THEN excluded.progress_percent
-                        ELSE playback_history.progress_percent
-                    END,
-                    thumbnail_url = COALESCE(playback_history.thumbnail_url, excluded.thumbnail_url)
-            """, (
-                record_id, uid, str(chat_id), message_id, filename, display_title,
-                total_file_size, duration_seconds, inferred_position_seconds,
-                inferred_percent, now, is_series,
-                series_title, season_num, episode_num, thumb_url,
-                chunk_index, streamed_byte_offset
-            ))
+            await db.execute(self._BYTE_PROGRESS_UPSERT_SQL, params)
             await db.commit()
 
     async def aget_playback_progress(self, chat_id: str, message_id: int, user_id: Optional[Any] = None) -> Optional[Dict[str, Any]]:

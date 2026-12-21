@@ -1139,131 +1139,7 @@ class ApiService {
     return this.request<PlaybackDiagnosticsResponse>('/api/system/playback-diagnostics');
   }
 
-  // v3.0 multi-tenant API
-
-  async v3Register(payload: {
-    username: string;
-    password?: string;
-    device_name?: string;
-    device_fingerprint?: string;
-    bootstrap_token?: string;
-  }): Promise<import('@/types').V3RegisterResponse> {
-    const res = await this.request<import('@/types').V3RegisterResponse>('/api/v3/auth/register', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    if (res?.session_token) {
-      this.setStoredToken(res.session_token);
-    }
-    return res;
-  }
-
-  async v3Login(payload: {
-    username: string;
-    password: string;
-    device_name?: string;
-    device_fingerprint?: string;
-  }): Promise<import('@/types').V3LoginResponse> {
-    const res = await this.request<import('@/types').V3LoginResponse>('/api/v3/auth/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    if (res?.session_token) {
-      this.setStoredToken(res.session_token);
-    }
-    return res;
-  }
-
-  async v3Logout(): Promise<void> {
-    this.notifyAccountReset('v3_logout');
-    try {
-      await this.request('/api/v3/auth/logout', { method: 'POST' });
-    } finally {
-      this.setStoredToken('');
-    }
-  }
-
-  async v3GetMe(): Promise<import('@/types').V3UserProfile> {
-    return this.request<import('@/types').V3UserProfile>('/api/v3/auth/me');
-  }
-
-  async v3GetDevices(): Promise<import('@/types').V3DeviceInfo[]> {
-    return this.request<import('@/types').V3DeviceInfo[]>('/api/v3/devices');
-  }
-
-  async v3ApproveDevice(deviceId: string, challengeCode?: string): Promise<{ message: string }> {
-    return this.request(`/api/v3/devices/${encodeURIComponent(deviceId)}/approve`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ challenge_code: challengeCode }),
-    });
-  }
-
-  async v3RevokeDevice(deviceId: string): Promise<{ message: string }> {
-    return this.request(`/api/v3/devices/${encodeURIComponent(deviceId)}/revoke`, {
-      method: 'POST',
-    });
-  }
-
-  async v3StartLinkAttempt(role: 'primary' | 'turbo' = 'primary'): Promise<import('@/types').V3LinkAttempt> {
-    return this.request<import('@/types').V3LinkAttempt>('/api/v3/telegram/link-attempts', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ role }),
-    });
-  }
-
-  async v3GetLinkAttempt(attemptId: string): Promise<import('@/types').V3LinkAttempt> {
-    return this.request<import('@/types').V3LinkAttempt>(`/api/v3/telegram/link-attempts/${encodeURIComponent(attemptId)}`);
-  }
-
-  async v3Submit2FA(attemptId: string, password: string): Promise<{ message: string }> {
-    return this.request(`/api/v3/telegram/link-attempts/${encodeURIComponent(attemptId)}/2fa`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password }),
-    });
-  }
-
-  async v3CancelLinkAttempt(attemptId: string): Promise<{ message: string }> {
-    return this.request(`/api/v3/telegram/link-attempts/${encodeURIComponent(attemptId)}/cancel`, {
-      method: 'POST',
-    });
-  }
-
-  async v3GetAccounts(): Promise<import('@/types').V3TelegramAccount[]> {
-    return this.request<import('@/types').V3TelegramAccount[]>('/api/v3/telegram/accounts');
-  }
-
-  async v3UnlinkAccount(accountId: string): Promise<{ message: string }> {
-    return this.request(`/api/v3/telegram/accounts/${encodeURIComponent(accountId)}`, {
-      method: 'DELETE',
-    });
-  }
-
-  async v3SetPrimaryAccount(accountId: string): Promise<{ message: string }> {
-    return this.request(`/api/v3/telegram/accounts/${encodeURIComponent(accountId)}/set-primary`, {
-      method: 'POST',
-    });
-  }
-
-  async v3GetPendingDevices(): Promise<import('@/types').V3PendingDevice[]> {
-    return this.request<import('@/types').V3PendingDevice[]>('/api/v3/devices/pending');
-  }
-
-  async v3GetTurboStatus(): Promise<import('@/types').V3TurboStatus> {
-    return this.request<import('@/types').V3TurboStatus>('/api/v3/turbo/status');
-  }
-
-  async v3SetTurboMode(mode: string): Promise<{ status: string; mode: string }> {
-    return this.request<{ status: string; mode: string }>('/api/v3/turbo/mode', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode }),
-    });
-  }
+  // v3.0 media grant API
 
   async v3IssueGrant(
     chatId: string | number,
@@ -1309,13 +1185,7 @@ class ApiService {
     return `${origin}${basePath}`;
   }
 
-  async v3RevokeGrant(grantId: string): Promise<{ status: string; grant_id: string }> {
-    return this.request(`/api/v3/media/grants/${encodeURIComponent(grantId)}`, {
-      method: 'DELETE',
-    });
-  }
-
-  // ==================== Upcoming Series Watcher & Quality Picker ====================
+  // Upcoming series watcher & quality picker
 
   async getSeriesTrackerState(limit = 80): Promise<import('@/types').SeriesTrackerState> {
     return this.request<import('@/types').SeriesTrackerState>(`/api/series-tracker/state?limit=${limit}`);

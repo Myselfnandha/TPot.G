@@ -17,6 +17,7 @@ FROM rust:slim AS rust-builder
 ARG TARGETARCH
 WORKDIR /app/rust_core
 RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
+COPY tg_core_common /app/tg_core_common
 COPY rust_core/Cargo.* ./
 # Pre-compile crate dependencies with persistent arch-scoped cargo cache
 RUN --mount=type=cache,target=/usr/local/cargo/registry \

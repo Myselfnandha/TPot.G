@@ -1626,9 +1626,17 @@ dependencies = [
  "grammers-tl-types",
  "serde",
  "serde_json",
+ "tg_core_common",
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "tg_core_common"
+version = "0.1.0"
+dependencies = [
+ "tokio",
 ]
 
 [[package]]

@@ -8,6 +8,7 @@ name = "tg_core"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+tg_core_common = { path = "../../tg_core_common" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "fs", "io-util"] }
 grammers-client = { version = "0.11", default-features = false, features = ["fs"] }
 grammers-session = { version = "0.11", default-features = false, features = ["serde"] }

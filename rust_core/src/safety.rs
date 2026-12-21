@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+pub use tg_core_common::TokenBucket;
 use tokio::sync::RwLock;
 
 #[allow(dead_code)]
@@ -12,72 +13,6 @@ pub const OFFICIAL_SYSTEM_VERSION: &str = "Linux 6.x";
 pub const OFFICIAL_APP_VERSION: &str = "5.0.1";
 #[allow(dead_code)]
 pub const OFFICIAL_LANG_CODE: &str = "en";
-
-pub struct TokenBucket {
-    capacity_mb: f64,
-    min_rate_mbs: f64,
-    max_rate_mbs: f64,
-    state: Mutex<(f64, Instant, f64)>,
-}
-
-impl TokenBucket {
-    pub fn new(
-        initial_rate_mbs: f64,
-        min_rate_mbs: f64,
-        max_rate_mbs: f64,
-        capacity_mb: f64,
-    ) -> Self {
-        Self {
-            capacity_mb,
-            min_rate_mbs,
-            max_rate_mbs,
-            state: Mutex::new((capacity_mb, Instant::now(), initial_rate_mbs)),
-        }
-    }
-
-    pub async fn acquire(&self, size_bytes: usize, is_unlimited: bool) {
-        if is_unlimited || size_bytes == 0 {
-            return;
-        }
-
-        let needed_mb = ((size_bytes as f64) / (1024.0 * 1024.0)).min(self.capacity_mb);
-        loop {
-            let wait_duration = {
-                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                let now = Instant::now();
-                let elapsed = now.duration_since(state.1).as_secs_f64();
-                state.1 = now;
-                state.0 = (state.0 + elapsed * state.2).min(self.capacity_mb);
-
-                if state.0 >= needed_mb {
-                    state.0 -= needed_mb;
-                    return;
-                }
-
-                let deficit = needed_mb - state.0;
-                let wait_secs = deficit / state.2.max(0.1);
-                Duration::from_secs_f64(wait_secs.clamp(0.001, 0.2))
-            };
-
-            tokio::time::sleep(wait_duration).await;
-        }
-    }
-
-    pub fn apply_aimd_increase(&self) {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.2 = (state.2 + 0.5).min(self.max_rate_mbs);
-    }
-
-    pub fn apply_aimd_decrease(&self) {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.2 = (state.2 * 0.7).max(self.min_rate_mbs);
-    }
-
-    pub fn get_current_rate_mbs(&self) -> f64 {
-        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.2
-    }
-}
 
 type ScopedBucketMap = HashMap<(String, usize), Arc<TokenBucket>>;
 type ScopedSuccessMap = HashMap<(String, usize), u64>;

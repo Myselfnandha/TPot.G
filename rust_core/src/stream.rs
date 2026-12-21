@@ -272,14 +272,7 @@ impl StreamEngine {
     }
 
     pub(crate) fn parse_flood_wait_secs(err_str: &str) -> Option<u64> {
-        let pos = err_str.find("FLOOD")?;
-        let sub = &err_str[pos..];
-        let v_pos = sub.find("Some(")?;
-        let num_str: String = sub[v_pos + 5..]
-            .chars()
-            .take_while(|c| c.is_ascii_digit())
-            .collect();
-        num_str.parse::<u64>().ok()
+        tg_core_common::extract_flood_wait_secs(err_str)
     }
 
     pub async fn cleanup_account_semaphores(&self, tenant_id: &str, account_idx: Option<usize>) {

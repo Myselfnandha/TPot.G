@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+tg_core_common = { path = "../tg_core_common" }
 tokio = { version = "1", features = ["full"] }
 grammers-client = "0.11"
 grammers-session = "0.11"
