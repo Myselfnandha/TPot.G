@@ -385,13 +385,19 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.debug(f"v3 shutdown notice: {e}")
     try:
-        import aiosqlite
-        from app.config import DB_PATH
-        if DB_PATH.exists():
-            async with aiosqlite.connect(str(DB_PATH), timeout=10.0) as db:
-                await db.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+        from app.routes.proxy_streaming import shutdown_transmux_procs
+        await shutdown_transmux_procs()
     except Exception as e:
-        logger.debug(f"History DB WAL checkpoint error: {e}")
+        logger.debug(f"Transmux shutdown error: {e}")
+    try:
+        import aiosqlite
+        from app.config import DB_PATH, SUITE_DB_PATH
+        for db_file in (DB_PATH, SUITE_DB_PATH):
+            if db_file and db_file.exists():
+                async with aiosqlite.connect(str(db_file), timeout=10.0) as db:
+                    await db.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+    except Exception as e:
+        logger.debug(f"DB WAL checkpoint error: {e}")
     logger.info("Shutdown complete.")
 
 
@@ -595,7 +601,9 @@ class GlobalAuthEnforcementMiddleware:
                             origin_parsed = urlparse(origin)
                             origin_netloc = origin_parsed.netloc.lower()
                             host = (req.headers.get("host") or "").lower()
-                            req_scheme = (req.headers.get("x-forwarded-proto") or req.url.scheme or "http").split(",")[0].strip().lower()
+                            trust_proxy = os.getenv("TRUST_PROXY_HEADERS", "").lower() in ("1", "true", "yes")
+                            forwarded_proto = req.headers.get("x-forwarded-proto") if trust_proxy else None
+                            req_scheme = (forwarded_proto or req.url.scheme or "http").split(",")[0].strip().lower()
                             if host and origin_netloc == host and origin_parsed.scheme.lower() == req_scheme:
                                 is_origin_allowed = True
                         except Exception:

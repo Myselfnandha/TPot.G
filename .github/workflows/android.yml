@@ -302,7 +302,7 @@ jobs:
     name: Publish Android GitHub Release
     runs-on: ubuntu-latest
     needs: [android-verify, resolve-version, package-android]
-    if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/android-v') || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'release')
+    if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/android-v') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'release')
     permissions:
       contents: write
     steps:
@@ -311,14 +311,15 @@ jobs:
           path: release-artifacts/
           pattern: release-android-*
           merge-multiple: true
-      - name: Validate Android APKs
+      - name: Validate Android APKs & Generate Checksums
         env:
           VER: ${{ needs.resolve-version.outputs.ver }}
         run: |
           set -euo pipefail
           test -s "release-artifacts/TPot.G-${VER}-android-phone-universal.apk"
           test -s "release-artifacts/TPot.G-${VER}-android-tv-universal.apk"
-          sha256sum release-artifacts/TPot.G-*-android-*.apk
+          (cd release-artifacts && sha256sum TPot.G-*-android-*.apk > SHA256SUMS.txt)
+          cat release-artifacts/SHA256SUMS.txt
       - name: Create or Update GitHub Release
         env:
           GH_REPO: ${{ github.repository }}
@@ -346,4 +347,5 @@ jobs:
           gh release upload "${TAG}" \
             "release-artifacts/TPot.G-${VER}-android-phone-universal.apk" \
             "release-artifacts/TPot.G-${VER}-android-tv-universal.apk" \
+            "release-artifacts/SHA256SUMS.txt" \
             --clobber

@@ -151,9 +151,27 @@ class DownloadManager:
             user_id=user_id,
         )
         self.tasks[task_id] = task
+        self._prune_terminal_tasks()
         self._notify(task)
         await self._queue.put(task)
         return task
+
+    def _prune_terminal_tasks(self, max_retained: int = 200) -> None:
+        if len(self.tasks) <= max_retained:
+            return
+        terminal = {
+            DownloadStatus.COMPLETED,
+            DownloadStatus.FAILED,
+            DownloadStatus.CANCELLED,
+        }
+        to_drop = [
+            tid
+            for tid, t in self.tasks.items()
+            if t.status in terminal
+        ]
+        excess = len(self.tasks) - max_retained
+        for tid in to_drop[:excess]:
+            self.tasks.pop(tid, None)
 
     def pause_task(self, task_id: str):
         task = self.tasks.get(task_id)

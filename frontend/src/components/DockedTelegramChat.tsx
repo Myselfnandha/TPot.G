@@ -666,7 +666,11 @@ export const DockedTelegramChat: React.FC<DockedTelegramChatProps> = ({
     }
   };
 
-  const handleDeleteMessage = async (msg: ChatMessage) => {
+  const handleDeleteMessage = async (msg: ChatMessage, skipConfirm = false) => {
+    if (!skipConfirm && typeof window !== 'undefined') {
+      const confirmed = window.confirm('Delete this message for everyone? This cannot be undone.');
+      if (!confirmed) return;
+    }
     try {
       await api.deleteChatMessage(effectiveChatId, msg.id, true);
       chatSyncStore.removeMessageLocally(scopeKey, msg.id);
@@ -1482,8 +1486,15 @@ export const DockedTelegramChat: React.FC<DockedTelegramChatProps> = ({
               variant="ghost"
               onClick={async () => {
                 const toDelete = messages.filter((m) => selectedMsgIds.has(m.id) && m.out);
+                if (toDelete.length === 0) return;
+                if (typeof window !== 'undefined') {
+                  const confirmed = window.confirm(
+                    `Delete ${toDelete.length} selected message${toDelete.length === 1 ? '' : 's'} for everyone? This cannot be undone.`,
+                  );
+                  if (!confirmed) return;
+                }
                 for (const m of toDelete) {
-                  await handleDeleteMessage(m);
+                  await handleDeleteMessage(m, true);
                 }
                 setSelectedMsgIds(new Set());
               }}

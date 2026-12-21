@@ -1084,7 +1084,7 @@ export const CinemaView: React.FC = () => {
         setLoading(false);
       }
     }
-  }, [effectiveScope, filter, deferredSearch, sortBy, selectedChat.id, selectedLibraryShowKey, refreshLibraryStatus]);
+  }, [effectiveScope, filter, deferredSearch, sortBy, selectedChat.id, selectedLibraryShowKey, refreshLibraryStatus, scrollStateKey]);
 
   const handleSelectLibraryShow = useCallback(async (showKey: string) => {
     setSelectedLibraryShowKey(showKey);
@@ -1119,9 +1119,11 @@ export const CinemaView: React.FC = () => {
   const [prevVisibleResetKey, setPrevVisibleResetKey] = useState(visibleResetKey);
   if (prevVisibleResetKey !== visibleResetKey) {
     setPrevVisibleResetKey(visibleResetKey);
-    pendingScrollRestoreRef.current = null;
     setVisibleCount(60);
   }
+  useEffect(() => {
+    pendingScrollRestoreRef.current = null;
+  }, [visibleResetKey]);
 
   useEffect(() => {
     if (prevChatIdRef.current !== selectedChat.id) {
@@ -1287,7 +1289,7 @@ export const CinemaView: React.FC = () => {
       unsubRecovery();
       unsubResume();
     };
-  }, [scope, selectedChat.id, selectedChat.canonical_peer_id, selectedChat.aliases, selectedChat.type, loadVideos, refreshLibraryStatus]);
+  }, [scope, effectiveScope, isAllVideosTab, isExperimentalCategory, scrollStateKey, selectedChat.id, selectedChat.canonical_peer_id, selectedChat.aliases, selectedChat.type, loadVideos, refreshLibraryStatus]);
 
   const exportVideosAsM3u = async (
     targetVideos: CinemaVideo[],
@@ -2701,7 +2703,7 @@ export const CinemaView: React.FC = () => {
                           >
                             <div className="w-10 h-10 rounded-lg overflow-hidden bg-zinc-950 border border-border/60 shrink-0 flex items-center justify-center">
                               {collection.leadThumbUrl ? (
-                                <img src={collection.leadThumbUrl} alt="" className="w-full h-full object-cover" />
+                                <img src={collection.leadThumbUrl} alt="" loading="lazy" decoding="async" className="w-full h-full object-cover" />
                               ) : (
                                 <Clapperboard className="w-5 h-5 text-primary/50" />
                               )}
@@ -2741,7 +2743,7 @@ export const CinemaView: React.FC = () => {
                           <div className="flex items-center gap-3">
                             <div className="w-12 h-12 rounded-xl overflow-hidden bg-zinc-950 border border-border/60 shrink-0 flex items-center justify-center">
                               {activeSelectedMovieCollection.leadThumbUrl ? (
-                                <img src={activeSelectedMovieCollection.leadThumbUrl} alt="" className="w-full h-full object-cover" />
+                                <img src={activeSelectedMovieCollection.leadThumbUrl} alt="" loading="lazy" decoding="async" className="w-full h-full object-cover" />
                               ) : (
                                 <Clapperboard className="w-6 h-6 text-primary" />
                               )}
@@ -3106,7 +3108,7 @@ export const CinemaView: React.FC = () => {
                               >
                                 <div className="w-10 h-10 rounded-lg overflow-hidden bg-zinc-950 border border-border/60 shrink-0 flex items-center justify-center">
                                   {showThumb ? (
-                                    <img src={showThumb} alt="" className="w-full h-full object-cover" />
+                                    <img src={showThumb} alt="" loading="lazy" decoding="async" className="w-full h-full object-cover" />
                                   ) : (
                                     <Clapperboard className="w-5 h-5 text-primary/50" />
                                   )}
@@ -3144,7 +3146,7 @@ export const CinemaView: React.FC = () => {
                               >
                                 <div className="w-10 h-10 rounded-lg overflow-hidden bg-zinc-950 border border-border/60 shrink-0 flex items-center justify-center">
                                   {draft.leadThumbUrl ? (
-                                    <img src={draft.leadThumbUrl} alt="" className="w-full h-full object-cover" />
+                                    <img src={draft.leadThumbUrl} alt="" loading="lazy" decoding="async" className="w-full h-full object-cover" />
                                   ) : (
                                     <Clapperboard className="w-5 h-5 text-primary/50" />
                                   )}
@@ -3184,7 +3186,7 @@ export const CinemaView: React.FC = () => {
                             <div className="flex items-center gap-3">
                               <div className="w-12 h-12 rounded-xl overflow-hidden bg-zinc-950 border border-border/60 shrink-0 flex items-center justify-center">
                                 {activeSelectedShow.leadThumbUrl ? (
-                                  <img src={activeSelectedShow.leadThumbUrl} alt="" className="w-full h-full object-cover" />
+                                  <img src={activeSelectedShow.leadThumbUrl} alt="" loading="lazy" decoding="async" className="w-full h-full object-cover" />
                                 ) : (
                                   <Tv className="w-6 h-6 text-primary" />
                                 )}

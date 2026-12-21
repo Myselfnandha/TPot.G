@@ -78,16 +78,7 @@ impl UploadEngine {
             Ok(Err(e)) => {
                 let err_str = format!("{e:?}");
                 if err_str.contains("FLOOD_WAIT") || err_str.contains("FLOOD_PREMIUM_WAIT") {
-                    let mut wait_secs = 2u64;
-                    if let Some(pos) = err_str.find("Some(") {
-                        let num_str = err_str[pos + 5..]
-                            .chars()
-                            .take_while(|c| c.is_ascii_digit())
-                            .collect::<String>();
-                        if let Ok(secs) = num_str.parse::<u64>() {
-                            wait_secs = secs;
-                        }
-                    }
+                    let wait_secs = extract_upload_flood_wait_secs(&err_str).unwrap_or(2);
                     self.pacer
                         .report_flood_wait_scoped(tenant_id, account_idx, wait_secs)
                         .await;
@@ -103,4 +94,24 @@ impl UploadEngine {
             .await;
         Ok(res)
     }
+}
+
+fn extract_upload_flood_wait_secs(err_str: &str) -> Option<u64> {
+    let flood_pos = err_str.find("FLOOD")?;
+    let tail = &err_str[flood_pos..];
+    if let Some(pos) = tail.find("Some(") {
+        let num_str: String = tail[pos + 5..]
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        if let Ok(secs) = num_str.parse::<u64>() {
+            return Some(secs);
+        }
+    }
+    let digits: String = tail
+        .chars()
+        .skip_while(|c| !c.is_ascii_digit())
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse::<u64>().ok()
 }

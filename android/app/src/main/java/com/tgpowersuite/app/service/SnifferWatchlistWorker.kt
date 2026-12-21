@@ -53,42 +53,51 @@ class SnifferWatchlistWorker(
         var latestMatchedName = ""
 
         for (rule in rules) {
-            val messages = runCatching {
-                api.getMessages(
-                    chatId = rule.chatId,
-                    limit = 30,
-                    offsetId = 0L,
-                    filter = "all",
-                )
-            }.getOrNull() ?: continue
+            val targetChats = if (rule.chatId == 0L) {
+                runCatching { api.getDialogs(limit = 30) }.getOrNull().orEmpty()
+                    .map { it.chatId to it.title }
+            } else {
+                listOf(rule.chatId to rule.chatTitle)
+            }
 
             var maxSeenId = rule.lastSeenMsgId
-            for (msg in messages) {
-                if (msg.messageId > maxSeenId) {
-                    maxSeenId = msg.messageId
-                }
-                if (msg.messageId <= rule.lastSeenMsgId) continue
-                if (!matchesPattern(rule.pattern, msg)) continue
+            for ((chatId, chatTitle) in targetChats) {
+                val messages = runCatching {
+                    api.getMessages(
+                        chatId = chatId,
+                        limit = 30,
+                        offsetId = 0L,
+                        filter = "all",
+                    )
+                }.getOrNull() ?: continue
 
-                val media = msg.media
-                val filename = media?.filename ?: ""
-                val title = filename.ifBlank {
-                    msg.text.lineSequence().firstOrNull()?.take(80).orEmpty()
-                        .ifBlank { "Message #${msg.messageId}" }
-                }
+                for (msg in messages) {
+                    if (msg.messageId > maxSeenId) {
+                        maxSeenId = msg.messageId
+                    }
+                    if (msg.messageId <= rule.lastSeenMsgId) continue
+                    if (!matchesPattern(rule.pattern, msg)) continue
 
-                val insertedRowId = db.insertDetectionIfNew(
-                    ruleId = rule.id,
-                    chatId = rule.chatId,
-                    messageId = msg.messageId,
-                    title = title,
-                    filename = filename,
-                    sizeBytes = media?.sizeBytes ?: 0L,
-                )
-                if (insertedRowId != -1L) {
-                    totalNewDetections++
-                    latestChatTitle = rule.chatTitle
-                    latestMatchedName = title
+                    val media = msg.media
+                    val filename = media?.filename ?: ""
+                    val title = filename.ifBlank {
+                        msg.text.lineSequence().firstOrNull()?.take(80).orEmpty()
+                            .ifBlank { "Message #${msg.messageId}" }
+                    }
+
+                    val insertedRowId = db.insertDetectionIfNew(
+                        ruleId = rule.id,
+                        chatId = chatId,
+                        messageId = msg.messageId,
+                        title = title,
+                        filename = filename,
+                        sizeBytes = media?.sizeBytes ?: 0L,
+                    )
+                    if (insertedRowId != -1L) {
+                        totalNewDetections++
+                        latestChatTitle = chatTitle
+                        latestMatchedName = title
+                    }
                 }
             }
 
@@ -117,6 +126,8 @@ class SnifferWatchlistWorker(
         val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val launchIntent = applicationContext.packageManager
             .getLaunchIntentForPackage(applicationContext.packageName)
+            ?: applicationContext.packageManager
+                .getLeanbackLaunchIntentForPackage(applicationContext.packageName)
         val contentPending = launchIntent?.let {
             PendingIntent.getActivity(
                 applicationContext,

@@ -325,17 +325,27 @@ async fn restore_account_handler(
         ));
     }
 
+    let pool_for_open = Arc::clone(&state.pool);
+    let files_dir_for_open = state.files_dir.clone();
     let session = Arc::new(
-        state
-            .pool
-            .open_slot_session(&state.files_dir, slot)
-            .map_err(|e| {
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "SESSION_READ_ERROR",
-                    e.to_string(),
-                )
-            })?,
+        tokio::task::spawn_blocking(move || {
+            pool_for_open.open_slot_session(&files_dir_for_open, slot)
+        })
+        .await
+        .map_err(|e| {
+            api_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "SESSION_READ_ERROR",
+                e.to_string(),
+            )
+        })?
+        .map_err(|e| {
+            api_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "SESSION_READ_ERROR",
+                e.to_string(),
+            )
+        })?,
     );
     if !session.has_home_auth_key() {
         return Err(api_err(

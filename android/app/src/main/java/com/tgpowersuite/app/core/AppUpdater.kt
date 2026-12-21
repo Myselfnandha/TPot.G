@@ -4,6 +4,7 @@ import android.app.UiModeManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -13,9 +14,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 
 object AppUpdater {
 
@@ -38,6 +41,7 @@ object AppUpdater {
         val downloadUrl: String,
         val assetSizeBytes: Long,
         val releaseNotes: String,
+        val sha256SumsUrl: String? = null,
     )
 
     sealed class UpdateCheckResult {
@@ -165,15 +169,18 @@ object AppUpdater {
 
                     val assets = json.optJSONArray("assets")
                     var matchedAsset: JSONObject? = null
+                    var sha256SumsUrl: String? = null
                     if (assets != null) {
                         for (i in 0 until assets.length()) {
                             val asset = assets.optJSONObject(i) ?: continue
                             val name = asset.optString("name", "")
-                            if (name.endsWith(".apk", ignoreCase = true) &&
+                            if (name.equals("SHA256SUMS.txt", ignoreCase = true)) {
+                                sha256SumsUrl = asset.optString("browser_download_url", "").trim().ifEmpty { null }
+                            } else if (matchedAsset == null &&
+                                name.endsWith(".apk", ignoreCase = true) &&
                                 name.contains(expectedToken, ignoreCase = true)
                             ) {
                                 matchedAsset = asset
-                                break
                             }
                         }
                     }
@@ -194,6 +201,7 @@ object AppUpdater {
                         downloadUrl = downloadUrl,
                         assetSizeBytes = matchedAsset.optLong("size", 0L),
                         releaseNotes = json.optString("body", ""),
+                        sha256SumsUrl = sha256SumsUrl,
                     )
                 }
 
@@ -235,9 +243,30 @@ object AppUpdater {
                 }
             }
 
+            if (!release.downloadUrl.startsWith("https://", ignoreCase = true)) {
+                throw SecurityException("Refusing non-HTTPS APK download URL")
+            }
+
+            val sumsUrl = release.sha256SumsUrl
+            if (sumsUrl.isNullOrBlank()) {
+                throw SecurityException("Missing SHA256SUMS.txt in release; refusing unverified APK update")
+            }
+            if (!sumsUrl.startsWith("https://", ignoreCase = true)) {
+                throw SecurityException("Refusing non-HTTPS SHA256SUMS.txt URL")
+            }
+
+            val expectedSha256 = fetchExpectedSha256(sumsUrl, safeFileName)
+                ?: throw SecurityException("SHA-256 entry for $safeFileName not found in SHA256SUMS.txt")
+
             if (targetFile.exists() && release.assetSizeBytes > 0L && targetFile.length() == release.assetSizeBytes) {
-                onProgress?.invoke(100)
-                return@runCatching targetFile
+                val cachedHash = computeFileSha256(targetFile)
+                if (cachedHash.equals(expectedSha256, ignoreCase = true) &&
+                    verifyApkSignatureMatchesInstalled(context, targetFile)
+                ) {
+                    onProgress?.invoke(100)
+                    return@runCatching targetFile
+                }
+                targetFile.delete()
             }
 
             val conn = openFollowingRedirects(release.downloadUrl)
@@ -269,6 +298,17 @@ object AppUpdater {
                         }
                         output.flush()
                     }
+                }
+
+                val actualSha256 = computeFileSha256(tempFile)
+                if (!actualSha256.equals(expectedSha256, ignoreCase = true)) {
+                    tempFile.delete()
+                    throw SecurityException("APK SHA-256 verification failed for $safeFileName")
+                }
+
+                if (!verifyApkSignatureMatchesInstalled(context, tempFile)) {
+                    tempFile.delete()
+                    throw SecurityException("APK signing certificate does not match the installed app")
                 }
 
                 if (targetFile.exists()) {
@@ -326,10 +366,85 @@ object AppUpdater {
         }
     }
 
+    private fun fetchExpectedSha256(sumsUrl: String, assetName: String): String? {
+        val conn = openFollowingRedirects(sumsUrl)
+        return try {
+            if (conn.responseCode !in 200..299) {
+                throw IllegalStateException("Failed to fetch SHA256SUMS.txt (HTTP ${conn.responseCode})")
+            }
+            val text = conn.inputStream.bufferedReader().use { it.readText() }
+            parseSha256Sums(text, assetName)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    internal fun parseSha256Sums(content: String, assetName: String): String? {
+        for (rawLine in content.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#")) continue
+            val parts = line.split(Regex("\\s+"), limit = 2)
+            if (parts.size != 2) continue
+            val digest = parts[0].trim().lowercase()
+            val name = parts[1].trim().removePrefix("*").substringAfterLast('/')
+            if (name == assetName && digest.length == 64 && digest.all { it in '0'..'9' || it in 'a'..'f' }) {
+                return digest
+            }
+        }
+        return null
+    }
+
+    private fun computeFileSha256(file: File): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { input ->
+            val buf = ByteArray(16 * 1024)
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                md.update(buf, 0, read)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun verifyApkSignatureMatchesInstalled(context: Context, apkFile: File): Boolean {
+        val pm = context.packageManager
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            PackageManager.GET_SIGNATURES
+        }
+        val installedInfo = pm.getPackageInfo(context.packageName, flags)
+        val archiveInfo = pm.getPackageArchiveInfo(apkFile.absolutePath, flags) ?: return false
+
+        fun certDigests(info: android.content.pm.PackageInfo): Set<String> {
+            val sigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.signingInfo?.let { si ->
+                    if (si.hasMultipleSigners()) si.apkContentsSigners else si.signingCertificateHistory
+                }
+            } else {
+                info.signatures
+            } ?: return emptySet()
+            return sigs.map { sig ->
+                MessageDigest.getInstance("SHA-256").digest(sig.toByteArray())
+                    .joinToString("") { "%02x".format(it) }
+            }.toSet()
+        }
+
+        val installedDigests = certDigests(installedInfo)
+        val archiveDigests = certDigests(archiveInfo)
+        return installedDigests.isNotEmpty() && installedDigests.intersect(archiveDigests).isNotEmpty()
+    }
+
     private fun openFollowingRedirects(initialUrl: String): HttpURLConnection {
         var currentUrl = initialUrl
         repeat(5) {
-            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+            val parsed = URL(currentUrl)
+            if (!parsed.protocol.equals("https", ignoreCase = true)) {
+                throw SecurityException("Refusing non-HTTPS update URL: ${parsed.protocol}")
+            }
+            val conn = (parsed.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
@@ -343,7 +458,11 @@ object AppUpdater {
                 if (location.isNullOrBlank()) {
                     throw IllegalStateException("Redirect without Location header (HTTP $code)")
                 }
-                currentUrl = URL(URL(currentUrl), location).toString()
+                val nextUrl = URL(parsed, location)
+                if (!nextUrl.protocol.equals("https", ignoreCase = true)) {
+                    throw SecurityException("Refusing downgrade redirect to ${nextUrl.protocol}")
+                }
+                currentUrl = nextUrl.toString()
             } else {
                 return conn
             }

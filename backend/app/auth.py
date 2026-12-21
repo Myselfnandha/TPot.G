@@ -210,8 +210,6 @@ async def resolve_v3_principal(request: Request):
         raw_v3_token = auth_header[7:].strip()
     elif "tg_session" in request.cookies:
         raw_v3_token = request.cookies["tg_session"].strip()
-    elif "session_token" in request.query_params:
-        raw_v3_token = request.query_params["session_token"].strip()
 
     if not raw_v3_token:
         return None

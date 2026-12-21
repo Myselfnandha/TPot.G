@@ -117,8 +117,10 @@ import com.tgpowersuite.app.tv.ui.components.TvActionButton
 import com.tgpowersuite.app.tv.ui.components.TvPrimaryButton
 import com.tgpowersuite.app.tv.ui.components.TvSecondaryButton
 import com.tgpowersuite.app.tv.ui.theme.LocalTPotPalette
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
@@ -308,14 +310,16 @@ fun TvPlayerScreen(
 
     fun persistProgress(pos: Long, dur: Long) {
         if (dur > 0L) {
-            TgPowerApp.instance.localDb.upsertContinueWatching(
-                chatId = request.chatId,
-                messageId = request.messageId,
-                title = request.title,
-                filename = request.title,
-                positionMs = pos,
-                durationMs = dur,
-            )
+            CoroutineScope(Dispatchers.IO).launch {
+                TgPowerApp.instance.localDb.upsertContinueWatching(
+                    chatId = request.chatId,
+                    messageId = request.messageId,
+                    title = request.title,
+                    filename = request.title,
+                    positionMs = pos,
+                    durationMs = dur,
+                )
+            }
         }
     }
 
@@ -357,6 +361,7 @@ fun TvPlayerScreen(
     DisposableEffect(lifecycleOwner, player) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                player.pause()
                 saveProgressNow()
             }
         }

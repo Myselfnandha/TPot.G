@@ -445,6 +445,7 @@ class StreamingForegroundService : Service() {
         )
 
         val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
+            ?: packageManager.getLeanbackLaunchIntentForPackage(packageName)
         val contentPendingIntent = launchIntent?.let {
             PendingIntent.getActivity(
                 this,
@@ -502,6 +503,7 @@ class StreamingForegroundService : Service() {
         }
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
+            ?: packageManager.getLeanbackLaunchIntentForPackage(packageName)
         val contentPending = launchIntent?.let {
             PendingIntent.getActivity(
                 this,

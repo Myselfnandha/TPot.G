@@ -58,6 +58,17 @@ _PROBE_INFLIGHT: Dict[Tuple[Any, ...], asyncio.Future] = {}
 _ACTIVE_TRANSMUX_PROCS: Dict[tuple, Any] = {}
 
 
+async def shutdown_transmux_procs() -> None:
+    """Drain and reap all active ffmpeg transmux processes during application shutdown."""
+    entries = list(_ACTIVE_TRANSMUX_PROCS.values())
+    _ACTIVE_TRANSMUX_PROCS.clear()
+    for entry in entries:
+        try:
+            await _cleanup_transmux_entry(entry)
+        except Exception as e:
+            logger.debug(f"Transmux shutdown cleanup error: {e}")
+
+
 async def _cleanup_transmux_entry(entry: Any) -> None:
     """Stop feeder/stderr tasks and kill+reap an ffmpeg transmux process without leaving zombies."""
     if entry is None:

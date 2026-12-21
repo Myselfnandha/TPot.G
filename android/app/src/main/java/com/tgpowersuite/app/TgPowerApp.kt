@@ -41,6 +41,7 @@ class TgPowerApp : Application() {
         instance = this
         createNotificationChannels()
         appScope.launch {
+            runCatching { localDb.markInterruptedTransfersFailed() }
             if (credentialStore.snifferPollingEnabled) {
                 SnifferWatchlistWorker.schedulePeriodic(this@TgPowerApp, credentialStore.snifferIntervalMins)
             }

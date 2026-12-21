@@ -81,11 +81,19 @@ impl ChunkRingCache {
         }
     }
 
+    fn touch_key(keys: &mut VecDeque<ChunkKey>, key: &ChunkKey) {
+        if let Some(pos) = keys.iter().position(|k| k == key) {
+            if let Some(k) = keys.remove(pos) {
+                keys.push_back(k);
+            }
+        }
+    }
+
     pub async fn get(&self, key: &ChunkKey) -> Option<Bytes> {
-        let st = self.state.read().await;
-        let map = &st.entries;
-        if let Some(exact) = map.get(key) {
-            return Some(exact.clone());
+        let mut st = self.state.write().await;
+        if let Some(exact) = st.entries.get(key).cloned() {
+            Self::touch_key(&mut st.keys, key);
+            return Some(exact);
         }
         if key.offset < 0 || key.limit <= 0 || key.limit > MAX_CHUNK_SIZE_BYTES {
             return None;
@@ -94,6 +102,7 @@ impl ChunkRingCache {
         let first_page = key.offset - (key.offset % page_sz);
         let end_offset = key.offset.checked_add(key.limit as i64)?;
         let mut assembled = bytes::BytesMut::with_capacity(key.limit as usize);
+        let mut touched_pages: Vec<ChunkKey> = Vec::new();
         let mut cur_page = first_page;
         while cur_page < end_offset {
             let p_key = ChunkKey {
@@ -103,7 +112,7 @@ impl ChunkRingCache {
                 offset: cur_page,
                 limit: page_sz as i32,
             };
-            let page_bytes = map.get(&p_key)?;
+            let page_bytes = st.entries.get(&p_key)?;
             let slice_start = (key.offset.max(cur_page) - cur_page) as usize;
             let page_end = cur_page + page_bytes.len() as i64;
             let slice_end = (end_offset.min(page_end) - cur_page) as usize;
@@ -111,6 +120,7 @@ impl ChunkRingCache {
                 return None;
             }
             assembled.extend_from_slice(&page_bytes[slice_start..slice_end]);
+            touched_pages.push(p_key);
             if (page_bytes.len() as i64) < page_sz {
                 if page_end < end_offset {
                     return None;
@@ -120,6 +130,9 @@ impl ChunkRingCache {
             cur_page += page_sz;
         }
         if assembled.len() == key.limit as usize {
+            for p_key in &touched_pages {
+                Self::touch_key(&mut st.keys, p_key);
+            }
             Some(assembled.freeze())
         } else {
             None
@@ -789,14 +802,8 @@ impl StreamEngine {
             return Ok(cached);
         }
 
-        let sf_key: InFlightKey = (
-            key.clone(),
-            if priority == StreamPriority::High {
-                Some(account_idx)
-            } else {
-                None
-            },
-        );
+        // Coalesce identical chunk fetches across High and Bulk lanes to avoid duplicate GetFile RPCs.
+        let sf_key: InFlightKey = (key.clone(), None);
 
         let mut leader_guard: Option<InFlightGuard> = None;
         for _attempt in 0..3 {

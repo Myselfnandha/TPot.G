@@ -34,7 +34,7 @@ const ViewLoadingFallback: React.FC = () => (
     <div className="w-48 h-1.5 rounded-full bg-muted overflow-hidden border border-border/40" role="progressbar" aria-label="Loading...">
       <div className="h-full bg-gradient-to-r from-primary via-sky-400 to-primary rounded-full tg-progress-indeterminate" />
     </div>
-    <p className="text-xs font-mono text-muted-foreground animate-pulse">Loading......</p>
+    <p className="text-xs font-mono text-muted-foreground animate-pulse">Loading...</p>
   </div>
 );
 
@@ -213,7 +213,7 @@ const MainLayout: React.FC = () => {
               </div>
             )
           ) : (
-            <ErrorBoundary key={boundaryKey} context={`Workspace View (${boundaryKey})`} onReset={() => { }}>
+            <ErrorBoundary key={boundaryKey} context={`Workspace View (${boundaryKey})`}>
               <Suspense fallback={<ViewLoadingFallback />}>
                 {isDashboardActive && (
                   <div className="flex-1 min-h-0 h-full flex flex-col overflow-hidden">

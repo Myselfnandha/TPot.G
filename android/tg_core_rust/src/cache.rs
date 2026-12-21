@@ -345,7 +345,7 @@ impl DiskLruCache {
         })?;
 
         let new_size = data.len() as u64;
-        {
+        let evicted_paths = {
             let mut idx = self.index.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(old) = idx.entries.remove(key) {
                 idx.total_bytes = idx.total_bytes.saturating_sub(old.size);
@@ -361,16 +361,20 @@ impl DiskLruCache {
                     lru_seq: seq,
                 },
             );
-            Self::evict_locked(&mut idx, max_bytes);
+            let paths = Self::evict_locked(&mut idx, max_bytes);
             self.total_bytes_metric
                 .store(idx.total_bytes, Ordering::Relaxed);
+            paths
+        };
+        for p in evicted_paths {
+            let _ = std::fs::remove_file(p);
         }
         Ok(())
     }
 
-    fn evict_locked(idx: &mut DiskIndex, max_bytes: u64) {
+    fn evict_locked(idx: &mut DiskIndex, max_bytes: u64) -> Vec<PathBuf> {
         if idx.total_bytes <= max_bytes {
-            return;
+            return Vec::new();
         }
         let mut by_age: Vec<(String, u64)> = idx
             .entries
@@ -379,23 +383,31 @@ impl DiskLruCache {
             .collect();
         by_age.sort_by_key(|(_, seq)| *seq);
 
+        let mut evicted_paths = Vec::new();
         for (key, _) in by_age {
             if idx.total_bytes <= max_bytes {
                 break;
             }
             if let Some(entry) = idx.entries.remove(&key) {
-                let _ = std::fs::remove_file(&entry.path);
                 idx.total_bytes = idx.total_bytes.saturating_sub(entry.size);
+                evicted_paths.push(entry.path);
             }
         }
+        evicted_paths
     }
 
     pub fn evict_to_budget(&self) {
         let max_bytes = self.max_bytes.load(Ordering::Relaxed);
-        let mut idx = self.index.lock().unwrap_or_else(|e| e.into_inner());
-        Self::evict_locked(&mut idx, max_bytes);
-        self.total_bytes_metric
-            .store(idx.total_bytes, Ordering::Relaxed);
+        let evicted_paths = {
+            let mut idx = self.index.lock().unwrap_or_else(|e| e.into_inner());
+            let paths = Self::evict_locked(&mut idx, max_bytes);
+            self.total_bytes_metric
+                .store(idx.total_bytes, Ordering::Relaxed);
+            paths
+        };
+        for p in evicted_paths {
+            let _ = std::fs::remove_file(p);
+        }
     }
 
     pub fn set_max_mb(&self, max_mb: u64) {

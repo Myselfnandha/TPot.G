@@ -840,6 +840,18 @@ class LocalDbHelper(context: Context) :
         )
     }
 
+    fun markInterruptedTransfersFailed(): Int {
+        val values = ContentValues().apply {
+            put("status", STATUS_FAILED)
+        }
+        return writableDatabase.update(
+            TABLE_TRANSFER_HISTORY,
+            values,
+            "status = ?",
+            arrayOf(STATUS_RUNNING),
+        )
+    }
+
     companion object {
         const val DATABASE_NAME = "tg_power_suite.db"
         const val DATABASE_VERSION = 4

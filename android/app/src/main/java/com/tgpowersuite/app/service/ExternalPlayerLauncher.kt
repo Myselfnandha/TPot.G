@@ -206,9 +206,11 @@ object ExternalPlayerLauncher {
                     launcher.launch(fallback)
                     Result.success(Unit)
                 } catch (e: ActivityNotFoundException) {
+                    StreamingForegroundService.stopStreamingSession(context)
                     Result.failure(e)
                 }
             } else {
+                StreamingForegroundService.stopStreamingSession(context)
                 Result.failure(IllegalStateException(context.getString(R.string.error_no_player_found)))
             }
         }

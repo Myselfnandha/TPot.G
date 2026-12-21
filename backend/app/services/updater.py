@@ -1120,26 +1120,40 @@ async def install_update() -> Dict[str, Any]:
             "message": f"No compatible release asset found for {info['platform']}/{info['arch']}.",
         }
 
+    asset_url = str(asset["url"])
+    from urllib.parse import urlparse
+    parsed_asset_url = urlparse(asset_url)
+    if parsed_asset_url.scheme != "https":
+        raise ValueError(f"Refusing non-HTTPS update asset URL: {asset_url}")
+
     tmp_dir = Path(tempfile.mkdtemp(prefix="tpotg_update_"))
     asset_name = Path(str(asset["name"])).name
     asset_path = tmp_dir / asset_name
 
     headers = {"User-Agent": f"TPotG-Updater/{config.APP_VERSION}"}
-    async with httpx.AsyncClient(timeout=120.0, follow_redirects=True, headers=headers) as client:
-        await _download_file(client, asset["url"], asset_path)
+    try:
+        async with httpx.AsyncClient(timeout=120.0, follow_redirects=True, headers=headers) as client:
+            await _download_file(client, asset_url, asset_path)
 
-        sha256sums_url = info.get("sha256sums_url")
-        if sha256sums_url:
+            sha256sums_url = info.get("sha256sums_url")
+            if not sha256sums_url:
+                raise ValueError(
+                    f"Missing SHA256SUMS.txt for {asset_name}; refusing unverified update installation."
+                )
+            if urlparse(str(sha256sums_url)).scheme != "https":
+                raise ValueError(f"Refusing non-HTTPS checksum URL: {sha256sums_url}")
             sums_resp = await client.get(sha256sums_url)
             sums_resp.raise_for_status()
             expected_hash = parse_sha256sums(sums_resp.text, asset_name)
             actual_hash = compute_sha256(asset_path)
             if not expected_hash or actual_hash != expected_hash:
-                asset_path.unlink(missing_ok=True)
                 raise ValueError(
                     f"SHA256 verification failed for {asset_name}: "
                     f"expected {expected_hash or '<missing>'}, got {actual_hash}"
                 )
+    except Exception:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
 
     lower_name = asset_name.lower()
     plat = info["platform"]

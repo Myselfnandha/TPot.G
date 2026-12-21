@@ -1,3 +1,6 @@
+const MAX_BODY_BYTES = 16 * 1024;
+const MAX_DURATION_MS = 24 * 60 * 60 * 1000;
+
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
@@ -34,9 +37,24 @@ export default {
     }
 
     if (request.method === "POST" && url.pathname === "/v1/events") {
+      const contentLength = Number(request.headers.get("Content-Length") || "0");
+      if (Number.isFinite(contentLength) && contentLength > MAX_BODY_BYTES) {
+        return jsonResponse({ ok: false, error: "Payload too large" }, 413);
+      }
+
+      let rawBody;
+      try {
+        rawBody = await request.text();
+      } catch {
+        return jsonResponse({ ok: false, error: "Failed to read request body" }, 400);
+      }
+      if (rawBody.length > MAX_BODY_BYTES) {
+        return jsonResponse({ ok: false, error: "Payload too large" }, 413);
+      }
+
       let payload;
       try {
-        payload = await request.json();
+        payload = JSON.parse(rawBody);
       } catch {
         return jsonResponse({ ok: false, error: "Invalid JSON" }, 400);
       }
@@ -59,7 +77,10 @@ export default {
       const player = clampString(payload.player, 64);
       const errorCode = clampString(payload.error_code, 128);
       const durationMs =
-        typeof payload.duration_ms === "number" && Number.isFinite(payload.duration_ms)
+        typeof payload.duration_ms === "number" &&
+        Number.isFinite(payload.duration_ms) &&
+        payload.duration_ms >= 0 &&
+        payload.duration_ms <= MAX_DURATION_MS
           ? Math.round(payload.duration_ms)
           : null;
 

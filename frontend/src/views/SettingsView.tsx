@@ -1314,15 +1314,29 @@ export const SettingsView: React.FC = () => {
                             variant="ghost"
                             className="h-8 text-xs text-destructive hover:text-destructive hover:bg-destructive/10 cursor-pointer shrink-0"
                             onClick={async () => {
-                              await api.revokeLanDevice(dev.device_id);
-                              setLanDevices((prev) =>
-                                prev.map((d) => (d.device_id === dev.device_id ? { ...d, revoked: true } : d)),
-                              );
-                              addToast({
-                                type: 'info',
-                                title: 'Access Revoked',
-                                message: `Revoked LAN access for ${dev.label}.`,
-                              });
+                              if (typeof window !== 'undefined') {
+                                const confirmed = window.confirm(
+                                  `Revoke LAN access for "${dev.label}"? That device will need to pair again.`,
+                                );
+                                if (!confirmed) return;
+                              }
+                              try {
+                                await api.revokeLanDevice(dev.device_id);
+                                setLanDevices((prev) =>
+                                  prev.map((d) => (d.device_id === dev.device_id ? { ...d, revoked: true } : d)),
+                                );
+                                addToast({
+                                  type: 'info',
+                                  title: 'Access Revoked',
+                                  message: `Revoked LAN access for ${dev.label}.`,
+                                });
+                              } catch (err: unknown) {
+                                addToast({
+                                  type: 'error',
+                                  title: 'Revoke Failed',
+                                  message: err instanceof Error ? err.message : 'Unable to revoke LAN device access.',
+                                });
+                              }
                             }}
                           >
                             Revoke access

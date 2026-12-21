@@ -35,10 +35,15 @@ _get_client_ip = extract_client_ip
 
 
 def _is_https_request(request: Request) -> bool:
-    return (
-        request.url.scheme == "https"
-        or request.headers.get("x-forwarded-proto", "").lower() == "https"
-    )
+    import os
+    from app.config import BEHIND_REVERSE_PROXY
+    if request.url.scheme == "https":
+        return True
+    trust_proxy = BEHIND_REVERSE_PROXY or os.getenv("TRUST_PROXY_HEADERS", "").lower() in ("1", "true", "yes")
+    if trust_proxy:
+        proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+        return proto == "https"
+    return False
 
 
 @router.post("/register", response_model=RegisterResponse, status_code=status.HTTP_201_CREATED)
