@@ -42,6 +42,9 @@ pyinstaller --noconfirm --onedir --windowed \
   --add-data "${ROOT_DIR}/assets:assets" \
   --add-data "${ROOT_DIR}/alembic.ini:." \
   --add-binary "${RUST_BIN}:." \
+  --collect-data "babelfish" \
+  --collect-data "guessit" \
+  --collect-data "rebulk" \
   --hidden-import "engineio.async_drivers.asgi" \
   --hidden-import "uvicorn" \
   --hidden-import "telethon" \

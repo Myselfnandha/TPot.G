@@ -18,6 +18,15 @@ import faulthandler
 from collections.abc import Mapping
 from pathlib import Path
 
+# Prevent UnicodeEncodeError on Windows cp1252 consoles/pipes (e.g. emojis in startup banner)
+for _stream_name in ("stdout", "stderr"):
+    _stream = getattr(sys, _stream_name, None)
+    if _stream is not None and hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
 try:
     faulthandler.register(signal.SIGUSR1, all_threads=True)
 except Exception:

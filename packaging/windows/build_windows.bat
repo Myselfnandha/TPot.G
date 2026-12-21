@@ -47,6 +47,9 @@ pyinstaller --noconfirm --onedir --windowed ^
     --add-data "frontend\dist;frontend\dist" ^
     --add-data "assets;assets" ^
     %EXTRA_DATA% ^
+    --collect-data "babelfish" ^
+    --collect-data "guessit" ^
+    --collect-data "rebulk" ^
     --hidden-import "engineio.async_drivers.asgi" ^
     --hidden-import "pystray" ^
     --hidden-import "uvicorn" ^

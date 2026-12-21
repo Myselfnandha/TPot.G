@@ -34,6 +34,9 @@ pyinstaller --noconfirm --onedir --windowed `
   --add-data "$(Join-Path $RootDir 'assets');assets" `
   --add-data "$(Join-Path $RootDir 'alembic.ini');." `
   --add-binary "$RustBin;." `
+  --collect-data "babelfish" `
+  --collect-data "guessit" `
+  --collect-data "rebulk" `
   --hidden-import "engineio.async_drivers.asgi" `
   --hidden-import "uvicorn" `
   --hidden-import "telethon" `
