@@ -2283,22 +2283,6 @@ export const CinemaView: React.FC = () => {
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           </Button>
 
-          {/* Compact Library Index Progress Pill + Manual Pause/Resume/Scan */}
-          {isAllVideosTab && libraryStatus?.paused && (
-            <div
-              role="status"
-              aria-live="polite"
-              className="inline-flex items-center gap-1.5 px-2.5 py-0.5 h-8 rounded-full border border-amber-600/30 bg-amber-500/12 text-[11px] font-medium text-amber-900 dark:border-amber-400/35 dark:bg-amber-400/12 dark:text-amber-200 shadow-2xs shrink-0"
-              title="Background library syncing is paused while viewing All Videos. Switch to Movies or Series / Episodes to resume."
-            >
-              <Pause className="w-3 h-3 text-amber-700 dark:text-amber-300 shrink-0" />
-              <span className="whitespace-nowrap font-semibold">Sync paused</span>
-              <span className="hidden sm:inline text-amber-800/80 dark:text-amber-200/75 text-[10px]">
-                • Resumes in Movies/Series
-              </span>
-            </div>
-          )}
-
           {isExperimentalCategory && (() => {
             const isPaused = Boolean(libraryStatus?.paused || libraryStatus?.status === 'paused');
             const isIndexing = !isPaused && Boolean(libraryStatus?.scanning || libraryStatus?.status === 'scanning');
