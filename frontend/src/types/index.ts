@@ -201,6 +201,7 @@ export interface AuthStatus {
   dc_id?: number | null;
   session_string?: string | null;
   error?: string | null;
+  relogin_required?: boolean;
 }
 
 export interface DeviceAuthStatus {

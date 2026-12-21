@@ -52,6 +52,7 @@ const MainLayout: React.FC = () => {
   const [isDeviceGateOpen, setIsDeviceGateOpen] = useState(false);
   const [bootProgress, setBootProgress] = useState(18);
   const firstLaunchPromptedRef = React.useRef(false);
+  const reloginPromptedRef = React.useRef(false);
   const hasWorkspaceAccess = isLocalNoAuth;
 
   useEffect(() => {
@@ -59,7 +60,12 @@ const MainLayout: React.FC = () => {
       firstLaunchPromptedRef.current = true;
       setAuthModalOpen(true);
     }
-  }, [hasWorkspaceAccess, authStatus, setAuthModalOpen]);
+    // Re-open auth modal when backend signals relogin_required (session revoked elsewhere)
+    if (!isLocalNoAuth && authStatus && !authStatus.authenticated && authStatus.relogin_required && !reloginPromptedRef.current) {
+      reloginPromptedRef.current = true;
+      setAuthModalOpen(true);
+    }
+  }, [hasWorkspaceAccess, isLocalNoAuth, authStatus, setAuthModalOpen]);
 
   useEffect(() => {
     if (!isAuthLoading) return;
