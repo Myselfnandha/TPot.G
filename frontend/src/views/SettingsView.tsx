@@ -10,6 +10,7 @@ import {
 } from '@/services/api';
 import { ErrorStateBanner, type ContextualErrorInfo } from '@/components/ErrorStateBanner';
 import { readStorage, writeStorage } from '@/lib/clipboard';
+import { formatBytes } from '@/lib/formatters';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Slider } from '@/components/ui/slider';
@@ -462,13 +463,6 @@ export const SettingsView: React.FC = () => {
       default:
         return method || 'install method unknown';
     }
-  };
-
-  const formatUpdateBytes = (bytes?: number | null) => {
-    if (!bytes || bytes <= 0) return 'Unknown size';
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   };
 
   useEffect(() => {
@@ -1710,7 +1704,7 @@ export const SettingsView: React.FC = () => {
                       {(updateInfo.asset?.name || updateInfo.asset_name) && (
                         <div className="text-xs font-mono text-foreground/80">
                           Asset: <span className="text-foreground">{updateInfo.asset?.name || updateInfo.asset_name}</span>{' '}
-                          ({formatUpdateBytes(updateInfo.asset?.size ?? updateInfo.asset_size)})
+                          ({formatBytes(updateInfo.asset?.size ?? updateInfo.asset_size ?? 0, 1)})
                         </div>
                       )}
                     </div>

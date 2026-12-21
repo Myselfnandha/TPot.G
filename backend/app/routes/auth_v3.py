@@ -227,7 +227,7 @@ async def get_me(principal: Principal = Depends(get_current_principal)):
     )
 
 
-# ------------------ Passkey Routes ------------------
+# Passkey routes
 
 @router.post("/passkey/register-options")
 async def passkey_register_options(

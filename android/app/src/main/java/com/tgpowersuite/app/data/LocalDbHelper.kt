@@ -245,7 +245,6 @@ class LocalDbHelper(context: Context) :
         )
     }
 
-    // --- Continue Watching ---
 
     fun upsertContinueWatching(
         chatId: Long,
@@ -308,7 +307,6 @@ class LocalDbHelper(context: Context) :
         )
     }
 
-    // --- Transfer History ---
 
     fun insertTransfer(
         kind: String,
@@ -370,7 +368,6 @@ class LocalDbHelper(context: Context) :
         writableDatabase.delete(TABLE_TRANSFER_HISTORY, null, null)
     }
 
-    // --- Watchlist Rules ---
 
     fun insertWatchlistRule(
         chatId: Long,
@@ -428,7 +425,6 @@ class LocalDbHelper(context: Context) :
         writableDatabase.delete(TABLE_WATCHLIST_RULES, "id = ?", arrayOf(ruleId.toString()))
     }
 
-    // --- Sniffer Detections ---
 
     fun insertDetectionIfNew(
         ruleId: Long,
@@ -646,7 +642,6 @@ class LocalDbHelper(context: Context) :
         }
     }
 
-    // --- Library Read-Cache (synced from Backend /api/library) ---
 
     fun replaceLibraryCache(
         items: List<BackendLibraryItem>,

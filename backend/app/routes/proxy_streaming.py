@@ -465,11 +465,6 @@ async def handle_proxy_download(
 
     t_admission = time.monotonic()
 
-    """
-    Streaming proxy endpoint that fetches data dynamically from Telegram MTProto
-    and pipes it directly to the client (VLC, browser, or download manager).
-    Supports HTTP Range requests (seeking/resuming) and real-time caching.
-    """
     # Resolve Tenant Context if v3 session or Playback Grant is present
     from app.auth import _get_verified_principal
     principal = _get_verified_principal(request)

@@ -1139,7 +1139,7 @@ class ApiService {
     return this.request<PlaybackDiagnosticsResponse>('/api/system/playback-diagnostics');
   }
 
-  // ==================== TPot.G v3.0 Multi-Tenant API ====================
+  // v3.0 multi-tenant API
 
   async v3Register(payload: {
     username: string;

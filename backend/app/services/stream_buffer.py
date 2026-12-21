@@ -30,12 +30,8 @@ class StreamSlidingBuffer:
 
     @staticmethod
     def _canonical_cid(chat_id: Union[str, int]) -> str:
-        s = str(chat_id)
-        if s.startswith("-100") and len(s) > 4 and s[4:].isdigit() and not s[4:].startswith("0"):
-            return s[4:]
-        if s.startswith("-") and len(s) > 1 and s[1:].isdigit() and not s[1:].startswith("0"):
-            return s[1:]
-        return s
+        from app.security_utils import canonical_chat_id
+        return canonical_chat_id(chat_id)
 
     @classmethod
     def _clean_tenant_id(cls, tenant_id: Any = None, client: Any = None) -> Optional[str]:

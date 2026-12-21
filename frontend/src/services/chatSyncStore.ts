@@ -1089,7 +1089,7 @@ class ChatSyncStore {
     }
   }
 
-  // ---- Dialog List Delta Engine (no full array broadcast/refetch on hot path) ----
+  // Dialog list delta engine
 
   setDialogs(list: ChatItem[], fetchStartedAt?: number): void {
     const incoming = Array.isArray(list) ? list : [];

@@ -569,7 +569,7 @@ export interface SystemNetworkInfo {
 
 export type ThemeType = 'cyber-emerald' | 'crimson-neon' | 'dark' | 'light';
 
-// ==================== TPot.G v3.0 Multi-Tenant Types ====================
+// v3.0 multi-tenant types
 
 export interface V3UserProfile {
   user_id: string;

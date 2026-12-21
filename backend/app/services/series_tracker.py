@@ -584,12 +584,6 @@ def _extract_video_metadata(message: Any) -> Tuple[bool, str, int, int, int, int
     return is_vid, fname, size, width, height, duration, caption
 
 
-def _is_video_message(message: Any) -> Tuple[bool, str, int, int, int]:
-    """Backward-compatible wrapper returning `(is_video, filename, file_size, width, height)`."""
-    is_vid, fname, size, width, height, _, _ = _extract_video_metadata(message)
-    return is_vid, fname, size, width, height
-
-
 @dataclass
 class PendingCandidate:
     rule_id: str

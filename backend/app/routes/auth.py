@@ -545,12 +545,9 @@ async def logout_secondary():
     return await TelegramClientManager.logout_secondary()
 
 
-# ------------------------------------------------------------------
-# Multi-Account Turbo: Add Another Account & Slot Management
-# ------------------------------------------------------------------
+# Multi-account turbo slot management
 @router.get("/turbo/accounts", dependencies=[Depends(verify_admin_auth)])
 async def list_turbo_accounts():
-    """Returns all logged-in accounts (Primary + Additional Turbo accounts)."""
     accounts = await TelegramClientManager.get_all_logged_in_accounts()
     turbo_accounts = [a for a in accounts if int(a.get("slot", 1)) >= 2]
     primary_ok = any(int(a.get("slot", 0)) == 1 for a in accounts)

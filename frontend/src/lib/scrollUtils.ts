@@ -65,28 +65,3 @@ export const scrollRightSideToTop = (smooth = true) => {
     }
   }
 };
-
-/**
- * Scrolls the right-side files catalog by a specific delta (in pixels).
- * Forwards overscroll wheel events from sidebar panels to the files catalog.
- */
-export const scrollRightSide = (delta: number) => {
-  if (typeof window === 'undefined' || typeof document === 'undefined') return;
-
-  const filesCatalog = document.getElementById('cinema-files-catalog');
-  if (filesCatalog && filesCatalog.scrollHeight > filesCatalog.clientHeight) {
-    filesCatalog.scrollTop += delta;
-    return;
-  }
-
-  const mainEl = document.querySelector('main');
-  const isMainScrollable =
-    mainEl &&
-    (window.getComputedStyle(mainEl).overflowY === 'auto' ||
-      window.getComputedStyle(mainEl).overflowY === 'scroll') &&
-    mainEl.scrollHeight > mainEl.clientHeight;
-
-  if (isMainScrollable && mainEl) {
-    mainEl.scrollTop += delta;
-  }
-};

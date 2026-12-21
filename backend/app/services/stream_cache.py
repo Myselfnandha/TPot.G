@@ -72,12 +72,8 @@ class StreamCacheManager:
 
     @staticmethod
     def _canonical_cid(chat_id: Union[str, int]) -> str:
-        s = str(chat_id)
-        if s.startswith("-100") and len(s) > 4 and s[4:].isdigit() and not s[4:].startswith("0"):
-            return s[4:]
-        if s.startswith("-") and len(s) > 1 and s[1:].isdigit() and not s[1:].startswith("0"):
-            return s[1:]
-        return s
+        from app.security_utils import canonical_chat_id
+        return canonical_chat_id(chat_id)
 
     @classmethod
     def _cid_candidates(cls, chat_id: Union[str, int]) -> List[str]:
@@ -102,9 +98,8 @@ class StreamCacheManager:
 
     @staticmethod
     def _sanitize_id(val: Union[str, int]) -> str:
-        s = str(val).strip()
-        cleaned = re.sub(r'[^a-zA-Z0-9_-]', '_', s)
-        return cleaned or "default"
+        from app.security_utils import sanitize_safe_id
+        return sanitize_safe_id(val)
 
     def _get_cache_key(self, chat_id: str, message_id: int, user_id: Optional[Union[uuid.UUID, str]] = None) -> str:
         clean_cid = self._sanitize_id(chat_id)

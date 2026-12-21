@@ -180,14 +180,9 @@ async def _custom_direct_init(self, *args, **kwargs):
 
 td._DirectDownloadIter._init = _custom_direct_init
 
-# 3. Patch _iter_download to avoid Telethon bug checking 'offset % limit == 0' against chunk counts
-_orig_iter_download = td.DownloadMethods._iter_download
-
-# 4. Patch Connection._recv_loop to safely handle GeneratorExit under Python 3.12-3.14
+# Patch Connection._recv_loop to handle GeneratorExit under Python 3.12-3.14
 from telethon.network.connection.connection import Connection
 from telethon.errors import InvalidChecksumError, InvalidBufferError
-
-_orig_conn_recv_loop = Connection._recv_loop
 
 async def _safe_conn_recv_loop(self):
     """
@@ -247,8 +242,6 @@ async def _safe_handle_gzip_packed(self, message):
 MTProtoSender._handle_gzip_packed = _safe_handle_gzip_packed
 
 from telethon import helpers
-
-_orig_conn_disconnect = Connection.disconnect
 
 async def _safe_conn_disconnect(self):
     """

@@ -47,22 +47,6 @@ export function writeStorage(key: string, value: string): void {
   }
 }
 
-export function readSessionStorage(key: string, fallback = ''): string {
-  try {
-    return sessionStorage.getItem(key) ?? fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-export function writeSessionStorage(key: string, value: string): void {
-  try {
-    sessionStorage.setItem(key, value);
-  } catch {
-    // Ignore quota or private-mode errors
-  }
-}
-
 export function readJsonStorage<T>(
   key: string,
   fallback: T,

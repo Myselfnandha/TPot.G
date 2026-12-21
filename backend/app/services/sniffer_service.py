@@ -29,9 +29,6 @@ from app.services.rate_governor import rate_governor
 
 logger = logging.getLogger("sniffer_service")
 
-# ────────────────────────────────────────────────────────
-#  Notification Helper
-# ────────────────────────────────────────────────────────
 _last_notif_time: Dict[str, float] = {}
 NOTIFICATION_DEBOUNCE_SECS = 8.0
 
@@ -84,9 +81,6 @@ async def safe_reply(event, text: str, buttons=None):
         return None
 
 
-# ────────────────────────────────────────────────────────
-#  Filename Cleaning & Formatting (Scrapes Watermarks, Channels & URLs)
-# ────────────────────────────────────────────────────────
 _WATERMARK_WORDS = [
     'tamilmovoo', 'tamildbox', 'tamilblasters', 'tamilmv', '1tamilmv',
     'tamilyogi', 'moviesda', 'bollyflix', 'katmovie', 'vegamovies',

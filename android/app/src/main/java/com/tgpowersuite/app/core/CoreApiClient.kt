@@ -645,9 +645,6 @@ class CoreApiClient(
     private fun encodeQuery(value: String): String =
         URLEncoder.encode(value, StandardCharsets.UTF_8.name())
 
-    internal fun JSONObject.optNullableString(key: String): String? =
-        if (!has(key) || isNull(key)) null else optString(key).takeIf { it.isNotEmpty() }
-
     internal fun JSONObject.optSafeString(key: String, fallback: String): String =
         if (!has(key) || isNull(key)) fallback else optString(key, fallback)
 
@@ -821,8 +818,6 @@ class CoreApiClient(
                 is String -> rawDate.toLongOrNull() ?: 0L
                 else -> obj.optLong("date_epoch", 0L)
             }
-            fun optNullStr(k: String): String? =
-                if (!obj.has(k) || obj.isNull(k)) null else obj.optString(k).takeIf { it.isNotEmpty() }
             fun optNullInt(k: String): Int? =
                 if (!obj.has(k) || obj.isNull(k)) null else obj.optInt(k)
 
@@ -830,21 +825,21 @@ class CoreApiClient(
                 chatId = chatId,
                 chatTitle = obj.optString("chat_title", "").ifBlank { "Chat $chatId" },
                 messageId = messageId,
-                documentId = optNullStr("document_id"),
+                documentId = obj.optNullableString("document_id"),
                 filename = filename,
                 title = title,
                 sizeBytes = sizeBytes,
                 durationSecs = durationSecs,
                 width = obj.optInt("width", 0),
                 height = obj.optInt("height", 0),
-                resolution = optNullStr("resolution"),
+                resolution = obj.optNullableString("resolution"),
                 isSeries = obj.optBoolean("is_series", false),
-                seriesName = optNullStr("series_name"),
+                seriesName = obj.optNullableString("series_name"),
                 season = optNullInt("season"),
                 episode = optNullInt("episode"),
                 hasThumb = obj.optBoolean("has_thumb", false),
-                thumbUrl = optNullStr("thumb_url"),
-                streamUrl = optNullStr("stream_url"),
+                thumbUrl = obj.optNullableString("thumb_url"),
+                streamUrl = obj.optNullableString("stream_url"),
                 mimeType = obj.optString("mime_type", "video/mp4").ifBlank { "video/mp4" },
                 dateEpochSecs = dateEpoch,
                 sourceCount = obj.optInt("source_count", 1).coerceAtLeast(1),
@@ -852,3 +847,6 @@ class CoreApiClient(
         }
     }
 }
+
+internal fun JSONObject.optNullableString(key: String): String? =
+    if (!has(key) || isNull(key)) null else optString(key).takeIf { it.isNotEmpty() }

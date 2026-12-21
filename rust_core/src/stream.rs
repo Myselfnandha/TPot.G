@@ -173,7 +173,6 @@ impl ChunkRingCache {
 type AuthedDcKey = (String, usize, i32, bool);
 pub type DcAuthKey = (String, usize, i32);
 type AccountSemaphoreMap = HashMap<(String, usize), Arc<Semaphore>>;
-type AuthLockMap = HashMap<AuthedDcKey, Arc<tokio::sync::Mutex<()>>>;
 
 #[derive(Clone, Debug)]
 enum DcAuthState {
@@ -242,7 +241,6 @@ pub struct StreamEngine {
     pacer: Arc<AntiBanPacer>,
     authed_dcs: Arc<RwLock<std::collections::HashSet<AuthedDcKey>>>,
     dc_auth_states: Arc<RwLock<HashMap<DcAuthKey, DcAuthState>>>,
-    auth_locks: Arc<RwLock<AuthLockMap>>,
     in_flight: Arc<tokio::sync::Mutex<InFlightMap>>,
     session_generations: Arc<RwLock<SessionGenMap>>,
 }
@@ -268,7 +266,6 @@ impl StreamEngine {
             pacer,
             authed_dcs: Arc::new(RwLock::new(std::collections::HashSet::new())),
             dc_auth_states: Arc::new(RwLock::new(HashMap::new())),
-            auth_locks: Arc::new(RwLock::new(HashMap::new())),
             in_flight: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             session_generations: Arc::new(RwLock::new(HashMap::new())),
         }
@@ -283,24 +280,6 @@ impl StreamEngine {
             .take_while(|c| c.is_ascii_digit())
             .collect();
         num_str.parse::<u64>().ok()
-    }
-
-    #[allow(dead_code)]
-    async fn get_auth_lock(&self, key: &AuthedDcKey) -> Arc<tokio::sync::Mutex<()>> {
-        {
-            let map = self.auth_locks.read().await;
-            if let Some(lock) = map.get(key) {
-                return Arc::clone(lock);
-            }
-        }
-        let mut map = self.auth_locks.write().await;
-        if map.len() > 256 {
-            map.retain(|_, v| Arc::strong_count(v) > 1 || v.try_lock().is_err());
-        }
-        Arc::clone(
-            map.entry(key.clone())
-                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
-        )
     }
 
     pub async fn cleanup_account_semaphores(&self, tenant_id: &str, account_idx: Option<usize>) {
@@ -1079,7 +1058,6 @@ impl StreamEngine {
             pacer: Arc::clone(&self.pacer),
             authed_dcs: Arc::clone(&self.authed_dcs),
             dc_auth_states: Arc::clone(&self.dc_auth_states),
-            auth_locks: Arc::clone(&self.auth_locks),
             in_flight: Arc::clone(&self.in_flight),
             session_generations: Arc::clone(&self.session_generations),
         }

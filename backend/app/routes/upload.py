@@ -643,9 +643,7 @@ async def batch_clear_completed(request: Request):
     return {"status": "success", "count": count, "action": "cleared_completed"}
 
 
-# ==========================================================================
-# Auto-Directory Watcher & FloodWait Rate Governor REST Endpoints
-# ==========================================================================
+# Folder watcher and FloodWait rate governor
 
 from app.services.folder_watcher import folder_watcher
 from app.services.rate_governor import rate_governor
@@ -660,13 +658,11 @@ class WatcherConfigRequest(BaseModel):
 
 @router.get("/watcher/status", dependencies=[Depends(verify_admin_auth)])
 async def get_watcher_status():
-    """Returns directory watcher status, watch path, and sync count."""
     return folder_watcher.get_status()
 
 
 @router.post("/watcher/config", dependencies=[Depends(verify_admin_auth)])
 async def update_watcher_config(payload: WatcherConfigRequest):
-    """Updates directory watcher configuration and toggle."""
     try:
         res = await folder_watcher.update_config_async(
             enabled=payload.enabled,
@@ -681,13 +677,11 @@ async def update_watcher_config(payload: WatcherConfigRequest):
 
 @router.post("/watcher/scan_now", dependencies=[Depends(verify_admin_auth)])
 async def trigger_watcher_scan():
-    """Manually triggers an immediate scan of the watched directory."""
     enqueued = await folder_watcher.scan_directory()
     return {"status": "success", "enqueued_count": len(enqueued), "files": enqueued}
 
 
 @router.get("/governor/status", dependencies=[Depends(verify_auth)])
 async def get_governor_status():
-    """Returns current FloodWait rate governor cooldown status and ticker."""
     return rate_governor.get_status()
 
