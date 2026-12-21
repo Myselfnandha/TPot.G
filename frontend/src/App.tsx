@@ -8,7 +8,7 @@ import { DeviceAuthGateModal } from '@/components/DeviceAuthGateModal';
 import { ToastContainer } from '@/components/ToastContainer';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { ErrorStateBanner } from '@/components/ErrorStateBanner';
-import { Loader2, ShieldCheck } from 'lucide-react';
+import { Loader2, ShieldCheck, Lock, QrCode } from 'lucide-react';
 import { api } from '@/services/api';
 
 const ManagementDashboardView = React.lazy(() =>
@@ -220,7 +220,29 @@ const MainLayout: React.FC = () => {
                     <ManagementDashboardView />
                   </div>
                 )}
-                {activeTab === 'cinema' && <CinemaView />}
+                {activeTab === 'cinema' && authStatus?.authenticated && (
+                  <CinemaView />
+                )}
+                {activeTab === 'cinema' && !authStatus?.authenticated && !isAuthLoading && (
+                  <div className="flex-1 min-h-0 h-full flex flex-col items-center justify-center p-8">
+                    <div className="flex flex-col items-center justify-center gap-3 text-center">
+                      <Lock className="w-10 h-10 text-muted-foreground" />
+                      <h3 className="text-sm font-medium text-foreground">Telegram login required</h3>
+                      <p className="text-xs text-muted-foreground max-w-xs">
+                        Sign in to Telegram to view your media library. Cached content is hidden until you authenticate.
+                      </p>
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        onClick={() => setAuthModalOpen(true)}
+                        className="cursor-pointer gap-1.5"
+                      >
+                        <QrCode className="w-4 h-4" />
+                        Connect Telegram
+                      </Button>
+                    </div>
+                  </div>
+                )}
                 {activeTab === 'settings' && (
                   <div className="flex-1 min-h-0 overflow-y-auto cinema-scroll-smooth scrollbar-thin">
                     <SettingsView />
