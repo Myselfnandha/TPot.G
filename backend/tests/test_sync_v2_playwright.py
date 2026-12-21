@@ -354,12 +354,12 @@ def test_sync_v2_e2e_browser_workflows(staging_env):
         assert dock.get_by_text("Optimistic Sync Check").count() == 1
 
         # 4. Rapid Chat Switching Race Guard: real server-side 600ms Alpha latency while switching immediately to Beta
-        dock.get_by_role("button", name="Back to Telegram Chats").click()
+        dock.get_by_role("button", name="All Telegram Chats").click()
         dock.get_by_text("Beta Fast Channel").first.wait_for(timeout=10000)
 
         tg.alpha_delay_s = 0.6
         dock.get_by_text("Alpha Sync Peer").first.click()
-        dock.get_by_role("button", name="Back to Telegram Chats").click()
+        dock.get_by_role("button", name="All Telegram Chats").click()
         dock.get_by_text("Beta Fast Channel").first.click()
         dock.get_by_text("Beta Msg #24").first.wait_for(timeout=10000)
         page.wait_for_timeout(800)
@@ -368,7 +368,7 @@ def test_sync_v2_e2e_browser_workflows(staging_env):
         tg.alpha_delay_s = 0.0
 
         # 5. Return to Alpha (older scrollback preserved!) & simulate network drop/reconnect burst recovery
-        dock.get_by_role("button", name="Back to Telegram Chats").click()
+        dock.get_by_role("button", name="All Telegram Chats").click()
         dock.get_by_text("Alpha Sync Peer").first.click()
         dock.get_by_text("Beta Msg #24").wait_for(state="detached", timeout=5000)
         dock.get_by_text("Alpha Msg #21").first.wait_for(timeout=10000)
@@ -391,7 +391,7 @@ def test_sync_v2_e2e_browser_workflows(staging_env):
         assert dock.get_by_text("Alpha Msg #21").first.is_visible()
 
         # 6. Idle efficiency check: return to chat list (chat closed) -> ZERO polling HTTP requests over 3s!
-        dock.get_by_role("button", name="Back to Telegram Chats").click()
+        dock.get_by_role("button", name="All Telegram Chats").click()
         dock.get_by_text("Beta Fast Channel").first.wait_for(timeout=5000)
         idle_requests: list[str] = []
         page.on("request", lambda req: idle_requests.append(req.url) if "/messages" in req.url or "/reconcile" in req.url else None)
@@ -498,7 +498,7 @@ def test_sync_v2_adversarial_ui_protocols_and_latency(staging_env):
         dock.locator('[data-testid="sync-health-dot"][data-sync-health="live"]').wait_for(timeout=10000)
 
         # 4. Stale dialog snapshot vs newer dialog delta: navigate to chat list, start slow refresh, then push newer unread delta
-        dock.get_by_role("button", name="Back to Telegram Chats").click()
+        dock.get_by_role("button", name="All Telegram Chats").click()
         dock.get_by_text("Beta Fast Channel").first.wait_for(timeout=5000)
         beta_btn = dock.locator("button", has_text="Beta Fast Channel").first
         tg.dialogs_delay_s = 0.6
