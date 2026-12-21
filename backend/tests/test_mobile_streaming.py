@@ -95,6 +95,8 @@ async def test_api_mobile_info_endpoint(monkeypatch):
 @pytest.mark.asyncio
 async def test_allowed_hosts_allows_configured_and_rejects_unknown(monkeypatch):
     import app.config as cfg
+    monkeypatch.setattr(cfg, "HOST", "127.0.0.1")
+    monkeypatch.setattr(cfg, "BEHIND_REVERSE_PROXY", False)
     monkeypatch.setattr(cfg, "ALLOWED_HOSTS", ["my-nas.local"])
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://127.0.0.1:8088") as ac:

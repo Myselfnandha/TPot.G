@@ -2712,7 +2712,6 @@ class SeriesTrackerService:
             global_hits = 0
             last_error: Optional[str] = None
             flood_hit = False
-            cooldown_remaining: Optional[float] = None
             try:
                 my_id = await self._get_my_id(active_client, user_id)
                 try:
@@ -2720,7 +2719,6 @@ class SeriesTrackerService:
                 except errors.FloodWaitError as fw:
                     flood_hit = True
                     wait_s = max(1, int(getattr(fw, "seconds", 10) or 10))
-                    cooldown_remaining = max(0.0, self._flood_wait_until_by_user.get(user_id, 0.0) - time.monotonic())
                     last_error = f"FloodWait ({wait_s}s)"
                     targets = []
                 batch_groups: Dict[Tuple[str, str, int, int, int], List[PendingCandidate]] = {}
@@ -2743,7 +2741,7 @@ class SeriesTrackerService:
                     except errors.FloodWaitError as fw:
                         flood_hit = True
                         wait_s = max(1, int(getattr(fw, "seconds", 10) or 10))
-                        cooldown_remaining = self._record_flood_wait(user_id, fw, context="scan")
+                        self._record_flood_wait(user_id, fw, context="scan")
                         last_error = f"FloodWait ({wait_s}s)"
                         break
                     except Exception as e:
@@ -2780,10 +2778,6 @@ class SeriesTrackerService:
                     )
                     if time.monotonic() < self._flood_wait_until_by_user.get(user_id, 0.0):
                         flood_hit = True
-                        cooldown_remaining = max(
-                            0.0,
-                            self._flood_wait_until_by_user.get(user_id, 0.0) - time.monotonic(),
-                        )
                         last_error = last_error or "FloodWait (global search)"
 
                 if not flood_hit:
