@@ -57,6 +57,7 @@ export const AuthModal: React.FC = () => {
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const approveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const qrStartInFlightRef = useRef(false);
+  const qrAutoRefreshRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const modalOpenRef = useRef(isAuthModalOpen);
   useEffect(() => {
     modalOpenRef.current = isAuthModalOpen;
@@ -117,6 +118,10 @@ export const AuthModal: React.FC = () => {
     if (approveTimerRef.current) {
       clearTimeout(approveTimerRef.current);
       approveTimerRef.current = null;
+    }
+    if (qrAutoRefreshRef.current) {
+      clearTimeout(qrAutoRefreshRef.current);
+      qrAutoRefreshRef.current = null;
     }
   }, []);
 
@@ -211,6 +216,14 @@ export const AuthModal: React.FC = () => {
           clearQrTimer();
           setQrScanned(false);
           setQrExpired(true);
+          // Auto-refresh QR code after a short delay instead of requiring manual click
+          if (modalOpenRef.current && loginMethod === 'qr' && !authStatus?.authenticated && !qrStartInFlightRef.current) {
+            qrAutoRefreshRef.current = setTimeout(async () => {
+              if (modalOpenRef.current && loginMethod === 'qr' && !authStatus?.authenticated) {
+                await handleStartQr();
+              }
+            }, 1500);
+          }
         } else if (res.status === 'error') {
           clearQrTimer();
           setQrScanned(false);
