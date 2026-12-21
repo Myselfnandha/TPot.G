@@ -134,7 +134,10 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
   const timelineRef = useRef<HTMLDivElement>(null);
   const isDraggingTimeline = useRef(false);
 
-  const isMkvContainer = Boolean(video.is_mkv) || /\.(mkv|avi|ts|flv|wmv|vob)$/i.test(video.filename);
+  const isMkvContainer =
+    Boolean(video.is_mkv) ||
+    /\.(mkv|avi|ts|flv|wmv|vob)$/i.test(video.filename) ||
+    /\.(mkv|matroska|webm|avi|ts|flv|wmv|vob|divx|xvid|ogv)$/i.test(String(video.mime_type || ''));
   const resumeTargetSec = video.playback_seconds || (video as any)?.last_position_seconds || 0;
   const isMobile = typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
   const isRemote =
@@ -393,6 +396,10 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
 
     if (!v) return;
 
+    // Capture the active stream type at watchdog arm time so the diagnostic
+    // always reflects what was actually connecting, not a later effect update.
+    const watchdogUseTransmux = useTransmux;
+
     connectWatchdogRef.current = setTimeout(() => {
       connectWatchdogRef.current = null;
       const cur = videoRef.current;
@@ -405,7 +412,7 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
       } else {
         setPlaybackState('failed');
         setPlaybackError('Timed out connecting to stream. Retry or open in VLC.');
-        setDiagnosticDetail(`Connection timeout after 3 attempts (${resumeStateRef.current.useTransmux ? 'Live Transmux' : 'Direct Range'})`);
+        setDiagnosticDetail(`Connection timeout after 3 attempts (${watchdogUseTransmux ? 'Live Transmux' : 'Direct Range'})`);
       }
     }, 25000);
 
@@ -479,8 +486,15 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
     };
   }, [clearBufferingTimers]);
 
+  // Track an in-flight progress sync so rapid seeks don't race / write out-of-order
+  const progressAbortRef = useRef<AbortController | null>(null);
+  const abortProgressSync = useCallback(() => {
+    progressAbortRef.current?.abort();
+    progressAbortRef.current = null;
+  }, []);
+
   const syncProgress = useCallback(
-    (seconds: number, keepalive: boolean = false) => {
+    async (seconds: number, keepalive: boolean = false) => {
       if (seconds <= 0) return;
       const dur = duration > 0 ? duration : 0;
       const fileSize = video.size || video.file_size || 0;
@@ -488,8 +502,12 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
       const approxBytes = Math.floor(ratio * fileSize);
       const chunkIdx = Math.floor(approxBytes / (512 * 1024));
 
-      api
-        .updatePlaybackProgress(
+      abortProgressSync();
+      const controller = new AbortController();
+      progressAbortRef.current = controller;
+
+      try {
+        await api.updatePlaybackProgress(
           {
             chat_id: video.chat_id,
             message_id: video.message_id,
@@ -501,11 +519,16 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
             last_chunk_index: chunkIdx,
             last_byte_offset: approxBytes,
           },
-          keepalive
-        )
-        .catch(() => {});
+          keepalive,
+          { signal: controller.signal }
+        );
+      } catch {
+        // Ignore aborted / failed progress updates — fire-and-forget
+      } finally {
+        if (progressAbortRef.current === controller) progressAbortRef.current = null;
+      }
     },
-    [video, duration]
+    [video, duration, abortProgressSync]
   );
 
   const syncProgressRef = useRef(syncProgress);
@@ -591,9 +614,6 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
 
   const handleCanPlay = () => {
     clearBufferingTimers();
-    if (!initialSeekDone.current && resumeTargetSec > 5) {
-      attemptResume();
-    }
     const v = videoRef.current;
     if (v && v.paused && !playbackError && playbackState !== 'paused') {
       v.play().catch((err) => {
@@ -781,8 +801,9 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
       seekRequestIdRef.current += 1;
       const reqId = seekRequestIdRef.current;
       pendingSeekTargetRef.current = bounded;
-      setCurrentTimeSec(bounded);
       setSeekingToSec(Math.floor(bounded));
+      // Do not jump displayed time here — it is confirmed in applySeek / handleSeeked
+      // once the video element actually seeks, preventing an unreached-position UI.
 
       if (seekDebounceRef.current) clearTimeout(seekDebounceRef.current);
       const applySeek = () => {
@@ -804,12 +825,14 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
             }
           }
           if (isWithinBuffered) {
+            setCurrentTimeSec(target);
             v.currentTime = relTarget;
             v.play().catch(() => {});
           } else {
             const nextStart = Math.max(0, Math.floor(target));
             if (nextStart === transmuxSeekSec) {
               if (v.readyState >= 1) {
+                setCurrentTimeSec(nextStart);
                 v.currentTime = 0;
                 v.play().catch(() => {});
                 setSeekingToSec(null);
@@ -817,13 +840,14 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
                 setRecoveryNonce((n) => n + 1);
               }
             } else {
-              setTransmuxSeekSec(nextStart);
               setCurrentTimeSec(nextStart);
+              setTransmuxSeekSec(nextStart);
             }
           }
           return;
         }
 
+        setCurrentTimeSec(target);
         v.currentTime = target;
         v.play().catch(() => {});
       };
@@ -1391,6 +1415,7 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
         clearTimeout(connectWatchdogRef.current);
         connectWatchdogRef.current = null;
       }
+      abortProgressSync();
       flushProgress();
       if (v) {
         try {

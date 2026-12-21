@@ -751,13 +751,15 @@ class ApiService {
       last_chunk_index?: number;
       last_byte_offset?: number;
     },
-    keepalive: boolean = false
+    keepalive: boolean = false,
+    opts?: { signal?: AbortSignal }
   ): Promise<any> {
     return this.request('/api/media/playback_progress', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
       keepalive,
+      signal: opts?.signal,
     });
   }
 
