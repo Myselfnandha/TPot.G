@@ -8,6 +8,7 @@ import { DeviceAuthGateModal } from '@/components/DeviceAuthGateModal';
 import { ToastContainer } from '@/components/ToastContainer';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { ErrorStateBanner } from '@/components/ErrorStateBanner';
+import { Button } from '@/components/ui/button';
 import { Loader2, ShieldCheck, Lock, QrCode, WifiOff, RefreshCw } from 'lucide-react';
 import { api } from '@/services/api';
 
@@ -240,7 +241,7 @@ const MainLayout: React.FC = () => {
                         Sign in to Telegram to view your media library. Cached content is hidden until you authenticate.
                       </p>
                       <Button
-                        variant="primary"
+                        variant="default"
                         size="sm"
                         onClick={() => setAuthModalOpen(true)}
                         className="cursor-pointer gap-1.5"

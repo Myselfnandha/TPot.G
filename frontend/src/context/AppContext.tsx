@@ -794,6 +794,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       removeToast,
       uploadQueue,
       setUploadQueue,
+      selectedChat,
+      setSelectedChat,
     }),
     [
       activeTab,
