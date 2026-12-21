@@ -48,6 +48,8 @@ interface AppContextValue {
   setSelectedChat: (chat: ChatItem) => void;
   telemetry?: TelemetryStats | null;
   isSocketConnected: boolean;
+  isBackendConnected: boolean;
+  setIsBackendConnected: (connected: boolean) => void;
   floodWait: { active: boolean; seconds: number; message?: string } | null;
   theme: ThemeType;
   setTheme: (theme: ThemeType) => void;
@@ -483,6 +485,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [isAuthLoading, setIsAuthLoading] = useState(true);
   const [authError, setAuthError] = useState<ContextualErrorInfo | null>(null);
   const wasUnauthedRef = useRef(false);
+  const [isBackendConnected, setIsBackendConnected] = useState<boolean>(true);
+  const backendProbeTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const refreshAuth = useCallback(async () => {
     try {
@@ -633,6 +637,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
     });
 
+    // Periodic backend connectivity probe — blocks UI when backend is unreachable
+    const probeBackend = async () => {
+      try {
+        await api.getAuthStatus();
+        setIsBackendConnected(true);
+      } catch {
+        setIsBackendConnected(false);
+      }
+    };
+
+    void probeBackend();
+    const probeTimer = window.setInterval(probeBackend, 5000);
+
     const initTimer = setTimeout(() => {
       void refreshV3UserRef.current();
     }, 0);
@@ -642,6 +659,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (progressFlushTimerRef.current !== null) {
         window.clearTimeout(progressFlushTimerRef.current);
         progressFlushTimerRef.current = null;
+      }
+      if (probeTimer) {
+        window.clearInterval(probeTimer);
       }
       pendingProgress.clear();
       unsubConn();
@@ -761,10 +781,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setMultiTenantModalOpen,
       isAuthLoading,
       authError,
-      selectedChat,
-      setSelectedChat,
       telemetry: null,
       isSocketConnected,
+      isBackendConnected,
+      setIsBackendConnected,
       floodWait,
       theme,
       setTheme,
@@ -794,6 +814,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       selectedChat,
       setSelectedChat,
       isSocketConnected,
+      isBackendConnected,
+      setIsBackendConnected,
       floodWait,
       theme,
       setTheme,

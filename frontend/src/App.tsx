@@ -8,7 +8,7 @@ import { DeviceAuthGateModal } from '@/components/DeviceAuthGateModal';
 import { ToastContainer } from '@/components/ToastContainer';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { ErrorStateBanner } from '@/components/ErrorStateBanner';
-import { Loader2, ShieldCheck, Lock, QrCode } from 'lucide-react';
+import { Loader2, ShieldCheck, Lock, QrCode, WifiOff, RefreshCw } from 'lucide-react';
 import { api } from '@/services/api';
 
 const ManagementDashboardView = React.lazy(() =>
@@ -48,6 +48,8 @@ const MainLayout: React.FC = () => {
     refreshV3User,
     isAuthLoading,
     authError,
+    isBackendConnected,
+    setIsBackendConnected,
   } = useApp();
   const [isDeviceGateOpen, setIsDeviceGateOpen] = useState(false);
   const [bootProgress, setBootProgress] = useState(18);
@@ -259,6 +261,28 @@ const MainLayout: React.FC = () => {
           )}
         </main>
       </div>
+
+      {!isBackendConnected && !isAuthLoading && (
+        <div className="fixed inset-0 z-[100] bg-background flex flex-col items-center justify-center p-6 text-center backdrop-blur-sm">
+          <div className="w-full max-w-md space-y-4 animate-in fade-in">
+            <div className="w-14 h-14 rounded-2xl bg-rose-500/10 border border-rose-500/30 flex items-center justify-center text-rose-500 shadow-lg shadow-rose-500/5">
+              <WifiOff className="w-7 h-7" />
+            </div>
+            <h2 className="text-xl font-bold tracking-tight">Backend Disconnected</h2>
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              TPot.G backend is unreachable. Cached data is hidden until the connection is restored.
+            </p>
+            <button
+              type="button"
+              onClick={() => void api.getAuthStatus().then(() => setIsBackendConnected(true)).catch(() => setIsBackendConnected(false))}
+              className="mt-2 inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-primary text-primary-foreground text-xs font-semibold shadow-md hover:opacity-95 transition-opacity cursor-pointer"
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span>Reconnect</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       <AuthModal />
       <DeviceAuthGateModal
