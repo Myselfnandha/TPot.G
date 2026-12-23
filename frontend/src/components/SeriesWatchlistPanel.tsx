@@ -1064,9 +1064,9 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
           <span>No shows tracked yet. Click &quot;Track Show&quot; or &quot;Track Next&quot; from Cinema Web Series to watch upcoming episodes automatically.</span>
         </div>
       ) : (
-        <div className="pt-2 border-t border-border/40">
+        <div className="pt-2 border-t border-border/40 flex flex-col lg:h-[calc(100vh-220px)] lg:min-h-[420px]">
           <MediaSplitPane
-            fillHeight={false}
+            fillHeight
             leftWidthClassName="lg:w-60 xl:w-72 2xl:w-80"
             resetScrollKey={activeShow?.id ?? null}
             leftHeader={
@@ -1419,7 +1419,7 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
 
                     {/* Episode Grid */}
                     {currentSeason ? (
-                      <MediaCardGrid className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 pt-1">
+                      <MediaCardGrid className="cinema-cross-date-grid pt-1">
                         {currentSeason.episodes.map((det) => {
                           const dateFormatted = formatMediaDate(det.posted_at || det.detected_at || det.updated_at);
                           const statusLabel =
