@@ -126,6 +126,7 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.ui.PlayerView
@@ -265,6 +266,15 @@ fun TvPlayerScreen(
 
         val renderersFactory = DefaultRenderersFactory(context)
             .setEnableDecoderFallback(true)
+            .setMediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
+                val decoders = MediaCodecSelector.DEFAULT.getDecoderInfos(
+                    mimeType,
+                    requiresSecureDecoder,
+                    requiresTunnelingDecoder,
+                )
+                val filtered = decoders.filterNot { it.name.equals("c2.goldfish.hevc.decoder", ignoreCase = true) }
+                filtered.ifEmpty { decoders }
+            }
 
         ExoPlayer.Builder(context, renderersFactory)
             .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -1331,7 +1341,10 @@ private fun formatPlaybackError(error: PlaybackException): String {
         "no_unsupported_type" in lower ||
         "decoder_init_failed" in lower ||
         "decoding_failed" in lower ||
-        "mediacodecvideorenderer" in lower
+        "mediacodecvideorenderer" in lower ||
+        "setsurface()" in lower ||
+        "currently at released state" in lower ||
+        "flush() is valid only" in lower
 
     if (isDecoderError) {
         val resLabel = when {
