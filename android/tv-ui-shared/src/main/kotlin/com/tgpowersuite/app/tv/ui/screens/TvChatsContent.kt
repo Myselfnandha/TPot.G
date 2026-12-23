@@ -83,7 +83,7 @@ fun TvChatsContent(
     var filter by remember { mutableStateOf(TvChatFilter.ALL) }
     var composerText by remember(selectedDialog?.chatId, selectedTopic?.id) { mutableStateOf("") }
 
-    LocalTvBackHandler.current(selectedDialog?.isForum == true && !showTopicPicker) {
+    LocalTvBackHandler.current(selectedDialog?.isForum == true && topics.isNotEmpty() && !showTopicPicker) {
         onBackToTopics()
     }
 
@@ -197,7 +197,7 @@ fun TvChatsContent(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
             } else {
-                if (selectedDialog?.isForum == true) {
+                if (selectedDialog?.isForum == true && topics.isNotEmpty()) {
                     TvActiveTopicBar(
                         selectedTopic = selectedTopic,
                         onBackToTopics = onBackToTopics,

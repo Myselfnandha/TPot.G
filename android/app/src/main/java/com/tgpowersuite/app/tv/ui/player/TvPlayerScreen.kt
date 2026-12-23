@@ -46,6 +46,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -309,6 +310,7 @@ fun TvPlayerScreen(
     val audioFocus = remember { FocusRequester() }
     val subtitlesFocus = remember { FocusRequester() }
     val speedFocus = remember { FocusRequester() }
+    val qualityFocus = remember { FocusRequester() }
     var pendingDialogReturnTarget by remember { mutableStateOf<FocusRequester?>(null) }
 
     fun effectiveDurationMs(): Long {
@@ -819,6 +821,7 @@ fun TvPlayerScreen(
                                 },
                             compact = true,
                         )
+                        val hasQualityButton = extractTracks(tracksSnapshot, C.TRACK_TYPE_VIDEO).size > 1
                         TvSecondaryButton(
                             label = "${playbackSpeed}x",
                             icon = Icons.Rounded.Speed,
@@ -833,15 +836,28 @@ fun TvPlayerScreen(
                                     up = seekbarFocus
                                     down = speedFocus
                                     left = subtitlesFocus
-                                    right = speedFocus
+                                    right = if (hasQualityButton) qualityFocus else speedFocus
                                 },
                             compact = true,
                         )
-                        if (extractTracks(tracksSnapshot, C.TRACK_TYPE_VIDEO).size > 1) {
-                            TvSecondaryButton("Quality", {
-                                hudInteractionTick++
-                                showQuality = true
-                            }, compact = true)
+                        if (hasQualityButton) {
+                            TvSecondaryButton(
+                                label = "Quality",
+                                onClick = {
+                                    hudInteractionTick++
+                                    pendingDialogReturnTarget = qualityFocus
+                                    showQuality = true
+                                },
+                                modifier = Modifier
+                                    .focusRequester(qualityFocus)
+                                    .focusProperties {
+                                        up = seekbarFocus
+                                        down = qualityFocus
+                                        left = speedFocus
+                                        right = qualityFocus
+                                    },
+                                compact = true,
+                            )
                         }
                     }
                 }
@@ -950,6 +966,9 @@ private fun formatLangPrefName(rawLang: String?): String? {
         ?: clean.uppercase(Locale.US)
 }
 
+private val DTS_LABEL_REGEX = Regex("""\bdts\b""")
+private val HDR_LABEL_REGEX = Regex("""\bhdr\b""")
+
 private fun extractAudioBadges(fmt: androidx.media3.common.Format): List<TrackBadge> {
     val mime = fmt.sampleMimeType?.lowercase(Locale.ROOT).orEmpty()
     val codecs = fmt.codecs?.lowercase(Locale.ROOT).orEmpty()
@@ -968,18 +987,19 @@ private fun extractAudioBadges(fmt: androidx.media3.common.Format): List<TrackBa
             "truehd" in labelLower ||
             "true-hd" in labelLower -> TrackBadge("TrueHD", TrackBadgeTone.LOSSLESS)
 
+        mime == "audio/vnd.dts.hd;profile=lbr" ||
+            "dtse" in codecs -> TrackBadge("DTS", TrackBadgeTone.CODEC)
+
         mime == "audio/vnd.dts.hd" ||
-            mime == "audio/vnd.dts.hd;profile=lbr" ||
             "dts-hd" in labelLower ||
             "dtshd" in labelLower ||
             "dts-ma" in labelLower ||
             "dtsh" in codecs ||
-            "dtsl" in codecs ||
-            "dtse" in codecs -> TrackBadge("DTS-HD", TrackBadgeTone.LOSSLESS)
+            "dtsl" in codecs -> TrackBadge("DTS-HD", TrackBadgeTone.LOSSLESS)
 
         mime == "audio/vnd.dts" ||
             "dtsc" in codecs ||
-            "dts" in labelLower -> TrackBadge("DTS", TrackBadgeTone.CODEC)
+            DTS_LABEL_REGEX.containsMatchIn(labelLower) -> TrackBadge("DTS", TrackBadgeTone.CODEC)
 
         mime == "audio/eac3" ||
             mime == "audio/eac3-joc" ||
@@ -1035,7 +1055,7 @@ private fun extractVideoBadges(fmt: androidx.media3.common.Format): List<TrackBa
     val colorTransfer = fmt.colorInfo?.colorTransfer
     val isHdr = colorTransfer == C.COLOR_TRANSFER_ST2084 ||
         colorTransfer == C.COLOR_TRANSFER_HLG ||
-        "hdr" in labelLower
+        HDR_LABEL_REGEX.containsMatchIn(labelLower)
 
     return buildList {
         when {
@@ -1153,37 +1173,44 @@ private fun TrackPickerRow(
         tonalElevation = 0.dp,
         border = BorderStroke(width = borderWidth, color = borderColor),
     ) {
-        Row(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (selected) {
-                Icon(
-                    imageVector = Icons.Rounded.Check,
-                    contentDescription = "Selected",
-                    tint = p.accentBright,
-                    modifier = Modifier.size(18.dp),
+            val rowMaxWidth = maxWidth
+            val isNarrow = rowMaxWidth < 420.dp
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(if (isNarrow) 8.dp else 10.dp),
+            ) {
+                if (selected) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = "Selected",
+                        tint = p.accentBright,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Text(
+                    text = label,
+                    color = if (selected || focused) p.textPrimary else p.textSecondary,
+                    fontSize = 14.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
-            }
-            Text(
-                text = label,
-                color = if (selected || focused) p.textPrimary else p.textSecondary,
-                fontSize = 14.sp,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            if (badges.isNotEmpty()) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    badges.forEach { badge ->
-                        TrackQualityBadge(badge)
+                if (badges.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.widthIn(max = rowMaxWidth * if (isNarrow) 0.42f else 0.55f),
+                        horizontalArrangement = Arrangement.spacedBy(if (isNarrow) 4.dp else 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        badges.forEach { badge ->
+                            TrackQualityBadge(badge)
+                        }
                     }
                 }
             }

@@ -256,7 +256,7 @@ fun TvCinemaContent(
         filter == TvCinemaFilter.MOVIES ||
         selectedSeriesTitle != null ||
         selectedYearLabel != null
-    LocalTvBackHandler.current(isSelectedForum && !showTopicPicker && !inDrillDown) {
+    LocalTvBackHandler.current(isSelectedForum && topics.isNotEmpty() && !showTopicPicker && !inDrillDown) {
         onBackToTopics()
     }
     LocalTvBackHandler.current(inDrillDown) {
@@ -1209,7 +1209,7 @@ fun TvCinemaContent(
                             modifier = Modifier.fillMaxSize(),
                         )
                     } else {
-                        if (isSelectedForum) {
+                        if (isSelectedForum && topics.isNotEmpty()) {
                             TvActiveTopicBar(
                                 selectedTopic = selectedTopic,
                                 onBackToTopics = onBackToTopics,

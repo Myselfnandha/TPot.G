@@ -1306,7 +1306,19 @@ async fn forum_topics_handler(
         .express_client
         .invoke(&req)
         .await
-        .map_err(|e| api_err(StatusCode::BAD_GATEWAY, "TOPICS_FAILED", e.to_string()))?;
+        .map_err(|e| match &e {
+            grammers_mtsender::InvocationError::Rpc(rpc) if rpc.is("CHANNEL_FORUM_MISSING") => {
+                api_err(StatusCode::BAD_REQUEST, "NOT_A_FORUM", e.to_string())
+            }
+            grammers_mtsender::InvocationError::Rpc(rpc)
+                if rpc.is("CHAT_ID_INVALID")
+                    || rpc.is("CHANNEL_INVALID")
+                    || rpc.is("PEER_ID_INVALID") =>
+            {
+                api_err(StatusCode::BAD_REQUEST, "INVALID_PEER", e.to_string())
+            }
+            _ => api_err(StatusCode::BAD_GATEWAY, "TOPICS_FAILED", e.to_string()),
+        })?;
 
     let tl::enums::messages::ForumTopics::Topics(ft) = res;
     let mut msg_dates: HashMap<i32, i64> = HashMap::new();
@@ -1322,11 +1334,15 @@ async fn forum_topics_handler(
         }
     }
 
+    let mut seen_topic_ids: HashSet<i32> = HashSet::new();
     let topics: Vec<ForumTopicDto> = ft
         .topics
         .into_iter()
         .filter_map(|t| match t {
             tl::enums::ForumTopic::Topic(topic) => {
+                if !seen_topic_ids.insert(topic.id) {
+                    return None;
+                }
                 let last_date = msg_dates
                     .get(&topic.top_message)
                     .copied()
@@ -1865,7 +1881,14 @@ async fn fetch_topic_search(
     filter: tl::enums::MessagesFilter,
     offset_id: i32,
     limit: usize,
-) -> Result<(Vec<tl::enums::Message>, HashMap<i64, String>, HashMap<i64, String>), ApiError> {
+) -> Result<
+    (
+        Vec<tl::enums::Message>,
+        HashMap<i64, String>,
+        HashMap<i64, String>,
+    ),
+    ApiError,
+> {
     let req = tl::functions::messages::Search {
         peer: peer_ref.into(),
         q: query_str.to_string(),
@@ -1994,7 +2017,7 @@ async fn messages_handler(
             }
             collected.sort_by_key(|b| std::cmp::Reverse(b.message_id));
             collected.truncate(limit);
-        } else if !query_str.is_empty() {
+        } else if !query_str.is_empty() || tid == 1 {
             let (s_msgs, s_users, s_chats) = fetch_topic_search(
                 &client,
                 peer_ref,

@@ -13,7 +13,9 @@ import com.tgpowersuite.app.TgPowerApp
 import com.tgpowersuite.app.tv.ui.models.TvChatMsgItem
 import com.tgpowersuite.app.tv.ui.models.TvDialogItem
 import com.tgpowersuite.app.tv.ui.models.TvForumTopicItem
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -83,21 +85,26 @@ fun TvChatsScreen() {
             messages = emptyList()
             val fetchedTopics = withContext(Dispatchers.IO) {
                 val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrNull() ?: return@withContext emptyList()
-                runCatching { api.getForumTopics(chatId = dlg.chatId, limit = 100) }
-                    .getOrDefault(emptyList())
-                    .map {
-                        TvForumTopicItem(
-                            id = it.id,
-                            title = it.title,
-                            iconColor = it.iconColor,
-                            unreadCount = it.unreadCount,
-                            lastDateSec = it.lastDateSec,
-                            closed = it.closed,
-                            pinned = it.pinned,
-                        )
-                    }
+                try {
+                    api.getForumTopics(chatId = dlg.chatId, limit = 100)
+                        .map {
+                            TvForumTopicItem(
+                                id = it.id,
+                                title = it.title,
+                                iconColor = it.iconColor,
+                                unreadCount = it.unreadCount,
+                                lastDateSec = it.lastDateSec,
+                                closed = it.closed,
+                                pinned = it.pinned,
+                            )
+                        }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    emptyList()
+                }
             }
-            if (selectedDialog?.chatId != dlg.chatId) return@LaunchedEffect
+            if (!isActive || selectedDialog?.chatId != dlg.chatId) return@LaunchedEffect
             topics = fetchedTopics
             loadingTopics = false
             if (fetchedTopics.isEmpty()) {
@@ -117,16 +124,24 @@ fun TvChatsScreen() {
         if (showTopicPicker || (dlg.isForum && loadingTopics)) return@LaunchedEffect
         val topicId = selectedTopic?.id
         loadingMessages = true
-        messages = withContext(Dispatchers.IO) {
+        val fetchedMessages = withContext(Dispatchers.IO) {
             val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrNull() ?: return@withContext emptyList()
-            runCatching { api.getMessages(chatId = dlg.chatId, limit = 50, topicId = topicId) }.getOrDefault(emptyList()).map { msg ->
-                TvChatMsgItem(
-                    messageId = msg.messageId,
-                    text = msg.text,
-                    mediaBadge = msg.media?.let { it.filename.ifBlank { it.kind.uppercase(Locale.US) } },
-                )
+            try {
+                api.getMessages(chatId = dlg.chatId, limit = 50, topicId = topicId).map { msg ->
+                    TvChatMsgItem(
+                        messageId = msg.messageId,
+                        text = msg.text,
+                        mediaBadge = msg.media?.let { it.filename.ifBlank { it.kind.uppercase(Locale.US) } },
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
             }
         }
+        if (!isActive || selectedDialog?.chatId != dlg.chatId || selectedTopic?.id != topicId) return@LaunchedEffect
+        messages = fetchedMessages
         loadingMessages = false
     }
 
@@ -171,14 +186,15 @@ fun TvChatsScreen() {
         },
         selfUserId = TgPowerApp.instance.credentialStore.getAccountMetadata(0)?.userId?.takeIf { it > 0L },
         onSendMessage = { chatId, txt ->
-            val replyTo = if (selectedDialog?.chatId == chatId) selectedTopic?.id?.toLong() else null
+            val sentTopicId = if (selectedDialog?.chatId == chatId) selectedTopic?.id else null
+            val replyTo = sentTopicId?.toLong()
             scope.launch {
                 val sent = withContext(Dispatchers.IO) {
                     val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrNull() ?: return@withContext null
                     runCatching { api.sendMessage(chatId = chatId, text = txt, replyTo = replyTo) }.getOrNull()
                 }
                 if (sent != null) {
-                    if (selectedDialog?.chatId == chatId) refresh++
+                    if (selectedDialog?.chatId == chatId && selectedTopic?.id == sentTopicId) refresh++
                 } else {
                     Toast.makeText(context, "Failed to send message", Toast.LENGTH_SHORT).show()
                 }

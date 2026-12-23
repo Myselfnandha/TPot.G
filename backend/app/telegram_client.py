@@ -1028,11 +1028,18 @@ class TelegramClientManager:
                 cls._client = None
                 cls._is_ready = False
 
+        deadline = time.time() + timeout
+
         async def _check_client_auth_state(client: Any) -> str:
             if not client or not client.is_connected():
                 return "retry"
+            remaining = deadline - time.time()
+            auth_timeout = max(0.5, min(5.0, remaining))
             try:
-                is_auth = bool(await client.is_user_authorized())
+                is_auth = bool(await asyncio.wait_for(client.is_user_authorized(), timeout=auth_timeout))
+            except asyncio.TimeoutError as auth_timeout_err:
+                logger.debug(f"reconnect_primary auth check timed out: {_format_exc(auth_timeout_err)}")
+                return "retry"
             except SESSION_REVOKED_ERRORS as auth_rev_err:
                 logger.warning(f"reconnect_primary auth check detected revoked key ({_format_exc(auth_rev_err)}).")
                 cls._is_ready = False
@@ -1043,7 +1050,6 @@ class TelegramClientManager:
             cls._is_ready = is_auth
             return "ok" if is_auth else "unauthorized"
 
-        deadline = time.time() + timeout
         delay = 0.5
         while time.time() < deadline:
             try:

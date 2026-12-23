@@ -68,6 +68,7 @@ fun TvCinemaScreen(
     var selectedTopic by remember { mutableStateOf<TvForumTopicItem?>(null) }
     var showTopicPicker by remember { mutableStateOf(false) }
     var loadingTopics by remember { mutableStateOf(false) }
+    var topicsAttemptedChatId by remember { mutableStateOf<Long?>(null) }
     var topicsJob by remember { mutableStateOf<Job?>(null) }
     var selectedChatId by remember {
         mutableStateOf<Long?>(
@@ -104,6 +105,7 @@ fun TvCinemaScreen(
 
     fun loadTopics(chatId: Long) {
         topicsJob?.cancel()
+        topicsAttemptedChatId = chatId
         loadingTopics = true
         showTopicPicker = true
         topics = emptyList()
@@ -191,6 +193,9 @@ fun TvCinemaScreen(
                         // The effect keyed to the resolved ID owns the first fetch.
                         return@launch
                     }
+                } else if (selectedTopic == null && !showTopicPicker && topicsAttemptedChatId != targetId && dialogs.firstOrNull { it.chatId == targetId }?.isForum == true) {
+                    loadTopics(targetId)
+                    return@launch
                 }
                 suspend fun cached(id: Long) = withContext(Dispatchers.IO) {
                     db.getCachedLibrary(limit = 250).filter { it.chatId == id }
@@ -389,6 +394,7 @@ fun TvCinemaScreen(
                     selectedChatName = name
                     loadTopics(resolvedId)
                 } else {
+                    topicsAttemptedChatId = null
                     loadingTopics = false
                     showTopicPicker = false
                     loading = true
@@ -435,8 +441,7 @@ fun TvCinemaScreen(
         onDockSearchChange = { tvPrefs.edit().putString("dock_search", it).apply() },
         onRefresh = {
             val activeId = selectedChatId
-            val activeIsForum = activeId != null && dialogs.firstOrNull { it.chatId == activeId }?.isForum == true
-            if (showTopicPicker && activeIsForum && activeId != null) {
+            if (showTopicPicker && activeId != null && dialogs.firstOrNull { it.chatId == activeId }?.isForum == true) {
                 loadTopics(activeId)
             } else {
                 loadCinema(forceRefresh = true)

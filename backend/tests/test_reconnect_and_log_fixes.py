@@ -98,6 +98,36 @@ async def test_reconnect_primary_retries_on_transient_auth_check_error():
 
 
 @pytest.mark.asyncio
+async def test_reconnect_primary_times_out_when_is_user_authorized_stalls(caplog):
+    fake_client = MagicMock()
+    fake_client.is_connected.return_value = True
+
+    async def _stalled_auth():
+        await asyncio.Event().wait()
+
+    fake_client.is_user_authorized = AsyncMock(side_effect=_stalled_auth)
+
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    with patch.object(
+        TelegramClientManager,
+        "get_client",
+        new=AsyncMock(return_value=fake_client),
+    ), caplog.at_level(logging.DEBUG, logger="telegram_client"):
+        result = await asyncio.wait_for(
+            TelegramClientManager.reconnect_primary(timeout=0.6),
+            timeout=3.0,
+        )
+    elapsed = loop.time() - start
+
+    assert result is False
+    assert TelegramClientManager._is_ready is False
+    assert elapsed < 2.5
+    assert fake_client.is_user_authorized.await_count >= 1
+    assert "reconnect_primary auth check timed out: TimeoutError" in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_secondary_connect_timeout_logs_exception_type(caplog):
     fake_sec = MagicMock()
     fake_sec.is_connected.return_value = False

@@ -74,7 +74,7 @@ fun TvTopicSelectorPane(
     headerSubtitle: String = "Select Topic",
 ) {
     val p = LocalTPotPalette.current
-    val totalUnread = remember(topics) { topics.sumOf { it.unreadCount.coerceAtLeast(0) } }
+    val totalUnread = remember(topics) { topics.sumOf { it.unreadCount.coerceAtLeast(0).toLong() } }
     val latestDateSec = remember(topics) { topics.maxOfOrNull { it.lastDateSec } ?: 0L }
 
     Column(
@@ -193,7 +193,7 @@ fun TvTopicSelectorPane(
                             title = topic.title,
                             metaText = meta,
                             dateText = formatTopicDate(topic.lastDateSec),
-                            unreadCount = topic.unreadCount,
+                            unreadCount = topic.unreadCount.toLong(),
                             selected = selectedTopic?.id == topic.id,
                             icon = if (topic.closed) Icons.Rounded.Lock else Icons.Rounded.Tag,
                             iconBgColor = resolvedColor.copy(alpha = 0.20f),
@@ -311,7 +311,7 @@ private fun TvTopicCard(
     title: String,
     metaText: String,
     dateText: String,
-    unreadCount: Int,
+    unreadCount: Long,
     selected: Boolean,
     icon: ImageVector,
     iconBgColor: Color,
@@ -461,7 +461,7 @@ private fun TvTopicCard(
                 }
             }
 
-            if (unreadCount > 0) {
+            if (unreadCount > 0L) {
                 Spacer(modifier = Modifier.width(4.dp))
                 Box(
                     modifier = Modifier
@@ -472,7 +472,7 @@ private fun TvTopicCard(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = if (unreadCount > 999) "999+" else unreadCount.toString(),
+                        text = if (unreadCount > 999L) "999+" else unreadCount.toString(),
                         color = p.onAccent,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
@@ -485,15 +485,28 @@ private fun TvTopicCard(
     }
 }
 
+private val topicTimeFormatter = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("HH:mm", Locale.US)
+}
+private val topicMonthDayFormatter = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("MMM d", Locale.US)
+}
+private val topicFullDateFormatter = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("MMM d, yyyy", Locale.US)
+}
+
 private fun formatTopicDate(epochSec: Long): String {
     if (epochSec <= 0L) return ""
     val now = Calendar.getInstance()
     val then = Calendar.getInstance().apply { timeInMillis = epochSec * 1000L }
     val sameYear = now.get(Calendar.YEAR) == then.get(Calendar.YEAR)
     val sameDay = sameYear && now.get(Calendar.DAY_OF_YEAR) == then.get(Calendar.DAY_OF_YEAR)
-    if (sameDay) return SimpleDateFormat("HH:mm", Locale.US).format(Date(epochSec * 1000L))
-    val diffDays = ((now.timeInMillis - then.timeInMillis) / 86_400_000L)
-    if (diffDays == 1L) return "Yesterday"
-    val pattern = if (sameYear) "MMM d" else "MMM d, yyyy"
-    return SimpleDateFormat(pattern, Locale.US).format(Date(epochSec * 1000L))
+    val date = Date(epochSec * 1000L)
+    if (sameDay) return topicTimeFormatter.get()?.format(date).orEmpty()
+    val yesterday = (now.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -1) }
+    val isYesterday = yesterday.get(Calendar.YEAR) == then.get(Calendar.YEAR) &&
+        yesterday.get(Calendar.DAY_OF_YEAR) == then.get(Calendar.DAY_OF_YEAR)
+    if (isYesterday) return "Yesterday"
+    val formatter = if (sameYear) topicMonthDayFormatter else topicFullDateFormatter
+    return formatter.get()?.format(date).orEmpty()
 }
