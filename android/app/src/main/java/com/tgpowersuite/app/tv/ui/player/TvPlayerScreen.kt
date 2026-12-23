@@ -11,19 +11,27 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -46,13 +54,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Audiotrack
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -80,6 +92,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -96,6 +110,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -114,9 +130,11 @@ import androidx.media3.ui.PlayerView
 import com.tgpowersuite.app.TgPowerApp
 import com.tgpowersuite.app.core.TelemetryClient
 import com.tgpowersuite.app.tv.ui.components.TvActionButton
+import com.tgpowersuite.app.tv.ui.components.TvBadge
 import com.tgpowersuite.app.tv.ui.components.TvPrimaryButton
 import com.tgpowersuite.app.tv.ui.components.TvSecondaryButton
 import com.tgpowersuite.app.tv.ui.theme.LocalTPotPalette
+import com.tgpowersuite.app.tv.ui.theme.TvTokens
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -172,8 +190,21 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
+private enum class TrackBadgeTone {
+    PREMIUM,
+    LOSSLESS,
+    CODEC,
+    CHANNEL,
+}
+
+private data class TrackBadge(
+    val text: String,
+    val tone: TrackBadgeTone,
+)
+
 private data class TrackOption(
     val label: String,
+    val badges: List<TrackBadge> = emptyList(),
     val group: Tracks.Group,
     val trackIndex: Int,
     val selected: Boolean,
@@ -595,6 +626,22 @@ fun TvPlayerScreen(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
+                    val activeVideoBadges = remember(tracksSnapshot) {
+                        extractTracks(tracksSnapshot, C.TRACK_TYPE_VIDEO)
+                            .firstOrNull { it.selected }
+                            ?.badges
+                            .orEmpty()
+                    }
+                    if (activeVideoBadges.isNotEmpty()) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            activeVideoBadges.forEach { badge ->
+                                TrackQualityBadge(badge)
+                            }
+                        }
+                    }
                     TvSecondaryButton(
                         label = "Open in VLC",
                         icon = Icons.AutoMirrored.Rounded.OpenInNew,
@@ -903,25 +950,100 @@ private fun formatLangPrefName(rawLang: String?): String? {
         ?: clean.uppercase(Locale.US)
 }
 
-private fun formatAudioMeta(fmt: androidx.media3.common.Format): String? {
-    val ch = when (fmt.channelCount) {
-        1 -> "Mono"
-        2 -> "Stereo"
-        6 -> "5.1"
-        8 -> "7.1"
-        else -> if (fmt.channelCount > 0) "${fmt.channelCount}ch" else null
+private fun extractAudioBadges(fmt: androidx.media3.common.Format): List<TrackBadge> {
+    val mime = fmt.sampleMimeType?.lowercase(Locale.ROOT).orEmpty()
+    val codecs = fmt.codecs?.lowercase(Locale.ROOT).orEmpty()
+    val labelLower = fmt.label?.lowercase(Locale.ROOT).orEmpty()
+
+    val isAtmos = mime == "audio/eac3-joc" ||
+        "joc" in codecs ||
+        "ec+3" in codecs ||
+        "atmos" in labelLower
+
+    val codecBadge = when {
+        mime == "audio/true-hd" ||
+            mime == "audio/mlp" ||
+            "truehd" in codecs ||
+            "mlpa" in codecs ||
+            "truehd" in labelLower ||
+            "true-hd" in labelLower -> TrackBadge("TrueHD", TrackBadgeTone.LOSSLESS)
+
+        mime == "audio/vnd.dts.hd" ||
+            mime == "audio/vnd.dts.hd;profile=lbr" ||
+            "dts-hd" in labelLower ||
+            "dtshd" in labelLower ||
+            "dts-ma" in labelLower ||
+            "dtsh" in codecs ||
+            "dtsl" in codecs ||
+            "dtse" in codecs -> TrackBadge("DTS-HD", TrackBadgeTone.LOSSLESS)
+
+        mime == "audio/vnd.dts" ||
+            "dtsc" in codecs ||
+            "dts" in labelLower -> TrackBadge("DTS", TrackBadgeTone.CODEC)
+
+        mime == "audio/eac3" ||
+            mime == "audio/eac3-joc" ||
+            "ec-3" in codecs ||
+            "ec+3" in codecs ||
+            "eac3" in codecs -> TrackBadge("DD+", TrackBadgeTone.CODEC)
+
+        mime == "audio/ac3" ||
+            "ac-3" in codecs ||
+            "ac3" in codecs -> TrackBadge("AC3", TrackBadgeTone.CODEC)
+
+        mime == "audio/flac" || "flac" in codecs -> TrackBadge("FLAC", TrackBadgeTone.LOSSLESS)
+        mime == "audio/opus" || "opus" in codecs -> TrackBadge("OPUS", TrackBadgeTone.CODEC)
+        mime == "audio/mp4a-latm" || "mp4a" in codecs || "aac" in codecs -> TrackBadge("AAC", TrackBadgeTone.CODEC)
+        mime == "audio/mpeg" -> TrackBadge("MP3", TrackBadgeTone.CODEC)
+        else -> fmt.codecs
+            ?.substringBefore('.')
+            ?.uppercase(Locale.US)
+            ?.takeIf { it.isNotBlank() && it.length <= 6 }
+            ?.let { TrackBadge(it, TrackBadgeTone.CODEC) }
     }
-    val codec = when (fmt.sampleMimeType?.lowercase(Locale.ROOT)) {
-        "audio/eac3", "audio/eac3-joc" -> "EAC3"
-        "audio/ac3" -> "AC3"
-        "audio/mp4a-latm" -> "AAC"
-        "audio/vnd.dts", "audio/vnd.dts.hd" -> "DTS"
-        "audio/opus" -> "Opus"
-        "audio/flac" -> "FLAC"
-        "audio/mpeg" -> "MP3"
-        else -> fmt.codecs?.substringBefore('.')?.uppercase(Locale.US)?.takeIf { it.isNotBlank() }
+
+    val channelBadge = when {
+        fmt.channelCount >= 8 -> TrackBadge("7.1", TrackBadgeTone.CHANNEL)
+        fmt.channelCount == 6 -> TrackBadge("5.1", TrackBadgeTone.CHANNEL)
+        fmt.channelCount == 3 -> TrackBadge("2.1", TrackBadgeTone.CHANNEL)
+        fmt.channelCount == 2 -> TrackBadge("2.0", TrackBadgeTone.CHANNEL)
+        fmt.channelCount == 1 -> TrackBadge("Mono", TrackBadgeTone.CHANNEL)
+        fmt.channelCount > 0 -> TrackBadge("${fmt.channelCount}ch", TrackBadgeTone.CHANNEL)
+        else -> null
     }
-    return listOfNotNull(ch, codec).joinToString(" ").takeIf { it.isNotBlank() }
+
+    return buildList {
+        if (isAtmos) add(TrackBadge("ATMOS", TrackBadgeTone.PREMIUM))
+        if (codecBadge != null) add(codecBadge)
+        if (channelBadge != null) add(channelBadge)
+    }
+}
+
+private fun extractVideoBadges(fmt: androidx.media3.common.Format): List<TrackBadge> {
+    val mime = fmt.sampleMimeType?.lowercase(Locale.ROOT).orEmpty()
+    val codecs = fmt.codecs?.lowercase(Locale.ROOT).orEmpty()
+    val labelLower = fmt.label?.lowercase(Locale.ROOT).orEmpty()
+
+    val isDolbyVision = mime == "video/dolby-vision" ||
+        "dvhe" in codecs ||
+        "dvav" in codecs ||
+        "dva1" in codecs ||
+        "dvh1" in codecs
+    val isHdr10Plus = "hdr10+" in labelLower ||
+        "hdr10plus" in labelLower ||
+        "hdr10+" in codecs
+    val colorTransfer = fmt.colorInfo?.colorTransfer
+    val isHdr = colorTransfer == C.COLOR_TRANSFER_ST2084 ||
+        colorTransfer == C.COLOR_TRANSFER_HLG ||
+        "hdr" in labelLower
+
+    return buildList {
+        when {
+            isDolbyVision -> add(TrackBadge("DV", TrackBadgeTone.PREMIUM))
+            isHdr10Plus -> add(TrackBadge("HDR10+", TrackBadgeTone.PREMIUM))
+            isHdr -> add(TrackBadge("HDR", TrackBadgeTone.LOSSLESS))
+        }
+    }
 }
 
 private fun extractTracks(tracks: Tracks, trackType: Int): List<TrackOption> {
@@ -933,17 +1055,21 @@ private fun extractTracks(tracks: Tracks, trackType: Int): List<TrackOption> {
             val fmt = group.getTrackFormat(i)
             val langName = formatLangPrefName(fmt.language)
             val trackTitle = fmt.label?.trim()?.takeIf { it.isNotBlank() && !it.equals("und", ignoreCase = true) }
-            val meta = if (trackType == C.TRACK_TYPE_AUDIO) formatAudioMeta(fmt) else null
+            val badges = when (trackType) {
+                C.TRACK_TYPE_AUDIO -> extractAudioBadges(fmt)
+                C.TRACK_TYPE_VIDEO -> extractVideoBadges(fmt)
+                else -> emptyList()
+            }
             val parts = buildList {
                 if (trackType == C.TRACK_TYPE_VIDEO && fmt.height > 0) add("${fmt.height}p")
                 if (langName != null) add(langName)
                 if (trackTitle != null && !trackTitle.equals(langName, ignoreCase = true)) add(trackTitle)
-                if (meta != null) add(meta)
             }
             val label = parts.joinToString(" · ").ifBlank { "Track ${result.size + 1}" }
             result.add(
                 TrackOption(
                     label = label,
+                    badges = badges,
                     group = group,
                     trackIndex = i,
                     selected = group.isTrackSelected(i),
@@ -955,6 +1081,117 @@ private fun extractTracks(tracks: Tracks, trackType: Int): List<TrackOption> {
 }
 
 @Composable
+private fun TrackQualityBadge(badge: TrackBadge) {
+    val p = LocalTPotPalette.current
+    val (bg, fg) = when (badge.tone) {
+        TrackBadgeTone.PREMIUM -> p.accentAmber.copy(alpha = 0.22f) to p.accentAmber
+        TrackBadgeTone.LOSSLESS -> p.accentBlue.copy(alpha = 0.22f) to p.accentBlue
+        TrackBadgeTone.CODEC -> p.accentDim to p.accentBright
+        TrackBadgeTone.CHANNEL -> p.textPrimary.copy(alpha = 0.12f) to p.textSecondary
+    }
+    TvBadge(text = badge.text, bgColor = bg, textColor = fg)
+}
+
+@Composable
+private fun TrackPickerRow(
+    label: String,
+    badges: List<TrackBadge>,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalTPotPalette.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = when {
+            pressed -> TvTokens.PressScale
+            focused -> TvTokens.FocusScale
+            else -> 1f
+        },
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "trackRowScale",
+    )
+    val targetBg = when {
+        pressed -> p.accent.copy(alpha = 0.26f).compositeOver(p.bgSurfaceAlt)
+        focused -> p.accent.copy(alpha = 0.22f).compositeOver(p.bgSurfaceAlt)
+        selected -> p.accent.copy(alpha = 0.14f).compositeOver(p.bgSurfaceAlt)
+        else -> p.bgSurfaceAlt.copy(alpha = 0.65f)
+    }
+    val bg by animateColorAsState(targetBg, label = "trackRowBg")
+    val borderColor = when {
+        focused -> p.accentBright
+        selected -> p.accent.copy(alpha = 0.72f)
+        else -> p.borderSubtle.copy(alpha = 0.75f)
+    }
+    val borderWidth = when {
+        focused -> 3.dp
+        selected -> 1.5.dp
+        else -> TvTokens.BorderThin
+    }
+    val shape = RoundedCornerShape(TvTokens.ButtonRadius)
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .zIndex(if (focused) 1f else 0f)
+            .scale(scale)
+            .clip(shape)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = ripple(color = p.accentBright),
+                onClick = onClick,
+            ),
+        shape = shape,
+        color = bg,
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
+        border = BorderStroke(width = borderWidth, color = borderColor),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = "Selected",
+                    tint = p.accentBright,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Text(
+                text = label,
+                color = if (selected || focused) p.textPrimary else p.textSecondary,
+                fontSize = 14.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (badges.isNotEmpty()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    badges.forEach { badge ->
+                        TrackQualityBadge(badge)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun TrackPickerDialog(
     title: String,
     options: List<TrackOption>,
@@ -963,14 +1200,81 @@ private fun TrackPickerDialog(
     onDismiss: () -> Unit,
     resetLabel: String = "Off",
 ) {
-    TvSidePanel(title, onDismiss) { first ->
-        if (onDisable != null) TvActionButton(resetLabel, onDisable, first, primary = options.none { it.selected })
-        if (options.isEmpty() && onDisable == null) {
-            TvSecondaryButton("No tracks available", onDismiss, first)
+    val p = LocalTPotPalette.current
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        val first = remember { FocusRequester() }
+        val slide = remember { Animatable(1f) }
+        LaunchedEffect(Unit) {
+            withFrameNanos {}
+            runCatching { first.requestFocus() }
+            slide.animateTo(0f, tween(200))
         }
-        options.forEachIndexed { i, opt ->
-            TvActionButton(opt.label, { onSelect(opt) },
-                if (i == 0 && onDisable == null) first else Modifier.fillMaxWidth(), primary = opt.selected)
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.40f)),
+        ) {
+            val panelWidth = (maxWidth * 0.50f)
+                .coerceAtLeast(420.dp.coerceAtMost(maxWidth))
+                .coerceAtMost(640.dp.coerceAtMost(maxWidth))
+            Column(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .width(panelWidth)
+                    .fillMaxHeight()
+                    .graphicsLayer { translationX = size.width * slide.value }
+                    .clip(RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp))
+                    .background(p.bgSurface)
+                    .border(
+                        width = 1.dp,
+                        color = p.borderSubtle.copy(alpha = 0.8f),
+                        shape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp),
+                    )
+                    .verticalScroll(rememberScrollState())
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = title,
+                    color = p.textPrimary,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
+                if (onDisable != null) {
+                    TrackPickerRow(
+                        label = resetLabel,
+                        badges = emptyList(),
+                        selected = options.none { it.selected },
+                        onClick = onDisable,
+                        modifier = Modifier.focusRequester(first),
+                    )
+                }
+                if (options.isEmpty() && onDisable == null) {
+                    TvSecondaryButton("No tracks available", onDismiss, Modifier.fillMaxWidth().focusRequester(first))
+                }
+                options.forEachIndexed { i, opt ->
+                    val rowModifier = if (i == 0 && onDisable == null) {
+                        Modifier.focusRequester(first)
+                    } else {
+                        Modifier
+                    }
+                    TrackPickerRow(
+                        label = opt.label,
+                        badges = opt.badges,
+                        selected = opt.selected,
+                        onClick = { onSelect(opt) },
+                        modifier = rowModifier,
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                TvSecondaryButton("Back", onDismiss, Modifier.fillMaxWidth())
+            }
         }
     }
 }

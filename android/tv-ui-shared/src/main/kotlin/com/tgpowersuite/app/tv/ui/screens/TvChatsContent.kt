@@ -36,14 +36,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tgpowersuite.app.tv.ui.components.TvActiveTopicBar
 import com.tgpowersuite.app.tv.ui.components.TvBadge
 import com.tgpowersuite.app.tv.ui.components.TvDpadTextField
 import com.tgpowersuite.app.tv.ui.components.TvFocusPill
 import com.tgpowersuite.app.tv.ui.components.TvIconButton
 import com.tgpowersuite.app.tv.ui.components.TvPrimaryButton
 import com.tgpowersuite.app.tv.ui.components.TvSurfaceCard
+import com.tgpowersuite.app.tv.ui.components.TvTopicSelectorPane
 import com.tgpowersuite.app.tv.ui.models.TvChatMsgItem
 import com.tgpowersuite.app.tv.ui.models.TvDialogItem
+import com.tgpowersuite.app.tv.ui.models.TvForumTopicItem
 import com.tgpowersuite.app.tv.ui.theme.LocalTPotPalette
 import com.tgpowersuite.app.tv.ui.theme.TvTokens
 import java.util.Locale
@@ -68,11 +71,21 @@ fun TvChatsContent(
     onSelectDialog: (TvDialogItem) -> Unit,
     onSendMessage: (Long, String) -> Unit,
     selfUserId: Long? = null,
+    topics: List<TvForumTopicItem> = emptyList(),
+    selectedTopic: TvForumTopicItem? = null,
+    showTopicPicker: Boolean = false,
+    loadingTopics: Boolean = false,
+    onSelectTopic: (TvForumTopicItem?) -> Unit = {},
+    onBackToTopics: () -> Unit = {},
 ) {
     val p = LocalTPotPalette.current
     var searchQuery by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(TvChatFilter.ALL) }
-    var composerText by remember(selectedDialog?.chatId) { mutableStateOf("") }
+    var composerText by remember(selectedDialog?.chatId, selectedTopic?.id) { mutableStateOf("") }
+
+    LocalTvBackHandler.current(selectedDialog?.isForum == true && !showTopicPicker) {
+        onBackToTopics()
+    }
 
     val filteredDialogs = remember(dialogs, searchQuery, filter) {
         val q = searchQuery.trim().lowercase(Locale.US)
@@ -151,7 +164,12 @@ fun TvChatsContent(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(dlg.title, color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(dlg.title, color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                        if (dlg.isForum) {
+                                            TvBadge("FORUM", p.accentDim, p.accentBright)
+                                        }
+                                    }
                                     Text(dlg.username?.let { "@$it" } ?: dlg.kind, color = p.textMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                                 }
                                 if (dlg.unreadCount > 0) {
@@ -170,67 +188,84 @@ fun TvChatsContent(
                 Text(selectedDialog?.username?.let { "@$it" } ?: selectedDialog?.kind.orEmpty(), color = p.accent, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
             }
 
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(TvTokens.CardRadius))
-                    .background(p.bgSurface)
-                    .border(1.dp, p.borderSubtle, RoundedCornerShape(TvTokens.CardRadius))
-                    .padding(14.dp),
-            ) {
-                if (loadingMessages) {
-                    CircularProgressIndicator(color = p.accent, modifier = Modifier.align(Alignment.Center))
-                } else if (messages.isEmpty()) {
-                    Text(if (selectedDialog == null) "Choose a conversation" else "No messages available",
-                        color = p.textSecondary, modifier = Modifier.align(Alignment.Center))
-                } else {
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), reverseLayout = true) {
-                        items(messages, key = { it.messageId }) { msg ->
-                            var reading by remember { mutableStateOf(false) }
-                            TvSurfaceCard(
-                                cornerRadius = TvTokens.CardRadiusSmall,
-                                selected = reading,
-                                modifier = Modifier.fillMaxWidth().onFocusChanged { reading = it.isFocused }.focusable(),
-                            ) {
-                                Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    if (!msg.mediaBadge.isNullOrBlank()) {
-                                        TvBadge(text = msg.mediaBadge, bgColor = p.accentDim, textColor = p.accentBright)
-                                    }
-                                    if (msg.text.isNotBlank()) {
-                                        Text(msg.text, color = p.textPrimary, fontSize = 13.sp)
+            if (showTopicPicker && selectedDialog != null) {
+                TvTopicSelectorPane(
+                    topics = topics,
+                    selectedTopic = selectedTopic,
+                    loading = loadingTopics,
+                    onSelectTopic = onSelectTopic,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                )
+            } else {
+                if (selectedDialog?.isForum == true) {
+                    TvActiveTopicBar(
+                        selectedTopic = selectedTopic,
+                        onBackToTopics = onBackToTopics,
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(TvTokens.CardRadius))
+                        .background(p.bgSurface)
+                        .border(1.dp, p.borderSubtle, RoundedCornerShape(TvTokens.CardRadius))
+                        .padding(14.dp),
+                ) {
+                    if (loadingMessages) {
+                        CircularProgressIndicator(color = p.accent, modifier = Modifier.align(Alignment.Center))
+                    } else if (messages.isEmpty()) {
+                        Text(if (selectedDialog == null) "Choose a conversation" else "No messages available",
+                            color = p.textSecondary, modifier = Modifier.align(Alignment.Center))
+                    } else {
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), reverseLayout = true) {
+                            items(messages, key = { it.messageId }) { msg ->
+                                var reading by remember { mutableStateOf(false) }
+                                TvSurfaceCard(
+                                    cornerRadius = TvTokens.CardRadiusSmall,
+                                    selected = reading,
+                                    modifier = Modifier.fillMaxWidth().onFocusChanged { reading = it.isFocused }.focusable(),
+                                ) {
+                                    Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        if (!msg.mediaBadge.isNullOrBlank()) {
+                                            TvBadge(text = msg.mediaBadge, bgColor = p.accentDim, textColor = p.accentBright)
+                                        }
+                                        if (msg.text.isNotBlank()) {
+                                            Text(msg.text, color = p.textPrimary, fontSize = 13.sp)
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                TvDpadTextField(
-                    value = composerText,
-                    onValueChange = { composerText = it },
-                    label = "Message ${selectedDialog?.title.orEmpty()}",
-                    modifier = Modifier.weight(1f),
-                )
-                TvPrimaryButton(
-                    label = "Send",
-                    icon = Icons.AutoMirrored.Rounded.Send,
-                    enabled = selectedDialog != null && composerText.isNotBlank(),
-                    onClick = {
-                        val txt = composerText.trim()
-                        val chatId = selectedDialog?.chatId ?: return@TvPrimaryButton
-                        if (txt.isNotEmpty()) {
-                            onSendMessage(chatId, txt)
-                            composerText = ""
-                        }
-                    },
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    TvDpadTextField(
+                        value = composerText,
+                        onValueChange = { composerText = it },
+                        label = if (selectedTopic != null) "Message #${selectedTopic.title}" else "Message ${selectedDialog?.title.orEmpty()}",
+                        modifier = Modifier.weight(1f),
+                    )
+                    TvPrimaryButton(
+                        label = "Send",
+                        icon = Icons.AutoMirrored.Rounded.Send,
+                        enabled = selectedDialog != null && composerText.isNotBlank(),
+                        onClick = {
+                            val txt = composerText.trim()
+                            val chatId = selectedDialog?.chatId ?: return@TvPrimaryButton
+                            if (txt.isNotEmpty()) {
+                                onSendMessage(chatId, txt)
+                                composerText = ""
+                            }
+                        },
+                    )
+                }
             }
         }
     }

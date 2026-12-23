@@ -117,6 +117,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.tgpowersuite.app.tv.ui.components.TvActionButton
+import com.tgpowersuite.app.tv.ui.components.TvActiveTopicBar
 import com.tgpowersuite.app.tv.ui.components.TvBadge
 import com.tgpowersuite.app.tv.ui.components.TvDpadTextField
 import com.tgpowersuite.app.tv.ui.components.TvFocusPill
@@ -125,9 +126,11 @@ import com.tgpowersuite.app.tv.ui.components.TvPrimaryButton
 import com.tgpowersuite.app.tv.ui.components.TvSecondaryButton
 import com.tgpowersuite.app.tv.ui.components.TvSurfaceCard
 import com.tgpowersuite.app.tv.ui.components.TvThumbBox
+import com.tgpowersuite.app.tv.ui.components.TvTopicSelectorPane
 import com.tgpowersuite.app.tv.ui.models.TvContinueItem
 import com.tgpowersuite.app.tv.ui.models.TvDialogItem
 import com.tgpowersuite.app.tv.ui.models.TvFormatters
+import com.tgpowersuite.app.tv.ui.models.TvForumTopicItem
 import com.tgpowersuite.app.tv.ui.models.TvMediaItem
 import com.tgpowersuite.app.tv.ui.theme.LocalTPotPalette
 import com.tgpowersuite.app.tv.ui.theme.TvTokens
@@ -221,6 +224,12 @@ fun TvCinemaContent(
     selfUserId: Long? = null,
     isVisible: Boolean = true,
     loadNotice: String? = null,
+    topics: List<TvForumTopicItem> = emptyList(),
+    selectedTopic: TvForumTopicItem? = null,
+    showTopicPicker: Boolean = false,
+    loadingTopics: Boolean = false,
+    onSelectTopic: (TvForumTopicItem?) -> Unit = {},
+    onBackToTopics: () -> Unit = {},
 ) {
     val p = LocalTPotPalette.current
 
@@ -239,10 +248,17 @@ fun TvCinemaContent(
     var selectedSeasonNum by remember { mutableStateOf(initialSeasonNum) }
     var selectedYearLabel by remember { mutableStateOf(initialYearLabel) }
 
+    val isSelectedForum = remember(dialogs, selectedChatId) {
+        dialogs.firstOrNull { it.chatId == selectedChatId }?.isForum == true
+    }
+
     val inDrillDown = filter == TvCinemaFilter.SERIES ||
         filter == TvCinemaFilter.MOVIES ||
         selectedSeriesTitle != null ||
         selectedYearLabel != null
+    LocalTvBackHandler.current(isSelectedForum && !showTopicPicker && !inDrillDown) {
+        onBackToTopics()
+    }
     LocalTvBackHandler.current(inDrillDown) {
         selectedSeriesTitle = null
         selectedSeasonNum = null
@@ -1139,6 +1155,16 @@ fun TvCinemaContent(
                                                     Text("BOT", color = p.accentBlue, fontSize = 8.sp, fontWeight = FontWeight.Bold)
                                                 }
                                             }
+                                            if (dlg.isForum) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(4.dp))
+                                                        .border(1.dp, p.accent.copy(alpha = 0.7f), RoundedCornerShape(4.dp))
+                                                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                                                ) {
+                                                    Text("FORUM", color = p.accentBright, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
                                         }
                                         Text(
                                             text = dlg.username?.let { "@$it" } ?: dlg.kind,
@@ -1173,8 +1199,24 @@ fun TvCinemaContent(
                 } else {
                     adaptiveGridCols((mediaWidth - sidebarWidth - 14.dp).coerceAtLeast(320.dp), viewMode)
                 }
-                Box(modifier = Modifier.fillMaxSize()) {
-                    if (loading && filteredVideos.isEmpty()) {
+                Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (showTopicPicker) {
+                        TvTopicSelectorPane(
+                            topics = topics,
+                            selectedTopic = selectedTopic,
+                            loading = loadingTopics,
+                            onSelectTopic = onSelectTopic,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        if (isSelectedForum) {
+                            TvActiveTopicBar(
+                                selectedTopic = selectedTopic,
+                                onBackToTopics = onBackToTopics,
+                            )
+                        }
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            if (loading && filteredVideos.isEmpty()) {
                         CinemaSkeletonGrid(columns = adaptiveGridCols(mediaWidth, viewMode))
                     } else if (filteredVideos.isEmpty()) {
                         Column(
@@ -1405,6 +1447,8 @@ fun TvCinemaContent(
                             )
                         }
                     }
+                }
+                }
                 }
             }
 

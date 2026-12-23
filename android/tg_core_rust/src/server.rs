@@ -19,7 +19,7 @@ use grammers_session::Session;
 use grammers_tl_types as tl;
 use percent_encoding::{utf8_percent_encode, AsciiSet, CONTROLS};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::Arc;
@@ -172,6 +172,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/auth/qr/poll", post(qr_poll_handler))
         .route("/auth/logout", post(logout_handler))
         .route("/dialogs", get(dialogs_handler))
+        .route("/dialogs/{chatId}/topics", get(forum_topics_handler))
         .route("/chats/{chatId}/messages", get(messages_handler))
         .route("/chats/{chatId}/send", post(send_message_handler))
         .route("/thumb/{chatId}/{messageId}", get(thumb_handler))
@@ -1122,6 +1123,7 @@ struct DialogDto {
     username: Option<String>,
     kind: &'static str,
     unread_count: i32,
+    is_forum: bool,
 }
 
 async fn dialogs_handler(
@@ -1199,6 +1201,11 @@ async fn dialogs_handler(
             tl::enums::Dialog::Dialog(d) => d.unread_count,
             _ => 0,
         };
+        let is_forum = match peer {
+            Peer::Group(g) => matches!(&g.raw, tl::enums::Chat::Channel(c) if c.forum),
+            Peer::Channel(c) => c.raw.forum,
+            _ => false,
+        };
 
         if let Some(ref needle) = filter_q {
             let title_match = title.to_lowercase().contains(needle);
@@ -1217,6 +1224,7 @@ async fn dialogs_handler(
             username,
             kind,
             unread_count,
+            is_forum,
         });
         if dialogs.len() >= limit {
             break;
@@ -1263,11 +1271,91 @@ async fn resolve_peer_ref(
 }
 
 #[derive(Deserialize)]
+struct ForumTopicsQuery {
+    limit: Option<i32>,
+}
+
+#[derive(Serialize)]
+struct ForumTopicDto {
+    id: i32,
+    title: String,
+    icon_color: Option<i32>,
+    icon_emoji_id: Option<i64>,
+    unread_count: i32,
+    last_date: i64,
+    closed: bool,
+    pinned: bool,
+}
+
+async fn forum_topics_handler(
+    State(state): State<Arc<AppState>>,
+    AxumPath(chat_id): AxumPath<i64>,
+    Query(q): Query<ForumTopicsQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (slot0, peer_ref) = resolve_peer_ref(&state, chat_id).await?;
+    let limit = q.limit.unwrap_or(100).clamp(1, 100);
+    let req = tl::functions::messages::GetForumTopics {
+        peer: peer_ref.into(),
+        q: None,
+        offset_date: 0,
+        offset_id: 0,
+        offset_topic: 0,
+        limit,
+    };
+    let res = slot0
+        .express_client
+        .invoke(&req)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_GATEWAY, "TOPICS_FAILED", e.to_string()))?;
+
+    let tl::enums::messages::ForumTopics::Topics(ft) = res;
+    let mut msg_dates: HashMap<i32, i64> = HashMap::new();
+    for m in ft.messages {
+        match m {
+            tl::enums::Message::Message(msg) => {
+                msg_dates.insert(msg.id, msg.date as i64);
+            }
+            tl::enums::Message::Service(msg) => {
+                msg_dates.insert(msg.id, msg.date as i64);
+            }
+            tl::enums::Message::Empty(_) => {}
+        }
+    }
+
+    let topics: Vec<ForumTopicDto> = ft
+        .topics
+        .into_iter()
+        .filter_map(|t| match t {
+            tl::enums::ForumTopic::Topic(topic) => {
+                let last_date = msg_dates
+                    .get(&topic.top_message)
+                    .copied()
+                    .unwrap_or(topic.date as i64);
+                Some(ForumTopicDto {
+                    id: topic.id,
+                    title: topic.title,
+                    icon_color: Some(topic.icon_color),
+                    icon_emoji_id: topic.icon_emoji_id,
+                    unread_count: topic.unread_count,
+                    last_date,
+                    closed: topic.closed,
+                    pinned: topic.pinned,
+                })
+            }
+            tl::enums::ForumTopic::Deleted(_) => None,
+        })
+        .collect();
+
+    Ok(Json(serde_json::json!({ "topics": topics })))
+}
+
+#[derive(Deserialize)]
 struct MessagesQuery {
     limit: Option<usize>,
     offset_id: Option<i32>,
     filter: Option<String>,
     q: Option<String>,
+    topic_id: Option<i32>,
 }
 
 #[derive(Serialize)]
@@ -1513,6 +1601,297 @@ fn serialize_message(chat_id: i64, msg: &grammers_client::message::Message) -> M
     }
 }
 
+fn unpack_raw_messages(
+    res: tl::enums::messages::Messages,
+) -> (
+    Vec<tl::enums::Message>,
+    Vec<tl::enums::User>,
+    Vec<tl::enums::Chat>,
+) {
+    match res {
+        tl::enums::messages::Messages::Messages(m) => (m.messages, m.users, m.chats),
+        tl::enums::messages::Messages::Slice(m) => (m.messages, m.users, m.chats),
+        tl::enums::messages::Messages::ChannelMessages(m) => (m.messages, m.users, m.chats),
+        tl::enums::messages::Messages::NotModified(_) => (Vec::new(), Vec::new(), Vec::new()),
+    }
+}
+
+fn build_name_maps(
+    users: Vec<tl::enums::User>,
+    chats: Vec<tl::enums::Chat>,
+) -> (HashMap<i64, String>, HashMap<i64, String>) {
+    let mut user_names = HashMap::new();
+    for u in users {
+        if let tl::enums::User::User(user) = u {
+            let full = match (&user.first_name, &user.last_name) {
+                (Some(f), Some(l)) if !l.trim().is_empty() => format!("{} {}", f.trim(), l.trim()),
+                (Some(f), _) => f.trim().to_string(),
+                (None, Some(l)) => l.trim().to_string(),
+                (None, None) => String::new(),
+            };
+            let name = if full.is_empty() {
+                user.username.unwrap_or_else(|| "User".to_string())
+            } else {
+                full
+            };
+            user_names.insert(user.id, name);
+        }
+    }
+    let mut chat_names = HashMap::new();
+    for c in chats {
+        match c {
+            tl::enums::Chat::Chat(ch) => {
+                chat_names.insert(ch.id, ch.title);
+            }
+            tl::enums::Chat::Channel(ch) => {
+                chat_names.insert(ch.id, ch.title);
+            }
+            tl::enums::Chat::Forbidden(ch) => {
+                chat_names.insert(ch.id, ch.title);
+            }
+            tl::enums::Chat::ChannelForbidden(ch) => {
+                chat_names.insert(ch.id, ch.title);
+            }
+            tl::enums::Chat::Empty(_) => {}
+            _ => {}
+        }
+    }
+    (user_names, chat_names)
+}
+
+fn extract_raw_links(
+    text: &str,
+    entities: Option<&[tl::enums::MessageEntity]>,
+    media: Option<&tl::enums::MessageMedia>,
+) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut links = Vec::new();
+    if let Some(ents) = entities {
+        for ent in ents {
+            match ent {
+                tl::enums::MessageEntity::Url(u) => {
+                    if let Some(s) = utf16_slice(text, u.offset, u.length) {
+                        let trimmed = s.trim().to_string();
+                        if !trimmed.is_empty() && seen.insert(trimmed.clone()) {
+                            links.push(trimmed);
+                        }
+                    }
+                }
+                tl::enums::MessageEntity::TextUrl(u) => {
+                    let trimmed = u.url.trim().to_string();
+                    if !trimmed.is_empty() && seen.insert(trimmed.clone()) {
+                        links.push(trimmed);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if let Some(tl::enums::MessageMedia::WebPage(wp)) = media {
+        if let tl::enums::WebPage::Page(page) = &wp.webpage {
+            let trimmed = page.url.trim().to_string();
+            if !trimmed.is_empty() && seen.insert(trimmed.clone()) {
+                links.push(trimmed);
+            }
+        }
+    }
+    links
+}
+
+fn serialize_raw_media(media: &tl::enums::MessageMedia) -> Option<MediaDto> {
+    match media {
+        tl::enums::MessageMedia::Document(doc) => {
+            let tl::enums::Document::Document(d) = doc.document.as_ref()? else {
+                return None;
+            };
+            let mut filename: Option<String> = None;
+            let mut duration_secs: Option<f64> = None;
+            let mut width: Option<i32> = None;
+            let mut height: Option<i32> = None;
+            let mut is_sticker = false;
+            let mut is_voice = doc.voice;
+            for attr in &d.attributes {
+                match attr {
+                    tl::enums::DocumentAttribute::Filename(a) => {
+                        filename = Some(a.file_name.clone());
+                    }
+                    tl::enums::DocumentAttribute::Video(a) => {
+                        duration_secs = Some(a.duration);
+                        width = Some(a.w);
+                        height = Some(a.h);
+                    }
+                    tl::enums::DocumentAttribute::Audio(a) => {
+                        duration_secs = Some(a.duration as f64);
+                        if a.voice {
+                            is_voice = true;
+                        }
+                    }
+                    tl::enums::DocumentAttribute::ImageSize(a) => {
+                        if width.is_none() {
+                            width = Some(a.w);
+                            height = Some(a.h);
+                        }
+                    }
+                    tl::enums::DocumentAttribute::Sticker(_) => {
+                        is_sticker = true;
+                    }
+                    _ => {}
+                }
+            }
+            let mime = if d.mime_type.is_empty() {
+                if is_sticker {
+                    "image/webp".to_string()
+                } else {
+                    "application/octet-stream".to_string()
+                }
+            } else {
+                d.mime_type.clone()
+            };
+            let kind = if is_sticker {
+                "sticker"
+            } else if doc.video
+                || mime.starts_with("video/")
+                || filename.as_deref().map(is_video_filename).unwrap_or(false)
+            {
+                "video"
+            } else if is_voice {
+                "voice"
+            } else if mime.starts_with("audio/") {
+                "audio"
+            } else {
+                "document"
+            };
+            let has_thumb = d.thumbs.as_ref().map(|t| !t.is_empty()).unwrap_or(false);
+            Some(MediaDto {
+                kind,
+                filename,
+                mime_type: mime,
+                size_bytes: d.size.max(0) as u64,
+                duration_secs,
+                width,
+                height,
+                dc_id: d.dc_id,
+                doc_id: d.id,
+                access_hash: d.access_hash,
+                file_ref_b64: BASE64_STD.encode(&d.file_reference),
+                has_thumb,
+            })
+        }
+        tl::enums::MessageMedia::Photo(photo) => {
+            let tl::enums::Photo::Photo(p) = photo.photo.as_ref()? else {
+                return None;
+            };
+            let mut width = None;
+            let mut height = None;
+            let mut max_size = 0u64;
+            for t in &p.sizes {
+                let (sz, w, h) = match t {
+                    tl::enums::PhotoSize::Size(s) => (s.size.max(0) as u64, Some(s.w), Some(s.h)),
+                    tl::enums::PhotoSize::PhotoCachedSize(c) => {
+                        (c.bytes.len() as u64, Some(c.w), Some(c.h))
+                    }
+                    tl::enums::PhotoSize::Progressive(pr) => {
+                        let m = pr.sizes.iter().copied().max().unwrap_or(0).max(0) as u64;
+                        (m, Some(pr.w), Some(pr.h))
+                    }
+                    _ => (0, None, None),
+                };
+                if sz >= max_size {
+                    max_size = sz;
+                    if w.is_some() {
+                        width = w;
+                        height = h;
+                    }
+                }
+            }
+            Some(MediaDto {
+                kind: "photo",
+                filename: Some(format!("photo_{}.jpg", p.id)),
+                mime_type: "image/jpeg".to_string(),
+                size_bytes: max_size,
+                duration_secs: None,
+                width,
+                height,
+                dc_id: p.dc_id,
+                doc_id: p.id,
+                access_hash: p.access_hash,
+                file_ref_b64: BASE64_STD.encode(&p.file_reference),
+                has_thumb: !p.sizes.is_empty(),
+            })
+        }
+        _ => None,
+    }
+}
+
+fn serialize_raw_message(
+    chat_id: i64,
+    msg: &tl::enums::Message,
+    user_names: &HashMap<i64, String>,
+    chat_names: &HashMap<i64, String>,
+) -> Option<MessageDto> {
+    let tl::enums::Message::Message(m) = msg else {
+        return None;
+    };
+    let sender_name = match &m.from_id {
+        Some(tl::enums::Peer::User(u)) => user_names.get(&u.user_id).cloned(),
+        Some(tl::enums::Peer::Chat(c)) => chat_names.get(&c.chat_id).cloned(),
+        Some(tl::enums::Peer::Channel(c)) => chat_names.get(&c.channel_id).cloned(),
+        None => None,
+    }
+    .or_else(|| m.post_author.clone())
+    .or_else(|| match &m.peer_id {
+        tl::enums::Peer::User(u) => user_names.get(&u.user_id).cloned(),
+        tl::enums::Peer::Chat(c) => chat_names.get(&c.chat_id).cloned(),
+        tl::enums::Peer::Channel(c) => chat_names.get(&c.channel_id).cloned(),
+    })
+    .unwrap_or_default();
+
+    Some(MessageDto {
+        message_id: m.id,
+        chat_id,
+        date: m.date as i64,
+        sender_name,
+        text: m.message.clone(),
+        links: extract_raw_links(&m.message, m.entities.as_deref(), m.media.as_ref()),
+        media: m.media.as_ref().and_then(serialize_raw_media),
+    })
+}
+
+async fn fetch_topic_search(
+    client: &Client,
+    peer_ref: PeerRef,
+    topic_id: i32,
+    query_str: &str,
+    filter: tl::enums::MessagesFilter,
+    offset_id: i32,
+    limit: usize,
+) -> Result<(Vec<tl::enums::Message>, HashMap<i64, String>, HashMap<i64, String>), ApiError> {
+    let req = tl::functions::messages::Search {
+        peer: peer_ref.into(),
+        q: query_str.to_string(),
+        from_id: None,
+        saved_peer_id: None,
+        saved_reaction: None,
+        top_msg_id: Some(topic_id),
+        filter,
+        min_date: 0,
+        max_date: 0,
+        offset_id,
+        add_offset: 0,
+        limit: limit as i32,
+        max_id: 0,
+        min_id: 0,
+        hash: 0,
+    };
+    let res = client
+        .invoke(&req)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_GATEWAY, "MESSAGES_FAILED", e.to_string()))?;
+    let (messages, users, chats) = unpack_raw_messages(res);
+    let (user_names, chat_names) = build_name_maps(users, chats);
+    Ok((messages, user_names, chat_names))
+}
+
 async fn messages_handler(
     State(state): State<Arc<AppState>>,
     AxumPath(chat_id): AxumPath<i64>,
@@ -1529,9 +1908,138 @@ async fn messages_handler(
         .trim()
         .to_ascii_lowercase();
     let query_str = q.q.as_deref().unwrap_or("").trim().to_string();
+    let topic_id = q.topic_id.filter(|&id| id > 0);
 
     let mut collected: Vec<MessageDto> = Vec::new();
     let mut seen_ids: HashSet<i32> = HashSet::new();
+
+    if let Some(tid) = topic_id {
+        if filter_str == "video" {
+            let (v_msgs, v_users, v_chats) = fetch_topic_search(
+                &client,
+                peer_ref,
+                tid,
+                &query_str,
+                tl::enums::MessagesFilter::InputMessagesFilterVideo,
+                offset_id,
+                limit,
+            )
+            .await?;
+            for m in &v_msgs {
+                if let Some(dto) = serialize_raw_message(chat_id, m, &v_users, &v_chats) {
+                    if dto.media.is_some() && seen_ids.insert(dto.message_id) {
+                        collected.push(dto);
+                    }
+                }
+            }
+            let (d_msgs, d_users, d_chats) = fetch_topic_search(
+                &client,
+                peer_ref,
+                tid,
+                &query_str,
+                tl::enums::MessagesFilter::InputMessagesFilterDocument,
+                offset_id,
+                limit,
+            )
+            .await?;
+            for m in &d_msgs {
+                if let Some(dto) = serialize_raw_message(chat_id, m, &d_users, &d_chats) {
+                    if dto
+                        .media
+                        .as_ref()
+                        .map(|md| md.kind == "video")
+                        .unwrap_or(false)
+                        && seen_ids.insert(dto.message_id)
+                    {
+                        collected.push(dto);
+                    }
+                }
+            }
+            collected.sort_by_key(|b| std::cmp::Reverse(b.message_id));
+            collected.truncate(limit);
+        } else if filter_str == "media" {
+            let (m_msgs, m_users, m_chats) = fetch_topic_search(
+                &client,
+                peer_ref,
+                tid,
+                &query_str,
+                tl::enums::MessagesFilter::InputMessagesFilterPhotoVideo,
+                offset_id,
+                limit,
+            )
+            .await?;
+            for m in &m_msgs {
+                if let Some(dto) = serialize_raw_message(chat_id, m, &m_users, &m_chats) {
+                    if dto.media.is_some() && seen_ids.insert(dto.message_id) {
+                        collected.push(dto);
+                    }
+                }
+            }
+            let (d_msgs, d_users, d_chats) = fetch_topic_search(
+                &client,
+                peer_ref,
+                tid,
+                &query_str,
+                tl::enums::MessagesFilter::InputMessagesFilterDocument,
+                offset_id,
+                limit,
+            )
+            .await?;
+            for m in &d_msgs {
+                if let Some(dto) = serialize_raw_message(chat_id, m, &d_users, &d_chats) {
+                    if dto.media.is_some() && seen_ids.insert(dto.message_id) {
+                        collected.push(dto);
+                    }
+                }
+            }
+            collected.sort_by_key(|b| std::cmp::Reverse(b.message_id));
+            collected.truncate(limit);
+        } else if !query_str.is_empty() {
+            let (s_msgs, s_users, s_chats) = fetch_topic_search(
+                &client,
+                peer_ref,
+                tid,
+                &query_str,
+                tl::enums::MessagesFilter::InputMessagesFilterEmpty,
+                offset_id,
+                limit,
+            )
+            .await?;
+            for m in &s_msgs {
+                if let Some(dto) = serialize_raw_message(chat_id, m, &s_users, &s_chats) {
+                    if seen_ids.insert(dto.message_id) {
+                        collected.push(dto);
+                    }
+                }
+            }
+        } else {
+            let req = tl::functions::messages::GetReplies {
+                peer: peer_ref.into(),
+                msg_id: tid,
+                offset_id,
+                offset_date: 0,
+                add_offset: 0,
+                limit: limit as i32,
+                max_id: 0,
+                min_id: 0,
+                hash: 0,
+            };
+            let res = client
+                .invoke(&req)
+                .await
+                .map_err(|e| api_err(StatusCode::BAD_GATEWAY, "MESSAGES_FAILED", e.to_string()))?;
+            let (r_msgs, r_users, r_chats) = unpack_raw_messages(res);
+            let (user_names, chat_names) = build_name_maps(r_users, r_chats);
+            for m in &r_msgs {
+                if let Some(dto) = serialize_raw_message(chat_id, m, &user_names, &chat_names) {
+                    if seen_ids.insert(dto.message_id) {
+                        collected.push(dto);
+                    }
+                }
+            }
+        }
+        return Ok(Json(serde_json::json!({ "messages": collected })));
+    }
 
     if filter_str == "video" {
         let mut v_iter = client

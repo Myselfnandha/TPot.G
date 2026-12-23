@@ -1,0 +1,499 @@
+package com.tgpowersuite.app.tv.ui.components
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Tag
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import com.tgpowersuite.app.tv.ui.models.TvForumTopicItem
+import com.tgpowersuite.app.tv.ui.theme.LocalTPotPalette
+import com.tgpowersuite.app.tv.ui.theme.TvTokens
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun TvTopicSelectorPane(
+    topics: List<TvForumTopicItem>,
+    selectedTopic: TvForumTopicItem?,
+    loading: Boolean,
+    onSelectTopic: (TvForumTopicItem?) -> Unit,
+    modifier: Modifier = Modifier,
+    headerSubtitle: String = "Select Topic",
+) {
+    val p = LocalTPotPalette.current
+    val totalUnread = remember(topics) { topics.sumOf { it.unreadCount.coerceAtLeast(0) } }
+    val latestDateSec = remember(topics) { topics.maxOfOrNull { it.lastDateSec } ?: 0L }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .focusGroup(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "Topics (${topics.size})",
+                color = p.textPrimary,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                text = headerSubtitle,
+                color = p.textMuted,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+
+        if (loading && topics.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(p.bgSurface.copy(alpha = 0.6f))
+                    .border(1.dp, p.borderSubtle, RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    CircularProgressIndicator(
+                        color = p.accent,
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(28.dp),
+                    )
+                    Text(
+                        text = "Loading topics...",
+                        color = p.textSecondary,
+                        fontSize = 13.sp,
+                    )
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(vertical = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                item(key = "all_topics") {
+                    TvTopicCard(
+                        title = "All Topics",
+                        metaText = if (topics.isEmpty()) "All messages & media" else "${topics.size} topics",
+                        dateText = formatTopicDate(latestDateSec),
+                        unreadCount = totalUnread,
+                        selected = selectedTopic == null,
+                        icon = Icons.Rounded.Forum,
+                        iconBgColor = p.accentDim,
+                        iconTint = p.accentBright,
+                        pinned = false,
+                        closed = false,
+                        onClick = { onSelectTopic(null) },
+                    )
+                }
+
+                if (topics.isEmpty()) {
+                    item(key = "empty_state") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 16.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(p.bgSurface.copy(alpha = 0.5f))
+                                .border(1.dp, p.borderSubtle, RoundedCornerShape(12.dp))
+                                .padding(20.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "No individual topics found. Select \"All Topics\" above to browse everything.",
+                                color = p.textSecondary,
+                                fontSize = 13.sp,
+                            )
+                        }
+                    }
+                } else {
+                    items(topics, key = { it.id }) { topic ->
+                        val resolvedColor = remember(topic.iconColor, p.accent) {
+                            topic.iconColor?.let { raw ->
+                                Color(0xFF000000L or (raw.toLong() and 0xFFFFFFL))
+                            } ?: p.accent
+                        }
+                        val meta = buildString {
+                            if (topic.unreadCount > 0) {
+                                append("${topic.unreadCount} unread")
+                            } else if (topic.closed) {
+                                append("Closed")
+                            } else {
+                                append("Topic #${topic.id}")
+                            }
+                        }
+                        TvTopicCard(
+                            title = topic.title,
+                            metaText = meta,
+                            dateText = formatTopicDate(topic.lastDateSec),
+                            unreadCount = topic.unreadCount,
+                            selected = selectedTopic?.id == topic.id,
+                            icon = if (topic.closed) Icons.Rounded.Lock else Icons.Rounded.Tag,
+                            iconBgColor = resolvedColor.copy(alpha = 0.20f),
+                            iconTint = resolvedColor,
+                            pinned = topic.pinned,
+                            closed = topic.closed,
+                            onClick = { onSelectTopic(topic) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun TvActiveTopicBar(
+    selectedTopic: TvForumTopicItem?,
+    onBackToTopics: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalTPotPalette.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val topicColor = remember(selectedTopic?.iconColor, p.accent) {
+        selectedTopic?.iconColor?.let { raw ->
+            Color(0xFF000000L or (raw.toLong() and 0xFFFFFFL))
+        } ?: p.accentBright
+    }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(p.bgSurface)
+            .border(1.dp, p.borderSubtle, RoundedCornerShape(12.dp))
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        val backBg by animateColorAsState(
+            targetValue = if (focused) p.accent.copy(alpha = 0.22f).compositeOver(p.bgSurfaceAlt) else p.bgSurfaceAlt,
+            label = "topicBackBg",
+        )
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(backBg)
+                .border(
+                    width = if (focused) 2.dp else 1.dp,
+                    color = if (focused) p.accentBright else p.borderSubtle,
+                    shape = RoundedCornerShape(8.dp),
+                )
+                .pointerHoverIcon(PointerIcon.Hand)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = ripple(color = p.accentBright),
+                    onClick = onBackToTopics,
+                )
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = "Back to topics",
+                tint = if (focused) p.accentBright else p.textPrimary,
+                modifier = Modifier.size(15.dp),
+            )
+            Text(
+                text = "Topics",
+                color = if (focused) p.accentBright else p.textPrimary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .size(24.dp)
+                .clip(RoundedCornerShape(7.dp))
+                .background(topicColor.copy(alpha = 0.20f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = if (selectedTopic == null) Icons.Rounded.Forum else if (selectedTopic.closed) Icons.Rounded.Lock else Icons.Rounded.Tag,
+                contentDescription = null,
+                tint = topicColor,
+                modifier = Modifier.size(14.dp),
+            )
+        }
+
+        Text(
+            text = selectedTopic?.title ?: "All Topics",
+            color = p.textPrimary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+
+        if (selectedTopic != null && selectedTopic.closed) {
+            TvBadge(
+                text = "CLOSED",
+                bgColor = p.bgSurfaceAlt,
+                textColor = p.textMuted,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TvTopicCard(
+    title: String,
+    metaText: String,
+    dateText: String,
+    unreadCount: Int,
+    selected: Boolean,
+    icon: ImageVector,
+    iconBgColor: Color,
+    iconTint: Color,
+    pinned: Boolean,
+    closed: Boolean,
+    onClick: () -> Unit,
+) {
+    val p = LocalTPotPalette.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val pressed by interactionSource.collectIsPressedAsState()
+
+    val scale by animateFloatAsState(
+        targetValue = when {
+            pressed -> 0.985f
+            focused -> 1.012f
+            else -> 1f
+        },
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "topicCardScale",
+    )
+
+    val shape = RoundedCornerShape(12.dp)
+    val bgColor by animateColorAsState(
+        targetValue = when {
+            focused -> p.accent.copy(alpha = if (p.isDark) 0.16f else 0.12f).compositeOver(p.bgSurface)
+            selected -> p.accent.copy(alpha = if (p.isDark) 0.10f else 0.08f).compositeOver(p.bgSurface)
+            else -> p.bgSurface
+        },
+        label = "topicCardBg",
+    )
+    val borderColor = when {
+        focused -> p.accentBright
+        selected -> p.accent.copy(alpha = 0.78f)
+        else -> p.borderSubtle
+    }
+    val borderWidth = when {
+        focused -> 2.dp
+        selected -> 1.5.dp
+        else -> TvTokens.BorderThin
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .zIndex(if (focused) 1f else 0f)
+            .scale(scale)
+            .clip(shape)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = ripple(color = p.accentBright),
+                onClick = onClick,
+            ),
+        shape = shape,
+        color = bgColor,
+        border = BorderStroke(borderWidth, borderColor),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(iconBgColor)
+                    .border(1.dp, iconTint.copy(alpha = 0.30f), RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = title,
+                        color = p.textPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (pinned) {
+                        Icon(
+                            imageVector = Icons.Rounded.PushPin,
+                            contentDescription = "Pinned",
+                            tint = p.accentBright,
+                            modifier = Modifier.size(12.dp),
+                        )
+                    }
+                    if (closed) {
+                        TvBadge(
+                            text = "LOCKED",
+                            bgColor = p.bgSurfaceAlt,
+                            textColor = p.textMuted,
+                        )
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = metaText,
+                        color = p.textMuted,
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (dateText.isNotEmpty()) {
+                        Text(
+                            text = "·",
+                            color = p.textMuted.copy(alpha = 0.6f),
+                            fontSize = 12.sp,
+                        )
+                        Text(
+                            text = dateText,
+                            color = p.accentBright,
+                            fontSize = 12.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+
+            if (unreadCount > 0) {
+                Spacer(modifier = Modifier.width(4.dp))
+                Box(
+                    modifier = Modifier
+                        .height(22.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (focused || selected) p.accentBright else p.accent)
+                        .padding(horizontal = 9.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (unreadCount > 999) "999+" else unreadCount.toString(),
+                        color = p.onAccent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun formatTopicDate(epochSec: Long): String {
+    if (epochSec <= 0L) return ""
+    val now = Calendar.getInstance()
+    val then = Calendar.getInstance().apply { timeInMillis = epochSec * 1000L }
+    val sameYear = now.get(Calendar.YEAR) == then.get(Calendar.YEAR)
+    val sameDay = sameYear && now.get(Calendar.DAY_OF_YEAR) == then.get(Calendar.DAY_OF_YEAR)
+    if (sameDay) return SimpleDateFormat("HH:mm", Locale.US).format(Date(epochSec * 1000L))
+    val diffDays = ((now.timeInMillis - then.timeInMillis) / 86_400_000L)
+    if (diffDays == 1L) return "Yesterday"
+    val pattern = if (sameYear) "MMM d" else "MMM d, yyyy"
+    return SimpleDateFormat(pattern, Locale.US).format(Date(epochSec * 1000L))
+}

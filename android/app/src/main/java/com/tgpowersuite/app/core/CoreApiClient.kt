@@ -92,6 +92,18 @@ data class CoreDialog(
     val username: String?,
     val kind: String,
     val unreadCount: Int,
+    val isForum: Boolean = false,
+)
+
+data class CoreForumTopic(
+    val id: Int,
+    val title: String,
+    val iconColor: Int? = null,
+    val iconEmojiId: Long? = null,
+    val unreadCount: Int = 0,
+    val lastDateSec: Long = 0L,
+    val closed: Boolean = false,
+    val pinned: Boolean = false,
 )
 
 data class CoreMedia(
@@ -342,6 +354,26 @@ class CoreApiClient(
                     username = obj.optNullableString("username"),
                     kind = obj.optSafeString("kind", "chat"),
                     unreadCount = obj.optSafeInt("unread_count", 0),
+                    isForum = obj.optBoolean("is_forum", false),
+                )
+            }
+        }
+
+    suspend fun getForumTopics(chatId: Long, limit: Int = 100): List<CoreForumTopic> =
+        withContext(Dispatchers.IO) {
+            val json = requestJson("GET", "/v1/dialogs/$chatId/topics?limit=$limit", readTimeoutMs = 45_000)
+            val arr = json.optJSONArray("topics") ?: JSONArray()
+            List(arr.length()) { idx ->
+                val obj = arr.getJSONObject(idx)
+                CoreForumTopic(
+                    id = obj.optSafeInt("id", 0),
+                    title = obj.optSafeString("title", "Topic"),
+                    iconColor = if (!obj.has("icon_color") || obj.isNull("icon_color")) null else obj.optInt("icon_color"),
+                    iconEmojiId = if (!obj.has("icon_emoji_id") || obj.isNull("icon_emoji_id")) null else obj.optLong("icon_emoji_id"),
+                    unreadCount = obj.optSafeInt("unread_count", 0),
+                    lastDateSec = obj.optSafeLong("last_date", 0L),
+                    closed = obj.optBoolean("closed", false),
+                    pinned = obj.optBoolean("pinned", false),
                 )
             }
         }
@@ -352,6 +384,7 @@ class CoreApiClient(
         offsetId: Long = 0L,
         filter: String = "all",
         query: String? = null,
+        topicId: Int? = null,
     ): List<CoreMessage> = withContext(Dispatchers.IO) {
         val sb = StringBuilder("/v1/chats/")
             .append(chatId)
@@ -363,6 +396,9 @@ class CoreApiClient(
             .append(encodeQuery(filter))
         if (!query.isNullOrBlank()) {
             sb.append("&q=").append(encodeQuery(query.trim()))
+        }
+        if (topicId != null && topicId > 0) {
+            sb.append("&topic_id=").append(topicId)
         }
         val json = requestJson("GET", sb.toString(), readTimeoutMs = 45_000)
         val arr = json.optJSONArray("messages") ?: JSONArray()

@@ -8,6 +8,17 @@ data class TvDialogItem(
     val username: String? = null,
     val kind: String = "channel",
     val unreadCount: Int = 0,
+    val isForum: Boolean = false,
+)
+
+data class TvForumTopicItem(
+    val id: Int,
+    val title: String,
+    val iconColor: Int? = null,
+    val unreadCount: Int = 0,
+    val lastDateSec: Long = 0L,
+    val closed: Boolean = false,
+    val pinned: Boolean = false,
 )
 
 data class TvEpisodeInfo(

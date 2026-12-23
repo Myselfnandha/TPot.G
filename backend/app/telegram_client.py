@@ -150,6 +150,12 @@ def _is_permanent_revocation(err: Exception) -> bool:
     """Returns True only when the error warrants wiping the stored session string."""
     return isinstance(err, PERMANENT_REVOCATION_ERRORS)
 
+
+def _format_exc(err: BaseException) -> str:
+    """Format an exception with its type name even when str(err) is empty (e.g. TimeoutError)."""
+    msg = str(err).strip()
+    return f"{type(err).__name__}: {msg}" if msg else type(err).__name__
+
 def generate_qr_data_url(url: str) -> str:
     """Generates a high-contrast base64 Data URL PNG for a QR code."""
     qr = qrcode.QRCode(
@@ -907,12 +913,12 @@ class TelegramClientManager:
                         try:
                             await cls._bounded_connect(cls._client, "primary-fallback", timeout=15.0)
                         except (asyncio.TimeoutError, Exception) as fb_err:
-                            logger.warning(f"Primary fallback connect notice: {fb_err}")
+                            logger.warning(f"Primary fallback connect notice: {_format_exc(fb_err)}")
                             await cls._close_client_safely(cls._client)
                             cls._client = None
                             return None
                     except (asyncio.TimeoutError, Exception) as conn_err:
-                        logger.warning(f"MTProto connect error (network may be switching): {conn_err}")
+                        logger.warning(f"MTProto connect error (network may be switching): {_format_exc(conn_err)}")
                         cls._record_db_lock_or_reset(conn_err)
                         await cls._close_client_safely(cls._client)
                         cls._client = None
@@ -945,7 +951,7 @@ class TelegramClientManager:
                         try:
                             await cls._bounded_connect(cls._client, "primary-reset", timeout=15.0)
                         except (asyncio.TimeoutError, Exception) as reset_err:
-                            logger.warning(f"Primary reset connect notice: {reset_err}")
+                            logger.warning(f"Primary reset connect notice: {_format_exc(reset_err)}")
                             await cls._close_client_safely(cls._client)
                             cls._client = None
                             return None
@@ -1022,18 +1028,36 @@ class TelegramClientManager:
                 cls._client = None
                 cls._is_ready = False
 
+        async def _check_client_auth_state(client: Any) -> str:
+            if not client or not client.is_connected():
+                return "retry"
+            try:
+                is_auth = bool(await client.is_user_authorized())
+            except SESSION_REVOKED_ERRORS as auth_rev_err:
+                logger.warning(f"reconnect_primary auth check detected revoked key ({_format_exc(auth_rev_err)}).")
+                cls._is_ready = False
+                return "unauthorized"
+            except Exception as auth_err:
+                logger.debug(f"reconnect_primary auth check notice: {_format_exc(auth_err)}")
+                return "retry"
+            cls._is_ready = is_auth
+            return "ok" if is_auth else "unauthorized"
+
         deadline = time.time() + timeout
         delay = 0.5
         while time.time() < deadline:
             try:
                 client = await cls.get_client()
-                if client and client.is_connected():
+                state = await _check_client_auth_state(client)
+                if state == "ok":
                     return True
+                if state == "unauthorized":
+                    return False
             except Exception as e:
-                logger.debug(f"reconnect_primary retry notice: {e}")
+                logger.debug(f"reconnect_primary retry notice: {_format_exc(e)}")
             await asyncio.sleep(min(delay, max(0.1, deadline - time.time())))
             delay = min(2.0, delay * 1.5)
-        return bool(cls._client and cls._client.is_connected())
+        return (await _check_client_auth_state(cls._client)) == "ok"
 
     @classmethod
     async def ensure_connected(cls, timeout: float = 15.0) -> bool:
@@ -1495,7 +1519,7 @@ class TelegramClientManager:
                             cls._is_secondary_ready = False
                             return None
                     except (asyncio.TimeoutError, Exception) as conn_err:
-                        logger.warning(f"Secondary MTProto connect error: {conn_err}")
+                        logger.warning(f"Secondary MTProto connect error: {_format_exc(conn_err)}")
                         cls._secondary_connect_backoff_until = time.monotonic() + 30.0
                         await cls._close_client_safely(cls._secondary_client)
                         cls._secondary_client = None

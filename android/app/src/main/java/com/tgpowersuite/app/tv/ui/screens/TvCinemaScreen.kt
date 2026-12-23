@@ -22,6 +22,7 @@ import com.tgpowersuite.app.data.LocalDbHelper
 import com.tgpowersuite.app.tv.ui.models.TvContinueItem
 import com.tgpowersuite.app.tv.ui.models.TvDialogItem
 import com.tgpowersuite.app.tv.ui.models.TvEpisodeInfo
+import com.tgpowersuite.app.tv.ui.models.TvForumTopicItem
 import com.tgpowersuite.app.tv.ui.models.TvMediaItem
 import com.tgpowersuite.app.tv.ui.player.TvPlayerRequest
 import kotlinx.coroutines.Dispatchers
@@ -63,6 +64,11 @@ fun TvCinemaScreen(
 
     var rawMessages by remember { mutableStateOf<List<CoreMessage>>(emptyList()) }
     var dialogs by remember { mutableStateOf<List<TvDialogItem>>(emptyList()) }
+    var topics by remember { mutableStateOf<List<TvForumTopicItem>>(emptyList()) }
+    var selectedTopic by remember { mutableStateOf<TvForumTopicItem?>(null) }
+    var showTopicPicker by remember { mutableStateOf(false) }
+    var loadingTopics by remember { mutableStateOf(false) }
+    var topicsJob by remember { mutableStateOf<Job?>(null) }
     var selectedChatId by remember {
         mutableStateOf<Long?>(
             if (tvPrefs.contains("selected_chat_id")) {
@@ -96,6 +102,52 @@ fun TvCinemaScreen(
     var loadNotice by remember { mutableStateOf<String?>(null) }
     var streamJob by remember { mutableStateOf<Job?>(null) }
 
+    fun loadTopics(chatId: Long) {
+        topicsJob?.cancel()
+        loadingTopics = true
+        showTopicPicker = true
+        topics = emptyList()
+        topicsJob = scope.launch {
+            try {
+                val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrNull()
+                val fetchedTopics = if (api != null) {
+                    withContext(Dispatchers.IO) {
+                        runCatching { api.getForumTopics(chatId = chatId, limit = 100) }
+                            .getOrDefault(emptyList())
+                            .map {
+                                TvForumTopicItem(
+                                    id = it.id,
+                                    title = it.title,
+                                    iconColor = it.iconColor,
+                                    unreadCount = it.unreadCount,
+                                    lastDateSec = it.lastDateSec,
+                                    closed = it.closed,
+                                    pinned = it.pinned,
+                                )
+                            }
+                    }
+                } else {
+                    emptyList()
+                }
+                if (!isActive || selectedChatId != chatId) return@launch
+                topics = fetchedTopics
+                if (fetchedTopics.isEmpty()) {
+                    // Gracefully fall back to showing videos when topics fail or are empty.
+                    showTopicPicker = false
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (isActive && selectedChatId == chatId) {
+                    topics = emptyList()
+                    showTopicPicker = false
+                }
+            } finally {
+                if (isActive && selectedChatId == chatId) loadingTopics = false
+            }
+        }
+    }
+
     fun loadCinema(forceRefresh: Boolean = false) {
         loadJob?.cancel()
         loadJob = scope.launch {
@@ -107,7 +159,7 @@ fun TvCinemaScreen(
                 if (api != null && (dialogs.isEmpty() || forceRefresh)) {
                     val fetchedDialogs = withContext(Dispatchers.IO) {
                         runCatching { api.getDialogs(limit = 500) }.getOrNull()?.map {
-                            TvDialogItem(it.chatId, it.title, it.username, it.kind, it.unreadCount)
+                            TvDialogItem(it.chatId, it.title, it.username, it.kind, it.unreadCount, isForum = it.isForum)
                         }
                     }
                     if (!fetchedDialogs.isNullOrEmpty()) {
@@ -145,13 +197,14 @@ fun TvCinemaScreen(
                         .map { it.toCoreMessage() }.distinctBy { it.messageId }
                 }
                 if (api != null && targetId != null) {
+                    val activeTopicId = selectedTopic?.id
                     val fetchedResult = withContext(Dispatchers.IO) {
                         runCatching {
-                            api.getMessages(chatId = targetId, limit = 100, filter = "video")
+                            api.getMessages(chatId = targetId, limit = 100, filter = "video", topicId = activeTopicId)
                                 .filter { it.media?.kind == "video" }
                         }
                     }
-                    if (!isActive || targetId != selectedChatId) return@launch
+                    if (!isActive || targetId != selectedChatId || activeTopicId != selectedTopic?.id) return@launch
                     val result = fetchedResult.getOrNull()
                     if (result != null) {
                         rawMessages = result.distinctBy { it.chatId to it.messageId }
@@ -177,7 +230,10 @@ fun TvCinemaScreen(
         }
     }
 
-    LaunchedEffect(selectedChatId) { loadCinema(forceRefresh = false) }
+    LaunchedEffect(selectedChatId, selectedTopic?.id, showTopicPicker, loadingTopics) {
+        if (showTopicPicker || loadingTopics) return@LaunchedEffect
+        loadCinema(forceRefresh = false)
+    }
     LaunchedEffect(isVisible) {
         if (isVisible) {
             val db = TgPowerApp.instance.localDb
@@ -298,18 +354,51 @@ fun TvCinemaScreen(
         loading = loading,
         isVisible = isVisible,
         loadNotice = loadNotice,
+        topics = topics,
+        selectedTopic = selectedTopic,
+        showTopicPicker = showTopicPicker,
+        loadingTopics = loadingTopics,
+        onSelectTopic = { topic ->
+            selectedTopic = topic
+            showTopicPicker = false
+            rawMessages = emptyList()
+            loadNotice = null
+            loading = true
+        },
+        onBackToTopics = {
+            val activeIsForum = dialogs.firstOrNull { it.chatId == selectedChatId }?.isForum == true
+            if (activeIsForum && topics.isNotEmpty()) {
+                showTopicPicker = true
+            }
+        },
         onSelectChat = { id, name ->
             val resolvedId = id?.takeIf { it != 0L }
                 ?: TgPowerApp.instance.credentialStore.getAccountMetadata(0)?.userId?.takeIf { it > 0L }
+            val targetDialog = dialogs.firstOrNull { it.chatId == resolvedId }
             if (resolvedId != selectedChatId) {
                 loadJob?.cancel()
+                topicsJob?.cancel()
                 streamJob?.cancel()
                 rawMessages = emptyList()
+                topics = emptyList()
+                selectedTopic = null
                 loadNotice = null
-                loading = true
+                if (targetDialog?.isForum == true && resolvedId != null) {
+                    loading = false
+                    selectedChatId = resolvedId
+                    selectedChatName = name
+                    loadTopics(resolvedId)
+                } else {
+                    loadingTopics = false
+                    showTopicPicker = false
+                    loading = true
+                    selectedChatId = resolvedId
+                    selectedChatName = name
+                }
+            } else {
+                selectedChatId = resolvedId
+                selectedChatName = name
             }
-            selectedChatId = resolvedId
-            selectedChatName = name
             tvPrefs.edit()
                 .putLong("selected_chat_id", resolvedId ?: -1L)
                 .putString("selected_chat_name", name)
@@ -344,7 +433,15 @@ fun TvCinemaScreen(
         },
         onDockFilterChange = { tvPrefs.edit().putString("dock_filter", it.name).apply() },
         onDockSearchChange = { tvPrefs.edit().putString("dock_search", it).apply() },
-        onRefresh = { loadCinema(forceRefresh = true) },
+        onRefresh = {
+            val activeId = selectedChatId
+            val activeIsForum = activeId != null && dialogs.firstOrNull { it.chatId == activeId }?.isForum == true
+            if (showTopicPicker && activeIsForum && activeId != null) {
+                loadTopics(activeId)
+            } else {
+                loadCinema(forceRefresh = true)
+            }
+        },
         onPlay = { item, resumeMs ->
             val preferVlc = TgPowerApp.instance.credentialStore.preferredPlayerPackage != null
             launchStream(item, resumeMs, useVlc = preferVlc)
