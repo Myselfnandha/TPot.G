@@ -13,6 +13,12 @@ import { formatBytes } from '@/lib/formatters';
 import { formatMediaDate } from '@/lib/seriesDraftEngine';
 import { ChatPickerModal } from '@/components/ChatPickerModal';
 import { VideoPlayerModal } from '@/components/VideoPlayerModal';
+import {
+  MediaCardGrid,
+  MediaCollectionListItem,
+  MediaGridCard,
+  MediaSplitPane,
+} from '@/components/media';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
@@ -27,13 +33,11 @@ import {
   ChevronDown,
   ChevronUp,
   Download,
-  Film,
   Pause,
   Pencil,
   Play,
   Plus,
   RefreshCw,
-  Sparkles,
   Trash2,
   Tv,
   X,
@@ -469,6 +473,10 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
     const ruleById = new Map(rules.map((r) => [r.id, r]));
     const grouped = new Map<string, TrackedEpisodeRelease[]>();
 
+    for (const rule of rules) {
+      grouped.set(rule.id, []);
+    }
+
     for (const det of detections) {
       const key = det.rule_id || det.series_title || 'unknown';
       const arr = grouped.get(key);
@@ -549,6 +557,11 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
       }
       if (b.latestTimestamp !== a.latestTimestamp) {
         return b.latestTimestamp - a.latestTimestamp;
+      }
+      const aEnabled = a.rule?.enabled ?? true;
+      const bEnabled = b.rule?.enabled ?? true;
+      if (aEnabled !== bEnabled) {
+        return aEnabled ? -1 : 1;
       }
       return a.title.localeCompare(b.title);
     });
@@ -1045,443 +1058,398 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
         </form>
       )}
 
-      {/* Tracked Rules Summary */}
-      {rules.length === 0 ? (
+      {/* Unified 2-Pane Auto Watch Layout */}
+      {showGroups.length === 0 ? (
         <div className="p-4 rounded-xl border border-dashed border-border/70 bg-background/40 text-xs text-muted-foreground flex items-center justify-between gap-3">
           <span>No shows tracked yet. Click &quot;Track Show&quot; or &quot;Track Next&quot; from Cinema Web Series to watch upcoming episodes automatically.</span>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-          {rules.map((rule) => {
-            const ruleActiveCount = activeDetections.filter((d) => d.rule_id === rule.id).length;
-            const fetchedS = rule.fetched_season ?? rule.last_season;
-            const fetchedE = rule.fetched_episode ?? rule.last_episode;
-            const hasAdvancedCursor =
-              fetchedS > rule.last_season || (fetchedS === rule.last_season && fetchedE > rule.last_episode);
-            return (
-              <div
-                key={rule.id}
-                className={`p-3.5 rounded-xl border transition-all space-y-2.5 ${
-                  rule.enabled ? 'border-border/70 bg-background/65' : 'border-border/40 bg-background/30 opacity-65'
-                }`}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-xs font-bold text-foreground truncate">{rule.title}</span>
-                      <Badge variant="outline" className="text-[10px] font-mono px-1.5 h-4 border-primary/30 text-primary">
-                        &gt; {formatCutoffBadge(rule.last_season, rule.last_episode)}
-                      </Badge>
-                      {hasAdvancedCursor && (
-                        <Badge variant="outline" className="text-[9px] font-mono px-1.5 h-4 border-emerald-500/35 text-emerald-700 dark:text-emerald-400">
-                          Found {formatCutoffBadge(fetchedS, fetchedE)}
-                        </Badge>
-                      )}
-                      {ruleActiveCount > 0 && (
-                        <Badge variant="secondary" className="text-[9px] h-4 px-1.5">
-                          {ruleActiveCount} sniffed
-                        </Badge>
-                      )}
-                    </div>
-                    <div className="text-[11px] text-muted-foreground mt-0.5 flex items-center gap-1.5 flex-wrap">
-                      <span>{rule.preferred_quality ? `${rule.preferred_quality}p target` : 'Auto Best'}</span>
-                      {rule.min_quality > 0 && <span>• Min {rule.min_quality}p</span>}
-                      <span>• {rule.source_channels.length ? `${rule.source_channels.length} chat(s)` : 'All chats + search'}</span>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-0.5 shrink-0">
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      onClick={() => handleScanNow(rule.id)}
-                      disabled={scanning || busyActionId !== null}
-                      className="h-7 w-7 cursor-pointer"
-                      title="Scan this show now"
-                      aria-label={`Scan ${rule.title} now`}
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${scanning ? 'animate-spin' : ''}`} />
-                    </Button>
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      onClick={() => startEditRule(rule)}
-                      disabled={busyActionId !== null}
-                      className="h-7 w-7 cursor-pointer"
-                      title="Edit target episode, quality, or channels"
-                      aria-label={`Edit ${rule.title}`}
-                    >
-                      <Pencil className="w-3.5 h-3.5" />
-                    </Button>
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      onClick={() => handleToggleRuleField(rule, 'enabled')}
-                      disabled={busyActionId !== null}
-                      className="h-7 w-7 cursor-pointer"
-                      title={rule.enabled ? 'Pause watcher' : 'Resume watcher'}
-                      aria-label={rule.enabled ? `Pause ${rule.title}` : `Resume ${rule.title}`}
-                    >
-                      {rule.enabled ? <Pause className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" /> : <Play className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />}
-                    </Button>
-                    {confirmDeleteRuleId === rule.id ? (
-                      <div className="flex items-center gap-1">
-                        <Button
-                          size="sm"
-                          variant="destructive"
-                          disabled={busyActionId === `delete_${rule.id}`}
-                          onClick={() => handleDeleteRule(rule)}
-                          className="h-7 px-2 text-[10px] cursor-pointer"
-                        >
-                          Remove
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={busyActionId === `delete_${rule.id}`}
-                          onClick={() => setConfirmDeleteRuleId(null)}
-                          className="h-7 px-1.5 text-[10px] cursor-pointer"
-                        >
-                          Cancel
-                        </Button>
-                      </div>
-                    ) : (
-                      <Button
-                        size="icon"
-                        variant="ghost"
-                        disabled={busyActionId !== null}
-                        onClick={() => setConfirmDeleteRuleId(rule.id)}
-                        className="h-7 w-7 text-muted-foreground hover:text-destructive cursor-pointer"
-                        title="Stop tracking"
-                        aria-label={`Stop tracking ${rule.title}`}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </Button>
-                    )}
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-border/30">
-                  <button
-                    type="button"
-                    disabled={busyActionId !== null}
-                    onClick={() => handleToggleRuleField(rule, 'auto_notify')}
-                    aria-pressed={rule.auto_notify}
-                    className={`text-[10px] px-2 py-0.5 rounded-md border inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
-                      rule.auto_notify
-                        ? 'border-primary/40 bg-primary/10 text-primary'
-                        : 'border-border/50 text-muted-foreground'
-                    }`}
-                  >
-                    <Bell className="w-2.5 h-2.5" /> Notify
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busyActionId !== null}
-                    onClick={() => handleToggleRuleField(rule, 'auto_save_me')}
-                    aria-pressed={rule.auto_save_me}
-                    className={`text-[10px] px-2 py-0.5 rounded-md border inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
-                      rule.auto_save_me
-                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
-                        : 'border-border/50 text-muted-foreground'
-                    }`}
-                  >
-                    <Bookmark className="w-2.5 h-2.5" /> Save to Me
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busyActionId !== null}
-                    onClick={() => handleToggleRuleField(rule, 'auto_download')}
-                    aria-pressed={rule.auto_download}
-                    className={`text-[10px] px-2 py-0.5 rounded-md border inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
-                      rule.auto_download
-                        ? 'border-sky-500/40 bg-sky-500/15 text-sky-700 dark:text-sky-400'
-                        : 'border-border/50 text-muted-foreground'
-                    }`}
-                  >
-                    <Download className="w-2.5 h-2.5" /> Auto FDM
-                  </button>
-                  {ruleActiveCount > 0 && (
-                    <button
-                      type="button"
-                      disabled={busyActionId !== null}
-                      onClick={() => handleMarkRuleWatched(rule.id, rule.title)}
-                      title="Mark all active episodes watched and advance cutoff"
-                      className="text-[10px] px-2 py-0.5 rounded-md border border-emerald-500/30 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10 inline-flex items-center gap-1 cursor-pointer ml-auto"
-                    >
-                      <CheckCheck className="w-2.5 h-2.5" /> Mark All Watched
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Detected Upcoming Releases & Quality Upgrades — 2-Pane Web Series Showcase */}
-      {showGroups.length > 0 && (
-        <div className="space-y-3 pt-2 border-t border-border/40">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 flex-wrap">
-              <Sparkles className="w-4 h-4 text-primary" />
-              <span className="text-xs font-semibold text-foreground">Fetched Upcoming Episodes &amp; Quality Upgrades</span>
-              <Badge variant="secondary" className="text-[10px] h-5 px-2 font-mono">
-                {activeDetections.length} New
-              </Badge>
-            </div>
-            {loading && <span className="text-[11px] text-muted-foreground">Refreshing...</span>}
-          </div>
-
-          <div className="flex flex-col lg:flex-row gap-5 items-start w-full">
-            {/* Left Sidebar: Tracked Shows List */}
-            <div className="w-full lg:w-60 xl:w-72 2xl:w-80 shrink-0 space-y-2 p-3 rounded-2xl border border-border/70 bg-card/75 backdrop-blur-md shadow-xs">
-              <div className="flex items-center justify-between pb-2 border-b border-border/40 px-1">
+        <div className="pt-2 border-t border-border/40">
+          <MediaSplitPane
+            fillHeight={false}
+            leftWidthClassName="lg:w-60 xl:w-72 2xl:w-80"
+            resetScrollKey={activeShow?.id ?? null}
+            leftHeader={
+              <>
                 <span className="text-xs font-semibold text-foreground">Tracked Shows ({showGroups.length})</span>
-                <span className="text-[10px] text-muted-foreground font-mono">Select a Show</span>
-              </div>
-              <div className="space-y-1.5 max-h-[320px] lg:max-h-[calc(100vh-210px)] overflow-y-auto scrollbar-thin pr-1">
-                {showGroups.map((show) => {
-                  const isSelected = activeShow?.id === show.id;
-                  const seasonCount = show.seasons.length || (show.rule?.last_season ? Math.max(1, show.rule.last_season) : 1);
-                  const epCount = show.activeCount > 0 ? show.activeCount : show.allCount;
-                  return (
-                    <button
-                      type="button"
-                      key={show.id}
-                      onClick={() => {
-                        setSelectedShowId(show.id);
-                        setSelectedRuleFilter(show.rule?.id ?? null);
-                      }}
-                      className={`w-full text-left p-2.5 rounded-xl border transition-all cursor-pointer flex items-center gap-2.5 ${
-                        isSelected
-                          ? 'border-primary bg-primary/10 ring-1 ring-primary/40 text-foreground'
-                          : 'border-border/60 hover:bg-muted/40 text-muted-foreground hover:text-foreground'
-                      }`}
-                    >
-                      <div className="relative w-10 h-10 rounded-lg overflow-hidden bg-zinc-950 border border-border/60 shrink-0 flex items-center justify-center">
-                        <span className="text-[11px] font-bold tracking-tight text-primary/80 select-none z-0">
-                          {getSeriesInitials(show.title)}
-                        </span>
-                        {show.leadDetection && (
-                          <img
-                            src={getDetectionThumbUrl(show.leadDetection)}
-                            alt=""
-                            aria-hidden="true"
-                            loading="lazy"
-                            className="absolute inset-0 z-[1] w-full h-full object-cover"
-                            onError={(e) => {
-                              (e.currentTarget as HTMLElement).style.display = 'none';
-                            }}
-                          />
-                        )}
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="text-xs font-semibold truncate text-foreground leading-snug">
-                          {show.title}
-                        </div>
-                        <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground mt-0.5 font-mono">
-                          <span>{seasonCount}S</span>
-                          <span>•</span>
-                          <span>{epCount}{epCount === 1 ? 'EP' : 'EPs'}</span>
-                          {show.latestDateFormatted && (
-                            <>
-                              <span>•</span>
-                              <span className="text-primary truncate">{show.latestDateFormatted}</span>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Right Main Panel: Selected Show Header, Season Pills & 4-Col Episode Grid */}
-            {activeShow && (() => {
-              const currentSeasonNum = activeSeasons[activeShow.id] ?? activeShow.seasons[0]?.seasonNumber ?? 1;
-              const currentSeason =
-                activeShow.seasons.find((s) => s.seasonNumber === currentSeasonNum) || activeShow.seasons[0] || null;
-
-              return (
-                <div className="flex-1 min-w-0 w-full rounded-2xl border border-border/80 bg-card/85 backdrop-blur-md p-4 sm:p-5 shadow-sm space-y-4">
-                  {/* Show Header Card */}
-                  <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pb-3 border-b border-border/40">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className="relative w-12 h-12 rounded-xl overflow-hidden bg-zinc-950 border border-border/60 shrink-0 flex items-center justify-center">
-                        <span className="text-sm font-bold tracking-tight text-primary/80 select-none z-0">
-                          {getSeriesInitials(activeShow.title)}
-                        </span>
-                        {activeShow.leadDetection && (
-                          <img
-                            src={getDetectionThumbUrl(activeShow.leadDetection)}
-                            alt=""
-                            aria-hidden="true"
-                            className="absolute inset-0 z-[1] w-full h-full object-cover"
-                            onError={(e) => {
-                              (e.currentTarget as HTMLElement).style.display = 'none';
-                            }}
-                          />
-                        )}
-                      </div>
-                      <div className="min-w-0">
-                        <h3 className="text-sm sm:text-base font-bold text-foreground truncate">
-                          {activeShow.title}
-                        </h3>
-                        <div className="flex items-center gap-2 text-xs text-muted-foreground mt-0.5 flex-wrap font-mono">
-                          <Badge variant="outline" className="text-[10px] h-4.5 px-1.5 border-primary/30 text-primary font-semibold">
-                            {activeShow.seasons.length || 1} {(activeShow.seasons.length || 1) === 1 ? 'Season' : 'Seasons'}
-                          </Badge>
-                          <span>{activeShow.visibleCount} {activeShow.visibleCount === 1 ? 'Episode' : 'Episodes'}</span>
-                          <span>•</span>
-                          <span>{formatBytes(activeShow.totalBytes)}</span>
-                          {activeShow.latestDateFormatted && (
-                            <span className="flex items-center gap-1 text-primary">
-                              <Calendar className="w-3 h-3" />
-                              Latest: {activeShow.latestDateFormatted}
-                            </span>
-                          )}
-                          {activeShow.rule && (
-                            <Badge variant="secondary" className="text-[10px] h-4.5 px-1.5 font-mono">
-                              Watched {formatCutoffBadge(activeShow.rule.last_season, activeShow.rule.last_episode)}
-                            </Badge>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Show Action Buttons */}
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <Button
-                        size="sm"
-                        variant="default"
-                        disabled={scanning}
-                        onClick={() => handleScanNow(activeShow.rule?.id)}
-                        className="h-8 px-3 text-xs gap-1.5 font-medium cursor-pointer"
-                        title="Check Telegram now for newer episodes"
-                      >
-                        <RefreshCw className={`w-3.5 h-3.5 ${scanning ? 'animate-spin' : ''}`} />
-                        <span>Check Now</span>
-                      </Button>
-                      {activeShow.rule && activeShow.activeCount > 0 && (
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          disabled={busyActionId !== null}
-                          onClick={() => handleMarkRuleWatched(activeShow.rule!.id, activeShow.title)}
-                          className="h-8 px-2.5 text-xs gap-1 cursor-pointer text-emerald-700 dark:text-emerald-400"
-                          title="Mark all active episodes watched and advance cutoff"
-                        >
-                          <CheckCheck className="w-3.5 h-3.5" />
-                          <span>Mark All Watched</span>
-                        </Button>
-                      )}
-                      {activeShow.watchedCount > 0 && (
-                        <>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => setShowWatchedHistory((v) => !v)}
-                            className="h-8 px-2.5 text-xs cursor-pointer"
-                          >
-                            {showWatchedHistory ? 'Hide Watched' : `Watched (${activeShow.watchedCount})`}
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            disabled={busyActionId !== null}
-                            onClick={() => handleClearWatched(activeShow.rule?.id)}
-                            className="h-8 px-2 text-xs text-muted-foreground hover:text-foreground cursor-pointer"
-                          >
-                            Clear Watched
-                          </Button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Season Filter Pills */}
-                  {activeShow.seasons.length > 0 && (
-                    <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
-                      {activeShow.seasons.map((season) => {
-                        const isActive = season.seasonNumber === currentSeason?.seasonNumber;
-                        return (
-                          <button
-                            type="button"
-                            key={season.seasonNumber}
-                            onClick={() => setActiveSeasons((prev) => ({ ...prev, [activeShow.id]: season.seasonNumber }))}
-                            className={`text-xs px-3 py-1.5 rounded-lg transition-all cursor-pointer flex items-center gap-1.5 font-medium shrink-0 ${
-                              isActive
-                                ? 'bg-primary text-primary-foreground font-semibold shadow-xs'
-                                : 'bg-muted/40 text-muted-foreground hover:bg-muted hover:text-foreground'
-                            }`}
-                          >
-                            <span>{season.seasonLabel}</span>
-                            <span
-                              className={`text-[10px] font-mono px-1 py-0.2 rounded shrink-0 ${
-                                isActive ? 'bg-primary-foreground/15 text-primary-foreground' : 'bg-muted text-muted-foreground'
-                              }`}
-                            >
-                              {season.episodes.length} {season.episodes.length === 1 ? 'EP' : 'EPs'}
-                            </span>
-                            <span className="text-[10px] opacity-75 font-mono">
-                              {formatBytes(season.totalBytes)}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {activeDetections.length > 0 && (
+                    <Badge variant="secondary" className="text-[9px] h-4 px-1.5 font-mono">
+                      {activeDetections.length} New
+                    </Badge>
                   )}
+                  {loading && <span className="text-[10px] text-muted-foreground">Refreshing...</span>}
+                </div>
+              </>
+            }
+            leftItems={showGroups.map((show) => {
+              const isSelected = activeShow?.id === show.id;
+              const seasonCount = show.seasons.length || (show.rule?.last_season ? Math.max(1, show.rule.last_season) : 1);
+              const epCount = show.activeCount > 0 ? show.activeCount : show.allCount;
+              const isEnabled = show.rule?.enabled ?? true;
+              return (
+                <MediaCollectionListItem
+                  key={show.id}
+                  selected={isSelected}
+                  onClick={() => {
+                    setSelectedShowId(show.id);
+                    setSelectedRuleFilter(show.rule?.id ?? null);
+                  }}
+                  title={show.title}
+                  titleAttr={show.title}
+                  thumbUrl={show.leadDetection ? getDetectionThumbUrl(show.leadDetection) : undefined}
+                  fallback={
+                    <span className="text-[11px] font-bold tracking-tight text-primary/80 select-none">
+                      {getSeriesInitials(show.title)}
+                    </span>
+                  }
+                  metaParts={[
+                    `${seasonCount}S`,
+                    `${epCount}${epCount === 1 ? 'EP' : 'EPs'}`,
+                  ]}
+                  accentDate={show.latestDateFormatted || null}
+                  statusIndicator={
+                    show.rule ? (
+                      <span
+                        title={isEnabled ? 'Watching' : 'Paused'}
+                        aria-label={isEnabled ? 'Watching' : 'Paused'}
+                        className={`w-2 h-2 rounded-full shrink-0 ${
+                          isEnabled ? 'bg-emerald-500' : 'bg-amber-500/75'
+                        }`}
+                      />
+                    ) : undefined
+                  }
+                  className={!isEnabled ? 'opacity-70' : undefined}
+                />
+              );
+            })}
+            rightContent={
+              activeShow ? (() => {
+                const currentSeasonNum = activeSeasons[activeShow.id] ?? activeShow.seasons[0]?.seasonNumber ?? 1;
+                const currentSeason =
+                  activeShow.seasons.find((s) => s.seasonNumber === currentSeasonNum) || activeShow.seasons[0] || null;
+                const activeRule = activeShow.rule;
+                const fetchedS = activeRule ? (activeRule.fetched_season ?? activeRule.last_season) : 0;
+                const fetchedE = activeRule ? (activeRule.fetched_episode ?? activeRule.last_episode) : 0;
+                const hasAdvancedCursor = Boolean(
+                  activeRule &&
+                    (fetchedS > activeRule.last_season ||
+                      (fetchedS === activeRule.last_season && fetchedE > activeRule.last_episode))
+                );
 
-                  {/* 4-Column Episode Grid */}
-                  {currentSeason ? (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 pt-1">
-                      {currentSeason.episodes.map((det) => {
-                        const thumbUrl = getDetectionThumbUrl(det);
-                        const dateFormatted = formatMediaDate(det.posted_at || det.detected_at || det.updated_at);
-                        const statusLabel =
-                          det.status === 'watched'
-                            ? 'Watched'
-                            : det.auto_downloaded
-                            ? 'FDM Sent'
-                            : det.saved_to_me
-                            ? 'Saved'
-                            : det.status === 'upgraded'
-                            ? 'Upgraded'
-                            : 'New';
-
-                        return (
-                          <div
-                            key={det.id}
-                            className={`relative h-full rounded-xl border bg-background/60 hover:bg-accent/40 backdrop-blur-xs p-2.5 transition-all flex flex-col justify-between shadow-xs group ${
-                              det.status === 'watched'
-                                ? 'border-border/40 opacity-65'
-                                : det.status === 'upgraded'
-                                ? 'border-emerald-500/40 bg-emerald-500/5 hover:border-emerald-500/60'
-                                : 'border-border/60 hover:border-primary/40'
-                            }`}
-                          >
-                            {/* 16:9 Thumbnail Frame */}
-                            <div className="relative aspect-video rounded-lg overflow-hidden bg-zinc-950 flex items-center justify-center">
-                              <div className="absolute inset-0 flex items-center justify-center bg-zinc-900 pointer-events-none z-0">
-                                <Film className="w-6 h-6 text-zinc-600" />
-                              </div>
+                return (
+                  <div className="space-y-4">
+                    {/* Show Header Card with compact Rule Controls */}
+                    <div className="pb-3 border-b border-border/40 space-y-2.5">
+                      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="relative w-12 h-12 rounded-xl overflow-hidden bg-zinc-950 border border-border/60 shrink-0 flex items-center justify-center">
+                            <span className="text-sm font-bold tracking-tight text-primary/80 select-none z-0">
+                              {getSeriesInitials(activeShow.title)}
+                            </span>
+                            {activeShow.leadDetection && (
                               <img
-                                src={thumbUrl}
+                                src={getDetectionThumbUrl(activeShow.leadDetection)}
                                 alt=""
                                 aria-hidden="true"
-                                loading="lazy"
-                                className="relative z-[1] w-full h-full object-cover transition-transform group-hover:scale-105 duration-300"
+                                className="absolute inset-0 z-[1] w-full h-full object-cover"
                                 onError={(e) => {
                                   (e.currentTarget as HTMLElement).style.display = 'none';
                                 }}
                               />
-                              <div className="absolute top-1.5 left-1.5 z-10 flex items-center gap-1">
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <h3 className="text-sm sm:text-base font-bold text-foreground truncate">
+                                {activeShow.title}
+                              </h3>
+                              {activeRule && (
+                                <Badge
+                                  variant="outline"
+                                  className={`text-[9px] h-4 px-1.5 font-medium ${
+                                    activeRule.enabled
+                                      ? 'border-emerald-500/35 text-emerald-700 dark:text-emerald-400 bg-emerald-500/10'
+                                      : 'border-amber-500/35 text-amber-700 dark:text-amber-400 bg-amber-500/10'
+                                  }`}
+                                >
+                                  {activeRule.enabled ? 'Active' : 'Paused'}
+                                </Badge>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-2 text-xs text-muted-foreground mt-0.5 flex-wrap font-mono">
+                              <Badge variant="outline" className="text-[10px] h-4.5 px-1.5 border-primary/30 text-primary font-semibold">
+                                {activeShow.seasons.length || 1} {(activeShow.seasons.length || 1) === 1 ? 'Season' : 'Seasons'}
+                              </Badge>
+                              <span>{activeShow.visibleCount} {activeShow.visibleCount === 1 ? 'Episode' : 'Episodes'}</span>
+                              {activeShow.totalBytes > 0 && (
+                                <>
+                                  <span>•</span>
+                                  <span>{formatBytes(activeShow.totalBytes)}</span>
+                                </>
+                              )}
+                              {activeShow.latestDateFormatted && (
+                                <span className="flex items-center gap-1 text-primary">
+                                  <Calendar className="w-3 h-3" />
+                                  Latest: {activeShow.latestDateFormatted}
+                                </span>
+                              )}
+                              {activeRule && (
+                                <Badge variant="secondary" className="text-[10px] h-4.5 px-1.5 font-mono">
+                                  &gt; {formatCutoffBadge(activeRule.last_season, activeRule.last_episode)}
+                                </Badge>
+                              )}
+                              {hasAdvancedCursor && (
+                                <Badge variant="outline" className="text-[9px] font-mono px-1.5 h-4.5 border-emerald-500/35 text-emerald-700 dark:text-emerald-400">
+                                  Found {formatCutoffBadge(fetchedS, fetchedE)}
+                                </Badge>
+                              )}
+                            </div>
+                            {activeRule && (
+                              <div className="text-[11px] text-muted-foreground mt-0.5 flex items-center gap-1.5 flex-wrap">
+                                <span>{activeRule.preferred_quality ? `${activeRule.preferred_quality}p target` : 'Auto Best'}</span>
+                                {activeRule.min_quality > 0 && <span>• Min {activeRule.min_quality}p</span>}
+                                <span>• {activeRule.source_channels.length ? `${activeRule.source_channels.length} chat(s)` : 'All chats + search'}</span>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Show Action Buttons */}
+                        <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                          <Button
+                            size="sm"
+                            variant="default"
+                            disabled={scanning}
+                            onClick={() => handleScanNow(activeRule?.id)}
+                            className="h-8 px-3 text-xs gap-1.5 font-medium cursor-pointer"
+                            title="Check Telegram now for newer episodes"
+                          >
+                            <RefreshCw className={`w-3.5 h-3.5 ${scanning ? 'animate-spin' : ''}`} />
+                            <span>Check Now</span>
+                          </Button>
+                          {activeRule && (
+                            <>
+                              <Button
+                                size="icon"
+                                variant="outline"
+                                onClick={() => handleToggleRuleField(activeRule, 'enabled')}
+                                disabled={busyActionId !== null}
+                                className="h-8 w-8 cursor-pointer"
+                                title={activeRule.enabled ? 'Pause watcher' : 'Resume watcher'}
+                                aria-label={activeRule.enabled ? `Pause ${activeRule.title}` : `Resume ${activeRule.title}`}
+                              >
+                                {activeRule.enabled ? (
+                                  <Pause className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                                ) : (
+                                  <Play className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                                )}
+                              </Button>
+                              <Button
+                                size="icon"
+                                variant="outline"
+                                onClick={() => startEditRule(activeRule)}
+                                disabled={busyActionId !== null}
+                                className="h-8 w-8 cursor-pointer"
+                                title="Edit target episode, quality, or channels"
+                                aria-label={`Edit ${activeRule.title}`}
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </Button>
+                              {confirmDeleteRuleId === activeRule.id ? (
+                                <div className="flex items-center gap-1">
+                                  <Button
+                                    size="sm"
+                                    variant="destructive"
+                                    disabled={busyActionId === `delete_${activeRule.id}`}
+                                    onClick={() => handleDeleteRule(activeRule)}
+                                    className="h-8 px-2.5 text-[11px] cursor-pointer"
+                                  >
+                                    Remove
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={busyActionId === `delete_${activeRule.id}`}
+                                    onClick={() => setConfirmDeleteRuleId(null)}
+                                    className="h-8 px-2 text-[11px] cursor-pointer"
+                                  >
+                                    Cancel
+                                  </Button>
+                                </div>
+                              ) : (
+                                <Button
+                                  size="icon"
+                                  variant="outline"
+                                  disabled={busyActionId !== null}
+                                  onClick={() => setConfirmDeleteRuleId(activeRule.id)}
+                                  className="h-8 w-8 text-muted-foreground hover:text-destructive cursor-pointer"
+                                  title="Stop tracking"
+                                  aria-label={`Stop tracking ${activeRule.title}`}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </Button>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Rule Toggles & Episode History Controls */}
+                      {(activeRule || activeShow.watchedCount > 0) && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border/30">
+                          {activeRule ? (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={busyActionId !== null}
+                                onClick={() => handleToggleRuleField(activeRule, 'auto_notify')}
+                                aria-pressed={activeRule.auto_notify}
+                                className={`text-[10px] px-2 py-1 rounded-md border inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
+                                  activeRule.auto_notify
+                                    ? 'border-primary/40 bg-primary/10 text-primary'
+                                    : 'border-border/50 text-muted-foreground hover:text-foreground'
+                                }`}
+                              >
+                                <Bell className="w-2.5 h-2.5" /> Notify
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busyActionId !== null}
+                                onClick={() => handleToggleRuleField(activeRule, 'auto_save_me')}
+                                aria-pressed={activeRule.auto_save_me}
+                                className={`text-[10px] px-2 py-1 rounded-md border inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
+                                  activeRule.auto_save_me
+                                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                                    : 'border-border/50 text-muted-foreground hover:text-foreground'
+                                }`}
+                              >
+                                <Bookmark className="w-2.5 h-2.5" /> Save to Me
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busyActionId !== null}
+                                onClick={() => handleToggleRuleField(activeRule, 'auto_download')}
+                                aria-pressed={activeRule.auto_download}
+                                className={`text-[10px] px-2 py-1 rounded-md border inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
+                                  activeRule.auto_download
+                                    ? 'border-sky-500/40 bg-sky-500/15 text-sky-700 dark:text-sky-400'
+                                    : 'border-border/50 text-muted-foreground hover:text-foreground'
+                                }`}
+                              >
+                                <Download className="w-2.5 h-2.5" /> Auto FDM
+                              </button>
+                            </div>
+                          ) : (
+                            <div />
+                          )}
+
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {activeRule && activeShow.activeCount > 0 && (
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                disabled={busyActionId !== null}
+                                onClick={() => handleMarkRuleWatched(activeRule.id, activeShow.title)}
+                                className="h-7 px-2.5 text-[11px] gap-1 cursor-pointer text-emerald-700 dark:text-emerald-400"
+                                title="Mark all active episodes watched and advance cutoff"
+                              >
+                                <CheckCheck className="w-3 h-3" />
+                                <span>Mark All Watched</span>
+                              </Button>
+                            )}
+                            {activeShow.watchedCount > 0 && (
+                              <>
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => setShowWatchedHistory((v) => !v)}
+                                  className="h-7 px-2.5 text-[11px] cursor-pointer"
+                                >
+                                  {showWatchedHistory ? 'Hide Watched' : `Watched (${activeShow.watchedCount})`}
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={busyActionId !== null}
+                                  onClick={() => handleClearWatched(activeRule?.id)}
+                                  className="h-7 px-2 text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
+                                >
+                                  Clear Watched
+                                </Button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Season Filter Pills */}
+                    {activeShow.seasons.length > 0 && (
+                      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
+                        {activeShow.seasons.map((season) => {
+                          const isActive = season.seasonNumber === currentSeason?.seasonNumber;
+                          return (
+                            <button
+                              type="button"
+                              key={season.seasonNumber}
+                              onClick={() => setActiveSeasons((prev) => ({ ...prev, [activeShow.id]: season.seasonNumber }))}
+                              className={`text-xs px-3 py-1.5 rounded-lg transition-all cursor-pointer flex items-center gap-1.5 font-medium shrink-0 ${
+                                isActive
+                                  ? 'bg-primary text-primary-foreground font-semibold shadow-xs'
+                                  : 'bg-muted/40 text-muted-foreground hover:bg-muted hover:text-foreground'
+                              }`}
+                            >
+                              <span>{season.seasonLabel}</span>
+                              <span
+                                className={`text-[10px] font-mono px-1 py-0.2 rounded shrink-0 ${
+                                  isActive ? 'bg-primary-foreground/15 text-primary-foreground' : 'bg-muted text-muted-foreground'
+                                }`}
+                              >
+                                {season.episodes.length} {season.episodes.length === 1 ? 'EP' : 'EPs'}
+                              </span>
+                              <span className="text-[10px] opacity-75 font-mono">
+                                {formatBytes(season.totalBytes)}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Episode Grid */}
+                    {currentSeason ? (
+                      <MediaCardGrid className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 pt-1">
+                        {currentSeason.episodes.map((det) => {
+                          const dateFormatted = formatMediaDate(det.posted_at || det.detected_at || det.updated_at);
+                          const statusLabel =
+                            det.status === 'watched'
+                              ? 'Watched'
+                              : det.auto_downloaded
+                              ? 'FDM Sent'
+                              : det.saved_to_me
+                              ? 'Saved'
+                              : det.status === 'upgraded'
+                              ? 'Upgraded'
+                              : 'New';
+
+                          return (
+                            <MediaGridCard
+                              key={det.id}
+                              tone={
+                                det.status === 'watched'
+                                  ? 'muted'
+                                  : det.status === 'upgraded'
+                                  ? 'upgraded'
+                                  : 'default'
+                              }
+                              thumbUrl={getDetectionThumbUrl(det)}
+                              topLeftBadges={
                                 <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase bg-primary text-primary-foreground shadow-xs">
                                   {det.episode_label}
                                 </span>
-                              </div>
-                              <div className="absolute top-1.5 right-1.5 z-10 flex items-center gap-1">
+                              }
+                              topRightBadges={
                                 <span
                                   className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-semibold shadow-xs backdrop-blur-md ${
                                     det.status === 'upgraded'
@@ -1497,144 +1465,141 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                                   {det.quality_label}
                                   {det.previous_quality_label ? ' ↑' : ''}
                                 </span>
-                              </div>
-                              <div className="absolute bottom-1.5 right-1.5 z-10">
+                              }
+                              bottomRightBadge={
                                 <span className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-black/75 text-white backdrop-blur-md">
                                   {statusLabel}
                                 </span>
-                              </div>
-                              <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center z-20 pointer-events-none">
+                              }
+                              onThumbClick={() => handlePlay(det)}
+                              playLabel={`Stream ${det.series_title} ${det.episode_label}`}
+                              playTitle="Stream Episode"
+                              title={det.clean_name || det.filename}
+                              titleAttr={det.filename}
+                              onTitleClick={() => handlePlay(det)}
+                              topRightAction={
                                 <button
                                   type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handlePlay(det);
-                                  }}
-                                  aria-label={`Stream ${det.series_title} ${det.episode_label}`}
-                                  className="w-9 h-9 rounded-full bg-primary text-primary-foreground flex items-center justify-center shadow-lg group-hover:scale-110 transition-transform cursor-pointer pointer-events-auto"
-                                  title="Stream Episode"
+                                  disabled={busyActionId !== null}
+                                  onClick={() => handleDismissDetection(det)}
+                                  title="Dismiss entry"
+                                  aria-label={`Dismiss ${det.series_title} ${det.episode_label}`}
+                                  className="p-0.5 text-muted-foreground/70 hover:text-destructive cursor-pointer shrink-0"
                                 >
-                                  <Play className="w-4 h-4 fill-current ml-0.5" />
+                                  <X className="w-3 h-3" />
                                 </button>
-                              </div>
-                            </div>
-
-                            {/* Episode Meta */}
-                            <div className="pt-2 space-y-1.5 flex-1 flex flex-col justify-between">
-                              <div>
-                                <div className="flex items-center justify-between gap-1">
-                                  <button
-                                    type="button"
+                              }
+                              metaLeft={formatBytes(det.file_size)}
+                              metaRight={dateFormatted || undefined}
+                              actions={
+                                <>
+                                  <Button
+                                    size="sm"
+                                    variant="default"
                                     onClick={() => handlePlay(det)}
-                                    className="text-left text-xs font-semibold text-foreground line-clamp-1 hover:text-primary transition-colors cursor-pointer min-w-0 flex-1"
-                                    title={det.filename}
+                                    className="h-6 flex-1 text-[10px] px-2 gap-1 cursor-pointer bg-primary text-primary-foreground hover:opacity-90 font-medium"
                                   >
-                                    {det.clean_name || det.filename}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={busyActionId !== null}
-                                    onClick={() => handleDismissDetection(det)}
-                                    title="Dismiss entry"
-                                    aria-label={`Dismiss ${det.series_title} ${det.episode_label}`}
-                                    className="p-0.5 text-muted-foreground/70 hover:text-destructive cursor-pointer shrink-0"
+                                    <Play className="w-2.5 h-2.5 fill-current" />
+                                    <span>Play</span>
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    onClick={() => handleLaunchVlc(det)}
+                                    className="h-6 px-1.5 text-[10px] font-medium cursor-pointer text-orange-700 dark:text-orange-400 hover:bg-orange-500/10 transition-colors"
+                                    title="Play in VLC"
                                   >
-                                    <X className="w-3 h-3" />
-                                  </button>
-                                </div>
-                                <div className="flex items-center justify-between text-[10px] text-muted-foreground font-mono mt-1 gap-1.5">
-                                  <span>{formatBytes(det.file_size)}</span>
-                                  {dateFormatted && (
-                                    <span className="flex items-center gap-1 text-primary truncate">
-                                      <Calendar className="w-2.5 h-2.5 shrink-0" />
-                                      {dateFormatted}
-                                    </span>
+                                    VLC
+                                  </Button>
+                                  {!det.saved_to_me && (
+                                    <Button
+                                      size="icon"
+                                      variant="outline"
+                                      disabled={busyActionId === `${det.id}_save_me`}
+                                      onClick={() => handleDetectionAction(det, 'save_me')}
+                                      className="h-6 w-6 cursor-pointer shrink-0"
+                                      title="Save to Saved Messages"
+                                      aria-label={`Save ${det.series_title} ${det.episode_label} to Saved Messages`}
+                                    >
+                                      <Bookmark className="w-3 h-3" />
+                                    </Button>
                                   )}
-                                </div>
-                              </div>
-
-                              {/* Bottom Action Buttons */}
-                              <div className="flex items-center gap-1 pt-1.5 border-t border-border/40">
-                                <Button
-                                  size="sm"
-                                  variant="default"
-                                  onClick={() => handlePlay(det)}
-                                  className="h-6 flex-1 text-[10px] px-2 gap-1 cursor-pointer bg-primary text-primary-foreground hover:opacity-90 font-medium"
-                                >
-                                  <Play className="w-2.5 h-2.5 fill-current" />
-                                  <span>Play</span>
-                                </Button>
-                                <Button
-                                  size="sm"
-                                  variant="secondary"
-                                  onClick={() => handleLaunchVlc(det)}
-                                  className="h-6 px-1.5 text-[10px] font-medium cursor-pointer text-orange-700 dark:text-orange-400 hover:bg-orange-500/10 transition-colors"
-                                  title="Play in VLC"
-                                >
-                                  VLC
-                                </Button>
-                                {!det.saved_to_me && (
                                   <Button
                                     size="icon"
                                     variant="outline"
-                                    disabled={busyActionId === `${det.id}_save_me`}
-                                    onClick={() => handleDetectionAction(det, 'save_me')}
+                                    disabled={busyActionId === `${det.id}_download`}
+                                    onClick={() => handleDetectionAction(det, 'download')}
                                     className="h-6 w-6 cursor-pointer shrink-0"
-                                    title="Save to Saved Messages"
-                                    aria-label={`Save ${det.series_title} ${det.episode_label} to Saved Messages`}
+                                    title="Send to Download Manager (FDM)"
+                                    aria-label={`Download ${det.series_title} ${det.episode_label}`}
                                   >
-                                    <Bookmark className="w-3 h-3" />
+                                    <Download className="w-3 h-3" />
                                   </Button>
-                                )}
-                                <Button
-                                  size="icon"
-                                  variant="outline"
-                                  disabled={busyActionId === `${det.id}_download`}
-                                  onClick={() => handleDetectionAction(det, 'download')}
-                                  className="h-6 w-6 cursor-pointer shrink-0"
-                                  title="Send to Download Manager (FDM)"
-                                  aria-label={`Download ${det.series_title} ${det.episode_label}`}
-                                >
-                                  <Download className="w-3 h-3" />
-                                </Button>
-                                {det.status !== 'watched' && (
-                                  <Button
-                                    size="icon"
-                                    variant="outline"
-                                    disabled={busyActionId === `${det.id}_watched`}
-                                    onClick={() => handleDetectionAction(det, 'watched')}
-                                    className="h-6 w-6 text-emerald-700 dark:text-emerald-400 cursor-pointer shrink-0"
-                                    title="Mark watched & advance episode cutoff"
-                                    aria-label={`Mark ${det.series_title} ${det.episode_label} watched`}
-                                  >
-                                    <Check className="w-3 h-3" />
-                                  </Button>
-                                )}
-                              </div>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <div className="p-8 text-center rounded-xl border border-dashed border-border/70 bg-background/40 space-y-2">
-                      <p className="text-xs font-medium text-foreground">All detected episodes for {activeShow.title} are marked watched.</p>
-                      {activeShow.watchedCount > 0 && (
+                                  {det.status !== 'watched' && (
+                                    <Button
+                                      size="icon"
+                                      variant="outline"
+                                      disabled={busyActionId === `${det.id}_watched`}
+                                      onClick={() => handleDetectionAction(det, 'watched')}
+                                      className="h-6 w-6 text-emerald-700 dark:text-emerald-400 cursor-pointer shrink-0"
+                                      title="Mark watched & advance episode cutoff"
+                                      aria-label={`Mark ${det.series_title} ${det.episode_label} watched`}
+                                    >
+                                      <Check className="w-3 h-3" />
+                                    </Button>
+                                  )}
+                                </>
+                              }
+                            />
+                          );
+                        })}
+                      </MediaCardGrid>
+                    ) : activeShow.allCount === 0 ? (
+                      <div className="p-8 text-center rounded-xl border border-dashed border-border/70 bg-background/40 space-y-2.5">
+                        <div className="w-10 h-10 rounded-full bg-primary/10 text-primary flex items-center justify-center mx-auto">
+                          <Tv className="w-5 h-5" />
+                        </div>
+                        <p className="text-xs font-medium text-foreground">
+                          No upcoming episodes fetched yet for {activeShow.title}
+                        </p>
+                        <p className="text-[11px] text-muted-foreground max-w-md mx-auto">
+                          {activeRule
+                            ? `Watching Telegram for episodes strictly after ${formatCutoffBadge(activeRule.last_season, activeRule.last_episode)}.`
+                            : 'No episodes currently detected for this show.'}
+                        </p>
                         <Button
                           size="sm"
                           variant="outline"
-                          onClick={() => setShowWatchedHistory(true)}
-                          className="h-7 text-xs cursor-pointer"
+                          disabled={scanning}
+                          onClick={() => handleScanNow(activeRule?.id)}
+                          className="h-7 text-xs gap-1.5 cursor-pointer"
                         >
-                          Show Watched ({activeShow.watchedCount})
+                          <RefreshCw className={`w-3 h-3 ${scanning ? 'animate-spin' : ''}`} />
+                          <span>Check Now</span>
                         </Button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })()}
-          </div>
+                      </div>
+                    ) : (
+                      <div className="p-8 text-center rounded-xl border border-dashed border-border/70 bg-background/40 space-y-2">
+                        <p className="text-xs font-medium text-foreground">
+                          All detected episodes for {activeShow.title} are marked watched.
+                        </p>
+                        {activeShow.watchedCount > 0 && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setShowWatchedHistory(true)}
+                            className="h-7 text-xs cursor-pointer"
+                          >
+                            Show Watched ({activeShow.watchedCount})
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })() : null
+            }
+          />
         </div>
       )}
 

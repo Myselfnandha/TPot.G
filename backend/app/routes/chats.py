@@ -1245,6 +1245,48 @@ async def _verify_messages_by_ids(
     return found_msgs, missing_ids
 
 
+def _reconcile_skip_payload(chat_id: str, reason: str, account_id: Optional[str] = None) -> Dict[str, Any]:
+    return {
+        "version": PROTOCOL_VERSION,
+        "chat_id": str(chat_id),
+        "canonical_peer_id": str(chat_id),
+        "account_id": str(account_id or "default"),
+        "upserts": [],
+        "deleted_ids": [],
+        "has_more_forward": False,
+        "skipped": True,
+        "reason": reason,
+        "sync_meta": {
+            "version": PROTOCOL_VERSION,
+            "highest_observed_id": 0,
+            "reconciled_boundary_id": 0,
+            "next_cursor": 0,
+            "has_more_forward": False,
+            "unread_count": 0,
+            "read_inbox_max_id": 0,
+            "read_outbox_max_id": 0,
+            "revision": 0,
+        },
+    }
+
+
+_RECONCILE_AUTH_ERRORS = _match_tg_errors(
+    "AuthKeyUnregisteredError",
+    "SessionRevokedError",
+    "UserDeactivatedError",
+    "UserDeactivatedBanError",
+    "UnauthorizedError",
+)
+
+
+def _is_reconcile_skip_error(exc: Exception) -> bool:
+    if _RECONCILE_AUTH_ERRORS and isinstance(exc, _RECONCILE_AUTH_ERRORS):
+        return True
+    if isinstance(exc, ConnectionError):
+        return True
+    return "Cannot send requests while disconnected" in str(exc)
+
+
 @router.post("/chats/{chat_id}/reconcile")
 async def reconcile_chat_state(
     chat_id: str,
@@ -1253,7 +1295,39 @@ async def reconcile_chat_state(
     account_id: Optional[str] = Query(None),
 ):
     """Unified gap, edit, deletion, and watermark reconciliation for one chat."""
-    client = await _require_authorized_chat_client(request, account_id=account_id)
+    if account_id is not None and str(account_id).strip() not in ("", "default"):
+        await _authorize_account_param(request, account_id)
+    try:
+        client = await _resolve_chat_client(request, account_id=account_id)
+    except HTTPException:
+        raise
+    except Exception as resolve_err:
+        if _is_reconcile_skip_error(resolve_err):
+            logger.warning(f"Skipping chat reconciliation for {chat_id} ({type(resolve_err).__name__})")
+            return _reconcile_skip_payload(chat_id, type(resolve_err).__name__, account_id=account_id)
+        raise
+
+    if client is None:
+        logger.warning(f"Skipping chat reconciliation for {chat_id}: client unavailable")
+        return _reconcile_skip_payload(chat_id, "client_unavailable", account_id=account_id)
+
+    is_conn_fn = getattr(client, "is_connected", None)
+    if callable(is_conn_fn) and not is_conn_fn():
+        logger.warning(f"Skipping chat reconciliation for {chat_id}: client disconnected")
+        return _reconcile_skip_payload(chat_id, "disconnected", account_id=account_id)
+
+    try:
+        is_authed = await client.is_user_authorized()
+    except Exception as auth_err:
+        if _is_reconcile_skip_error(auth_err):
+            logger.warning(f"Skipping chat reconciliation for {chat_id} ({type(auth_err).__name__})")
+            return _reconcile_skip_payload(chat_id, type(auth_err).__name__, account_id=account_id)
+        raise
+
+    if not is_authed:
+        logger.warning(f"Skipping chat reconciliation for {chat_id}: client not authorized")
+        return _reconcile_skip_payload(chat_id, "unauthorized", account_id=account_id)
+
     try:
         resolved, tenant_uid, acct_str = await _resolve_chat_target(client, chat_id, request=request)
         entity = _effective_peer_arg(resolved, _parse_peer_id(chat_id))
@@ -1364,6 +1438,9 @@ async def reconcile_chat_state(
             },
         }
     except Exception as e:
+        if _is_reconcile_skip_error(e):
+            logger.warning(f"Skipping chat reconciliation for {chat_id} ({type(e).__name__})")
+            return _reconcile_skip_payload(chat_id, type(e).__name__, account_id=account_id)
         _raise_chat_telegram_error(e, "reconciling chat state", str(chat_id))
 
 

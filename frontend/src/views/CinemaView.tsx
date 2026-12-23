@@ -12,6 +12,12 @@ import { DockedChannelPicker } from '@/components/DockedChannelPicker';
 import { DockedContinueWatching } from '@/components/DockedContinueWatching';
 import { VideoPlayerModal } from '@/components/VideoPlayerModal';
 import { MobileQrModal } from '@/components/MobileQrModal';
+import {
+  MediaCardGrid,
+  MediaCollectionListItem,
+  MediaGridCard,
+  MediaSplitPane,
+} from '@/components/media';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
@@ -1823,6 +1829,12 @@ export const CinemaView: React.FC = () => {
     return webSeriesDrafts.find((d) => d.id === selectedShowId) || webSeriesDrafts[0];
   }, [webSeriesDrafts, selectedShowId]);
 
+  const isMoviesSplitActive =
+    filter === 'movies' && (!loading || videos.length > 0) && activeMovieCollections.length > 0;
+  const isSeriesSplitActive =
+    filter === 'series' && seriesViewStyle === 'split' && webSeriesDrafts.length > 0;
+  const isSplitPaneActive = isMoviesSplitActive || isSeriesSplitActive;
+
   const selectedChatName = effectiveScope === 'all' ? undefined : selectedChat?.name;
   const filteredVideos = useMemo(
     () =>
@@ -2549,11 +2561,13 @@ export const CinemaView: React.FC = () => {
           id="cinema-files-catalog"
           inert={isMobileDrawerActive ? true : undefined}
           aria-hidden={isMobileDrawerActive ? true : undefined}
-          className="flex-1 min-w-0 h-full overflow-y-auto space-y-2.5 pr-1 scrollbar-thin cinema-scroll-smooth"
+          className={`flex-1 min-w-0 h-full overflow-y-auto space-y-2.5 pr-1 scrollbar-thin cinema-scroll-smooth ${
+            isSplitPaneActive ? 'lg:overflow-hidden lg:flex lg:flex-col lg:pr-0' : ''
+          }`}
         >
 
           {loadError && (
-            <div className="p-3 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-xs flex items-center justify-between gap-2">
+            <div className="shrink-0 p-3 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-xs flex items-center justify-between gap-2">
               <span className="flex items-center gap-2 min-w-0">
                 <AlertCircle className="w-4 h-4 shrink-0" />
                 <span className="truncate">{loadError}</span>
@@ -2578,37 +2592,38 @@ export const CinemaView: React.FC = () => {
 
           {/* Dedicated Movies Showcase (active when filter === 'movies') */}
           {filter === 'movies' && (!loading || videos.length > 0) && (
-            <div className="space-y-4">
+            <div className="space-y-4 lg:space-y-2.5 lg:flex-1 lg:min-h-0 lg:flex lg:flex-col">
               {/* Movies Toolbar */}
-              <div className="p-3.5 rounded-2xl border border-border/70 bg-card/90 flex flex-col md:flex-row items-start md:items-center justify-between gap-3 shadow-xs">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-8 h-8 rounded-xl bg-primary/15 text-primary flex items-center justify-center shrink-0 shadow-inner">
-                    <Film className="w-4 h-4" />
+              <div className="shrink-0 px-3 py-2 rounded-2xl border border-border/70 bg-card/90 flex flex-col md:flex-row items-start md:items-center justify-between gap-2 shadow-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="w-7 h-7 rounded-lg bg-primary/15 text-primary flex items-center justify-center shrink-0 shadow-inner">
+                    <Film className="w-3.5 h-3.5" />
                   </div>
                   <div className="min-w-0">
-                    <div className="text-xs font-semibold text-foreground flex items-center gap-2 flex-wrap">
-                      <span>Curated Movie Catalog</span>
-                      <Badge variant="secondary" className="text-[10px] font-mono px-2 py-0">
-                        {movieTitleGroups.length} {movieTitleGroups.length === 1 ? 'Title' : 'Titles'} • Auto Highest Quality
+                    <div className="text-xs font-semibold text-foreground flex items-center gap-2 flex-wrap lg:flex-nowrap">
+                      <span className="whitespace-nowrap">Curated Movie Catalog</span>
+                      <Badge variant="secondary" className="text-[10px] font-mono px-2 py-0 whitespace-nowrap shrink-0">
+                        {movieTitleGroups.length} {movieTitleGroups.length === 1 ? 'Title' : 'Titles'}
+                        <span className="hidden 2xl:inline"> • Auto Highest Quality</span>
                       </Badge>
                       {loading && (
-                        <Badge variant="outline" className="text-[10px] gap-1 bg-primary/10 text-primary border-primary/35 font-medium">
+                        <Badge variant="outline" className="text-[10px] gap-1 bg-primary/10 text-primary border-primary/35 font-medium shrink-0">
                           <Loader2 className="w-3 h-3 animate-spin" /> Syncing
                         </Badge>
                       )}
                     </div>
-                    <p className="text-[11px] text-muted-foreground mt-0.5">
+                    <p className="text-[11px] text-muted-foreground mt-0.5 lg:hidden">
                       Canonical titles with auto-selected highest resolution release &amp; single-file playback.
                     </p>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2.5 flex-wrap">
-                  <div className="flex items-center p-0.5 rounded-lg border border-border bg-background text-xs">
+                <div className="flex items-center gap-2 flex-wrap lg:flex-nowrap shrink-0">
+                  <div className="flex items-center p-0.5 rounded-lg border border-border bg-background text-xs shrink-0">
                     <button
                       type="button"
                       onClick={() => setMovieCollectionType('year')}
-                      className={`px-2 py-1 rounded-md transition-colors duration-150 ease-out cursor-pointer ${movieCollectionType === 'year'
+                      className={`px-2 py-1 rounded-md transition-colors duration-150 ease-out cursor-pointer whitespace-nowrap ${movieCollectionType === 'year'
                           ? 'bg-primary text-primary-foreground font-semibold shadow-xs'
                           : 'text-muted-foreground hover:text-foreground'
                         }`}
@@ -2618,7 +2633,7 @@ export const CinemaView: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => setMovieCollectionType('franchise')}
-                      className={`px-2 py-1 rounded-md transition-colors duration-150 ease-out cursor-pointer ${movieCollectionType === 'franchise'
+                      className={`px-2 py-1 rounded-md transition-colors duration-150 ease-out cursor-pointer whitespace-nowrap ${movieCollectionType === 'franchise'
                           ? 'bg-primary text-primary-foreground font-semibold shadow-xs'
                           : 'text-muted-foreground hover:text-foreground'
                         }`}
@@ -2628,7 +2643,7 @@ export const CinemaView: React.FC = () => {
                   </div>
 
                   {/* Movie Sort Mode */}
-                  <div className="flex items-center gap-1.5 px-2.5 h-8 rounded-lg border border-border bg-background text-xs">
+                  <div className="flex items-center gap-1.5 px-2.5 h-7.5 rounded-lg border border-border bg-background text-xs shrink-0 whitespace-nowrap">
                     <ArrowDownUp className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
                     <span className="text-muted-foreground font-medium">Sort:</span>
                     <InlineSelect
@@ -2660,336 +2675,263 @@ export const CinemaView: React.FC = () => {
                   </p>
                 </div>
               ) : (
-                <div className="flex flex-col lg:flex-row gap-4 items-start w-full">
-                  {/* Left Pane: Movie Collections List */}
-                  <div className="w-full lg:w-64 xl:w-72 2xl:w-80 shrink-0 space-y-2 p-3 rounded-2xl border border-border/70 bg-card/90 shadow-xs">
-                    <div className="flex items-center justify-between pb-2 border-b border-border/40 px-1">
+                <MediaSplitPane
+                  fillHeight
+                  resetScrollKey={`${movieCollectionType}:${selectedMovieCollectionId ?? ''}`}
+                  leftHeader={
+                    <>
                       <span className="text-xs font-semibold text-foreground">
                         {movieCollectionType === 'franchise'
                           ? `Franchises (${activeMovieCollections.length})`
                           : `Years (${activeMovieCollections.length})`}
                       </span>
                       <span className="text-[10px] text-muted-foreground font-mono">Select Collection</span>
-                    </div>
-                    <div className="space-y-1.5 max-h-[calc(100vh-210px)] overflow-y-auto scrollbar-thin pr-1">
-                      {activeMovieCollections.map((collection) => {
-                        const isSelected = activeSelectedMovieCollection?.id === collection.id;
-                        return (
-                          <button
-                            key={collection.id}
-                            onClick={() => setSelectedMovieCollectionId(collection.id)}
-                            className={`w-full text-left p-2.5 rounded-xl border transition-colors duration-150 ease-out cursor-pointer flex items-center gap-2.5 ${isSelected
-                                ? 'border-primary bg-primary/10 ring-1 ring-primary/40 text-foreground'
-                                : 'border-border/60 hover:bg-muted/40 text-muted-foreground hover:text-foreground'
-                              }`}
-                          >
-                            <div className="w-10 h-10 rounded-lg overflow-hidden bg-zinc-950 border border-border/60 shrink-0 flex items-center justify-center">
-                              {collection.leadThumbUrl ? (
-                                <img src={collection.leadThumbUrl} alt="" loading="lazy" decoding="async" className="w-full h-full object-cover" />
-                              ) : (
-                                <Clapperboard className="w-5 h-5 text-primary/50" />
-                              )}
-                            </div>
-                            <div className="min-w-0 flex-1">
-                              <div className="text-xs font-semibold truncate text-foreground leading-snug">
-                                {collection.collectionTitle}
-                              </div>
-                              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10px] text-muted-foreground mt-0.5 font-mono">
-                                <span className="whitespace-nowrap">{collection.totalMovies} {collection.totalMovies === 1 ? 'Movie' : 'Movies'}</span>
-                                <span>•</span>
-                                <span className="whitespace-nowrap">{formatBytes(collection.totalBytes)}</span>
-                                {collection.latestDateFormatted && (
-                                  <>
-                                    <span>•</span>
-                                    <span className="text-primary whitespace-nowrap">{collection.latestDateFormatted}</span>
-                                  </>
+                    </>
+                  }
+                  leftItems={activeMovieCollections.map((collection) => (
+                    <MediaCollectionListItem
+                      key={collection.id}
+                      selected={activeSelectedMovieCollection?.id === collection.id}
+                      onClick={() => setSelectedMovieCollectionId(collection.id)}
+                      title={collection.collectionTitle}
+                      thumbUrl={collection.leadThumbUrl || undefined}
+                      metaParts={[
+                        `${collection.totalMovies} ${collection.totalMovies === 1 ? 'Movie' : 'Movies'}`,
+                        formatBytes(collection.totalBytes),
+                      ]}
+                      accentDate={collection.latestDateFormatted}
+                    />
+                  ))}
+                  rightContent={
+                    activeSelectedMovieCollection && (() => {
+                      const allSelected =
+                        activeSelectedMovieCollection.movies.length > 0 &&
+                        activeSelectedMovieCollection.movies.every((m) => selectedIds.has(m.video.message_id));
+
+                      return (
+                        <>
+                          {/* Collection Header & Quick Actions */}
+                          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pb-3 border-b border-border/40">
+                            <div className="flex items-center gap-3">
+                              <div className="w-12 h-12 rounded-xl overflow-hidden bg-zinc-950 border border-border/60 shrink-0 flex items-center justify-center">
+                                {activeSelectedMovieCollection.leadThumbUrl ? (
+                                  <img src={activeSelectedMovieCollection.leadThumbUrl} alt="" loading="lazy" decoding="async" className="w-full h-full object-cover" />
+                                ) : (
+                                  <Clapperboard className="w-6 h-6 text-primary" />
                                 )}
                               </div>
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Right Pane: Selected Collection's Movies Grid */}
-                  {activeSelectedMovieCollection && (() => {
-                    const allSelected =
-                      activeSelectedMovieCollection.movies.length > 0 &&
-                      activeSelectedMovieCollection.movies.every((m) => selectedIds.has(m.video.message_id));
-
-                    return (
-                      <div className="flex-1 min-w-0 w-full rounded-2xl border border-border/80 bg-card/95 p-4 sm:p-5 shadow-xs space-y-4">
-                        {/* Collection Header & Quick Actions */}
-                        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pb-3 border-b border-border/40">
-                          <div className="flex items-center gap-3">
-                            <div className="w-12 h-12 rounded-xl overflow-hidden bg-zinc-950 border border-border/60 shrink-0 flex items-center justify-center">
-                              {activeSelectedMovieCollection.leadThumbUrl ? (
-                                <img src={activeSelectedMovieCollection.leadThumbUrl} alt="" loading="lazy" decoding="async" className="w-full h-full object-cover" />
-                              ) : (
-                                <Clapperboard className="w-6 h-6 text-primary" />
-                              )}
-                            </div>
-                            <div>
-                              <h3 className="text-sm sm:text-base font-bold text-foreground">
-                                {activeSelectedMovieCollection.collectionTitle}
-                              </h3>
-                              <div className="flex items-center gap-2 text-xs text-muted-foreground mt-0.5 flex-wrap font-mono">
-                                <Badge variant="outline" className="text-[10px] h-4.5 px-1.5 border-primary/30 text-primary font-semibold">
-                                  {activeSelectedMovieCollection.totalMovies} {activeSelectedMovieCollection.totalMovies === 1 ? 'Movie' : 'Movies'}
-                                </Badge>
-                                <span>{formatBytes(activeSelectedMovieCollection.totalBytes)}</span>
-                                {activeSelectedMovieCollection.latestYear && (
-                                  <>
-                                    <span>•</span>
-                                    <span>
-                                      {activeSelectedMovieCollection.earliestYear && activeSelectedMovieCollection.earliestYear !== activeSelectedMovieCollection.latestYear
-                                        ? `${activeSelectedMovieCollection.earliestYear} – ${activeSelectedMovieCollection.latestYear}`
-                                        : `${activeSelectedMovieCollection.latestYear}`}
+                              <div>
+                                <h3 className="text-sm sm:text-base font-bold text-foreground">
+                                  {activeSelectedMovieCollection.collectionTitle}
+                                </h3>
+                                <div className="flex items-center gap-2 text-xs text-muted-foreground mt-0.5 flex-wrap font-mono">
+                                  <Badge variant="outline" className="text-[10px] h-4.5 px-1.5 border-primary/30 text-primary font-semibold">
+                                    {activeSelectedMovieCollection.totalMovies} {activeSelectedMovieCollection.totalMovies === 1 ? 'Movie' : 'Movies'}
+                                  </Badge>
+                                  <span>{formatBytes(activeSelectedMovieCollection.totalBytes)}</span>
+                                  {activeSelectedMovieCollection.latestYear && (
+                                    <>
+                                      <span>•</span>
+                                      <span>
+                                        {activeSelectedMovieCollection.earliestYear && activeSelectedMovieCollection.earliestYear !== activeSelectedMovieCollection.latestYear
+                                          ? `${activeSelectedMovieCollection.earliestYear} – ${activeSelectedMovieCollection.latestYear}`
+                                          : `${activeSelectedMovieCollection.latestYear}`}
+                                      </span>
+                                    </>
+                                  )}
+                                  {activeSelectedMovieCollection.latestDateFormatted && (
+                                    <span className="flex items-center gap-1 text-primary">
+                                      <Calendar className="w-3 h-3" />
+                                      Latest: {activeSelectedMovieCollection.latestDateFormatted}
                                     </span>
-                                  </>
-                                )}
-                                {activeSelectedMovieCollection.latestDateFormatted && (
-                                  <span className="flex items-center gap-1 text-primary">
-                                    <Calendar className="w-3 h-3" />
-                                    Latest: {activeSelectedMovieCollection.latestDateFormatted}
-                                  </span>
-                                )}
+                                  )}
+                                </div>
                               </div>
                             </div>
-                          </div>
 
-                          {/* Action Buttons for Collection */}
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <Button
-                              size="sm"
-                              variant="default"
-                              onClick={() => handleBingeMovieCollection(activeSelectedMovieCollection)}
-                              className="h-8 px-3 text-xs gap-1.5 font-medium bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white shadow-xs cursor-pointer"
-                              title={`Play all ${activeSelectedMovieCollection.movies.length} movies in VLC`}
-                            >
-                              <Play className="w-3.5 h-3.5 fill-current" />
-                              <span>Binge in VLC</span>
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              onClick={() => handleDownloadMovieCollectionM3u(activeSelectedMovieCollection)}
-                              className="h-8 px-2.5 text-xs gap-1 cursor-pointer"
-                              title="Download Collection M3U Playlist"
-                            >
-                              <Download className="w-3 h-3" />
-                              <span>Playlist</span>
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => handleSelectMovieCollection(activeSelectedMovieCollection)}
-                              className={`h-8 px-2 text-xs gap-1 cursor-pointer ${allSelected ? 'bg-primary/10 text-primary border-primary/40' : ''
-                                }`}
-                            >
-                              <CheckSquare className="w-3 h-3" />
-                              <span>{allSelected ? 'Deselect All' : 'Select All'}</span>
-                            </Button>
-                          </div>
-                        </div>
-
-                        {/* Movie Cards Grid */}
-                        <div className={`${uniformGridClass} pt-1`}>
-                          {activeSelectedMovieCollection.movies.map((item) => {
-                            const movieVideo = item.video;
-                            const movieThumb = getCinemaThumbUrl(movieVideo, scope);
-                            const isMovieSelected = selectedIds.has(movieVideo.message_id);
-
-                            return (
-                              <div
-                                key={`${movieVideo.chat_id}_${movieVideo.message_id}`}
-                                onClickCapture={handleCardSelectCapture(movieVideo.message_id)}
-                                role={isSelectionMode ? 'checkbox' : undefined}
-                                aria-checked={isSelectionMode ? isMovieSelected : undefined}
-                                style={{ contain: 'layout style paint', contentVisibility: 'auto', containIntrinsicSize: 'auto 240px' }}
-                                className={`relative h-full rounded-xl border bg-background/85 hover:bg-accent/55 p-2.5 transition-colors duration-150 ease-out flex flex-col justify-between shadow-xs group ${isSelectionMode ? 'cursor-pointer select-none' : ''
-                                  } ${isMovieSelected
-                                    ? 'border-primary ring-2 ring-primary/40 bg-primary/10'
-                                    : isSelectionMode
-                                      ? 'border-border/80 hover:border-primary/70 hover:bg-primary/5'
-                                      : 'border-border/60 hover:border-primary/40'
+                            {/* Action Buttons for Collection */}
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <Button
+                                size="sm"
+                                variant="default"
+                                onClick={() => handleBingeMovieCollection(activeSelectedMovieCollection)}
+                                className="h-8 px-3 text-xs gap-1.5 font-medium bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white shadow-xs cursor-pointer"
+                                title={`Play all ${activeSelectedMovieCollection.movies.length} movies in VLC`}
+                              >
+                                <Play className="w-3.5 h-3.5 fill-current" />
+                                <span>Binge in VLC</span>
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                onClick={() => handleDownloadMovieCollectionM3u(activeSelectedMovieCollection)}
+                                className="h-8 px-2.5 text-xs gap-1 cursor-pointer"
+                                title="Download Collection M3U Playlist"
+                              >
+                                <Download className="w-3 h-3" />
+                                <span>Playlist</span>
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => handleSelectMovieCollection(activeSelectedMovieCollection)}
+                                className={`h-8 px-2 text-xs gap-1 cursor-pointer ${allSelected ? 'bg-primary/10 text-primary border-primary/40' : ''
                                   }`}
                               >
-                                {/* Thumbnail Frame */}
-                                <div className="relative aspect-video rounded-lg overflow-hidden bg-zinc-950 flex items-center justify-center">
-                                  <div className="absolute inset-0 flex items-center justify-center bg-zinc-900 pointer-events-none z-0">
-                                    <Film className="w-6 h-6 text-zinc-600" />
-                                  </div>
-                                  <img
-                                    src={movieThumb}
-                                    alt=""
-                                    aria-hidden="true"
-                                    loading="lazy"
-                                    className="relative z-[1] w-full h-full object-cover transition-transform group-hover:scale-105 duration-300"
-                                    onError={(e) => {
-                                      (e.currentTarget as HTMLElement).style.display = 'none';
-                                    }}
-                                  />
-                                  {isSelectionMode && (
-                                    <div
-                                      className={`absolute top-1.5 right-1.5 z-30 w-5 h-5 rounded-md border flex items-center justify-center shadow-sm ${isMovieSelected
-                                          ? 'bg-primary border-primary text-primary-foreground'
-                                          : 'bg-black/65 border-white/50 text-transparent'
-                                        }`}
-                                    >
-                                      <Check className="w-3 h-3 stroke-[3]" />
-                                    </div>
-                                  )}
-                                  <div className="absolute top-1.5 left-1.5 z-10 flex items-center gap-1 flex-wrap">
-                                    {item.partNumber && (
-                                      <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase bg-primary text-primary-foreground shadow-xs">
-                                        Part {item.partNumber}
-                                      </span>
-                                    )}
-                                    {item.resolution && (
-                                      <span className="px-1 py-0.5 rounded text-[8px] font-mono font-semibold bg-black/75 text-emerald-400 border border-emerald-500/30">
-                                        {item.resolution}
-                                      </span>
-                                    )}
-                                  </div>
-                                  <div className="absolute bottom-1.5 right-1.5 z-10">
+                                <CheckSquare className="w-3 h-3" />
+                                <span>{allSelected ? 'Deselect All' : 'Select All'}</span>
+                              </Button>
+                            </div>
+                          </div>
+
+                          {/* Movie Cards Grid */}
+                          <MediaCardGrid className={`${uniformGridClass} pt-1`}>
+                            {activeSelectedMovieCollection.movies.map((item) => {
+                              const movieVideo = item.video;
+                              const movieThumb = getCinemaThumbUrl(movieVideo, scope);
+                              const isMovieSelected = selectedIds.has(movieVideo.message_id);
+
+                              return (
+                                <MediaGridCard
+                                  key={`${movieVideo.chat_id}_${movieVideo.message_id}`}
+                                  onClickCapture={handleCardSelectCapture(movieVideo.message_id)}
+                                  role={isSelectionMode ? 'checkbox' : undefined}
+                                  ariaChecked={isSelectionMode ? isMovieSelected : undefined}
+                                  selected={isMovieSelected}
+                                  selectionMode={isSelectionMode}
+                                  style={{ contain: 'layout style paint', contentVisibility: 'auto', containIntrinsicSize: 'auto 240px' }}
+                                  thumbUrl={movieThumb}
+                                  topRightBadges={
+                                    isSelectionMode ? (
+                                      <div
+                                        className={`w-5 h-5 rounded-md border flex items-center justify-center shadow-sm ${isMovieSelected
+                                            ? 'bg-primary border-primary text-primary-foreground'
+                                            : 'bg-black/65 border-white/50 text-transparent'
+                                          }`}
+                                      >
+                                        <Check className="w-3 h-3 stroke-[3]" />
+                                      </div>
+                                    ) : undefined
+                                  }
+                                  topLeftBadges={
+                                    (item.partNumber || item.resolution) ? (
+                                      <>
+                                        {item.partNumber && (
+                                          <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase bg-primary text-primary-foreground shadow-xs">
+                                            Part {item.partNumber}
+                                          </span>
+                                        )}
+                                        {item.resolution && (
+                                          <span className="px-1 py-0.5 rounded text-[8px] font-mono font-semibold bg-black/75 text-emerald-400 border border-emerald-500/30">
+                                            {item.resolution}
+                                          </span>
+                                        )}
+                                      </>
+                                    ) : undefined
+                                  }
+                                  bottomRightBadge={
                                     <span className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-black/80 text-white">
                                       {item.durationFormatted}
                                     </span>
-                                  </div>
-                                  <div
-                                    className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center z-20 pointer-events-none"
-                                  >
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        handleStartPlay(movieVideo);
-                                      }}
-                                      aria-label={`Play ${item.cleanTitle}`}
-                                      className="w-9 h-9 rounded-full bg-primary text-primary-foreground flex items-center justify-center shadow-lg group-hover:scale-110 transition-transform cursor-pointer pointer-events-auto"
-                                      title={defaultPlayerPref === 'vlc' ? 'Play in VLC (Default)' : 'Open in Browser Preview (Default)'}
-                                    >
-                                      <Play className="w-4 h-4 fill-current ml-0.5" />
-                                    </button>
-                                  </div>
-                                </div>
-
-                                {/* Movie Meta */}
-                                <div className="pt-2 space-y-1.5 flex-1 flex flex-col justify-between">
-                                  <div>
-                                    <div className="flex items-center justify-between gap-1.5">
+                                  }
+                                  onThumbClick={() => handleStartPlay(movieVideo)}
+                                  playLabel={`Play ${item.cleanTitle}`}
+                                  playTitle={defaultPlayerPref === 'vlc' ? 'Play in VLC (Default)' : 'Open in Browser Preview (Default)'}
+                                  title={item.cleanTitle}
+                                  onTitleClick={() => handleStartPlay(movieVideo)}
+                                  metaLeft={item.sizeFormatted}
+                                  metaRight={item.formattedDate || undefined}
+                                  extraMeta={renderAllChatsBadges(movieVideo, scope)}
+                                  actions={
+                                    <>
+                                      <Button
+                                        size="sm"
+                                        variant="default"
+                                        onClick={() => handleStartPlay(movieVideo)}
+                                        className="h-6 flex-1 text-[10px] px-2 gap-1 cursor-pointer bg-primary text-primary-foreground hover:opacity-90 font-medium"
+                                      >
+                                        <Play className="w-2.5 h-2.5 fill-current" />
+                                        <span>{defaultPlayerPref === 'vlc' ? 'Play (VLC)' : 'Play'}</span>
+                                      </Button>
+                                      {defaultPlayerPref === 'vlc' ? (
+                                        <Button
+                                          size="sm"
+                                          variant="secondary"
+                                          onClick={() => handleStartPlay(movieVideo, true)}
+                                          className="h-6 px-2 text-[10px] gap-1 font-medium cursor-pointer text-primary hover:bg-primary/10 transition-colors"
+                                          title="Open in Browser Preview"
+                                        >
+                                          <span>Preview</span>
+                                        </Button>
+                                      ) : (
+                                        <Button
+                                          size="sm"
+                                          variant="secondary"
+                                          disabled={launchingVlcId === `${movieVideo.chat_id}_${movieVideo.message_id}`}
+                                          onClick={() => void handlePlayInVlc(movieVideo)}
+                                          className="h-6 px-2 text-[10px] gap-1 font-medium cursor-pointer text-orange-700 dark:text-orange-400 hover:bg-orange-500/10 transition-colors"
+                                          title="Play in VLC"
+                                        >
+                                          {launchingVlcId === `${movieVideo.chat_id}_${movieVideo.message_id}` ? (
+                                            <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                                          ) : null}
+                                          <span>{launchingVlcId === `${movieVideo.chat_id}_${movieVideo.message_id}` ? 'Opening...' : 'VLC'}</span>
+                                        </Button>
+                                      )}
                                       <button
                                         type="button"
-                                        onClick={() => handleStartPlay(movieVideo)}
-                                        className="text-left text-xs font-semibold text-foreground line-clamp-1 hover:text-primary transition-colors cursor-pointer min-w-0 flex-1"
-                                        title={item.cleanTitle}
+                                        onClick={() => handleCopyStreamLink(movieVideo)}
+                                        className="w-6 h-6 rounded text-muted-foreground hover:text-foreground flex items-center justify-center hover:bg-muted/60 transition-colors cursor-pointer"
+                                        title="Copy link"
+                                        aria-label={`Copy link for ${item.cleanTitle}`}
                                       >
-                                        {item.cleanTitle}
+                                        <Copy className="w-3 h-3" />
                                       </button>
-                                    </div>
-                                    <div className="flex items-center justify-between text-[10px] text-muted-foreground font-mono mt-1">
-                                      <span>{item.sizeFormatted}</span>
-                                      {item.formattedDate && (
-                                        <span className="flex items-center gap-1 text-primary">
-                                          <Calendar className="w-2.5 h-2.5" />
-                                          {item.formattedDate}
-                                        </span>
-                                      )}
-                                    </div>
-                                    {renderAllChatsBadges(movieVideo, scope)}
-                                  </div>
-
-                                  {/* Actions */}
-                                  <div className="flex items-center gap-1.5 pt-1.5 border-t border-border/40">
-                                    <Button
-                                      size="sm"
-                                      variant="default"
-                                      onClick={() => handleStartPlay(movieVideo)}
-                                      className="h-6 flex-1 text-[10px] px-2 gap-1 cursor-pointer bg-primary text-primary-foreground hover:opacity-90 font-medium"
-                                    >
-                                      <Play className="w-2.5 h-2.5 fill-current" />
-                                      <span>{defaultPlayerPref === 'vlc' ? 'Play (VLC)' : 'Play'}</span>
-                                    </Button>
-                                    {defaultPlayerPref === 'vlc' ? (
-                                      <Button
-                                        size="sm"
-                                        variant="secondary"
-                                        onClick={() => handleStartPlay(movieVideo, true)}
-                                        className="h-6 px-2 text-[10px] gap-1 font-medium cursor-pointer text-primary hover:bg-primary/10 transition-colors"
-                                        title="Open in Browser Preview"
-                                      >
-                                        <span>Preview</span>
-                                      </Button>
-                                    ) : (
-                                      <Button
-                                        size="sm"
-                                        variant="secondary"
-                                        disabled={launchingVlcId === `${movieVideo.chat_id}_${movieVideo.message_id}`}
-                                        onClick={() => void handlePlayInVlc(movieVideo)}
-                                        className="h-6 px-2 text-[10px] gap-1 font-medium cursor-pointer text-orange-700 dark:text-orange-400 hover:bg-orange-500/10 transition-colors"
-                                        title="Play in VLC"
-                                      >
-                                        {launchingVlcId === `${movieVideo.chat_id}_${movieVideo.message_id}` ? (
-                                          <Loader2 className="w-2.5 h-2.5 animate-spin" />
-                                        ) : null}
-                                        <span>{launchingVlcId === `${movieVideo.chat_id}_${movieVideo.message_id}` ? 'Opening...' : 'VLC'}</span>
-                                      </Button>
-                                    )}
-                                    <button
-                                      type="button"
-                                      onClick={() => handleCopyStreamLink(movieVideo)}
-                                      className="w-6 h-6 rounded text-muted-foreground hover:text-foreground flex items-center justify-center hover:bg-muted/60 transition-colors cursor-pointer"
-                                      title="Copy link"
-                                      aria-label={`Copy link for ${item.cleanTitle}`}
-                                    >
-                                      <Copy className="w-3 h-3" />
-                                    </button>
-                                  </div>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    );
-                  })()}
-                </div>
+                                    </>
+                                  }
+                                />
+                              );
+                            })}
+                          </MediaCardGrid>
+                        </>
+                      );
+                    })()
+                  }
+                />
               )}
             </div>
           )}
 
           {/* Dedicated Web Series by Season Showcase (active when filter === 'series') */}
           {filter === 'series' && webSeriesDrafts.length > 0 && (
-            <div className="space-y-4">
+            <div className={`space-y-4 ${seriesViewStyle === 'split' ? 'lg:space-y-2.5 lg:flex-1 lg:min-h-0 lg:flex lg:flex-col' : ''}`}>
               {/* Web Series Toolbar */}
-              <div className="p-3.5 rounded-2xl border border-border/70 bg-card/90 flex flex-col md:flex-row items-start md:items-center justify-between gap-3 shadow-xs">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-8 h-8 rounded-xl bg-primary/15 text-primary flex items-center justify-center shrink-0 shadow-inner">
-                    <Tv className="w-4 h-4" />
+              <div className="shrink-0 px-3 py-2 rounded-2xl border border-border/70 bg-card/90 flex flex-col md:flex-row items-start md:items-center justify-between gap-2 shadow-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="w-7 h-7 rounded-lg bg-primary/15 text-primary flex items-center justify-center shrink-0 shadow-inner">
+                    <Tv className="w-3.5 h-3.5" />
                   </div>
                   <div className="min-w-0">
-                    <div className="text-xs font-semibold text-foreground flex items-center gap-2 flex-wrap">
-                      <span>Drafted Web Series</span>
-                      <Badge variant="secondary" className="text-[10px] font-mono px-2 py-0">
+                    <div className="text-xs font-semibold text-foreground flex items-center gap-2 flex-wrap lg:flex-nowrap">
+                      <span className="whitespace-nowrap">Drafted Web Series</span>
+                      <Badge variant="secondary" className="text-[10px] font-mono px-2 py-0 whitespace-nowrap shrink-0">
                         {webSeriesDrafts.length} {webSeriesDrafts.length === 1 ? 'Show Found' : 'Shows Found'}
                       </Badge>
                       {loading && (
-                        <Badge variant="outline" className="text-[10px] gap-1 bg-primary/10 text-primary border-primary/35 font-medium">
+                        <Badge variant="outline" className="text-[10px] gap-1 bg-primary/10 text-primary border-primary/35 font-medium shrink-0">
                           <Loader2 className="w-3 h-3 animate-spin" /> Syncing
                         </Badge>
                       )}
                     </div>
-                    <p className="text-[11px] text-muted-foreground mt-0.5">
+                    <p className="text-[11px] text-muted-foreground mt-0.5 lg:hidden">
                       Organized by seasons with date-based sorting and continuous playback.
                     </p>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2.5 flex-wrap">
+                <div className="flex items-center gap-2 flex-wrap xl:flex-nowrap shrink-0">
                   {/* Series Sort Order */}
-                  <div className="flex items-center gap-1.5 px-2.5 h-8 rounded-lg border border-border bg-background text-xs">
+                  <div className="flex items-center gap-1.5 px-2.5 h-7.5 rounded-lg border border-border bg-background text-xs shrink-0 whitespace-nowrap">
                     <ArrowDownUp className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
                     <span className="text-muted-foreground font-medium">Show:</span>
                     <InlineSelect
@@ -3006,7 +2948,7 @@ export const CinemaView: React.FC = () => {
                   </div>
 
                   {/* Episode Sort Order within Seasons */}
-                  <div className="flex items-center gap-1.5 px-2.5 h-8 rounded-lg border border-border bg-background text-xs">
+                  <div className="flex items-center gap-1.5 px-2.5 h-7.5 rounded-lg border border-border bg-background text-xs shrink-0 whitespace-nowrap">
                     <SlidersHorizontal className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
                     <span className="text-muted-foreground font-medium">Episodes:</span>
                     <InlineSelect
@@ -3023,11 +2965,11 @@ export const CinemaView: React.FC = () => {
                   </div>
 
                   {/* View Style Toggle: Split vs Grouped vs Flat */}
-                  <div className="flex items-center p-0.5 rounded-lg border border-border bg-background text-xs">
+                  <div className="flex items-center p-0.5 rounded-lg border border-border bg-background text-xs shrink-0">
                     <button
                       type="button"
                       onClick={() => setSeriesViewStyle('split')}
-                      className={`px-2.5 py-1 rounded-md transition-colors duration-150 ease-out cursor-pointer ${seriesViewStyle === 'split'
+                      className={`px-2.5 py-1 rounded-md transition-colors duration-150 ease-out cursor-pointer whitespace-nowrap ${seriesViewStyle === 'split'
                           ? 'bg-primary text-primary-foreground font-semibold shadow-xs'
                           : 'text-muted-foreground hover:text-foreground'
                         }`}
@@ -3037,7 +2979,7 @@ export const CinemaView: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => setSeriesViewStyle('grouped')}
-                      className={`px-2.5 py-1 rounded-md transition-colors duration-150 ease-out cursor-pointer ${seriesViewStyle === 'grouped'
+                      className={`px-2.5 py-1 rounded-md transition-colors duration-150 ease-out cursor-pointer whitespace-nowrap ${seriesViewStyle === 'grouped'
                           ? 'bg-primary text-primary-foreground font-semibold shadow-xs'
                           : 'text-muted-foreground hover:text-foreground'
                         }`}
@@ -3059,372 +3001,277 @@ export const CinemaView: React.FC = () => {
                     </p>
                   </div>
                 ) : (
-                  <div className="flex flex-col lg:flex-row gap-5 items-start w-full">
-                    {/* Left Pane: Shows List */}
-                    <div className="w-full lg:w-60 xl:w-72 2xl:w-80 shrink-0 space-y-2 p-3 rounded-2xl border border-border/70 bg-card/90 shadow-xs">
-                      <div className="flex items-center justify-between pb-2 border-b border-border/40 px-1">
+                  <MediaSplitPane
+                    fillHeight
+                    leftWidthClassName="lg:w-60 xl:w-72 2xl:w-80"
+                    resetScrollKey={`${selectedShowId ?? ''}:${selectedLibraryShowKey ?? ''}`}
+                    leftHeader={
+                      <>
                         <span className="text-xs font-semibold text-foreground">
                           Web Series ({effectiveScope === 'all' && libraryShows.length > 0 ? libraryShows.length : webSeriesDrafts.length})
                         </span>
                         <span className="text-[10px] text-muted-foreground font-mono">
                           {loadingShowEpisodes ? 'Loading...' : 'Select a Show'}
                         </span>
-                      </div>
-                      <div className="space-y-1.5 max-h-[320px] lg:max-h-[calc(100vh-210px)] overflow-y-auto scrollbar-thin pr-1">
-                        {effectiveScope === 'all' && libraryShows.length > 0
-                          ? libraryShows.map((show) => {
-                            const isSelected = selectedLibraryShowKey === show.show_key;
-                            const showThumb =
-                              show.thumb_url ||
-                              (show.sample_chat_id !== undefined && show.sample_message_id !== undefined
-                                ? `/api/library/thumb/${encodeURIComponent(String(show.sample_chat_id))}/${show.sample_message_id}`
-                                : undefined);
-                            return (
-                              <button
-                                key={show.show_key}
-                                onClick={() => void handleSelectLibraryShow(show.show_key)}
-                                className={`w-full text-left p-2.5 rounded-xl border transition-colors duration-150 ease-out cursor-pointer flex items-center gap-2.5 ${isSelected
-                                    ? 'border-primary bg-primary/10 ring-1 ring-primary/40 text-foreground'
-                                    : 'border-border/60 hover:bg-muted/40 text-muted-foreground hover:text-foreground'
-                                  }`}
-                              >
-                                <div className="w-10 h-10 rounded-lg overflow-hidden bg-zinc-950 border border-border/60 shrink-0 flex items-center justify-center">
-                                  {showThumb ? (
-                                    <img src={showThumb} alt="" loading="lazy" decoding="async" className="w-full h-full object-cover" />
+                      </>
+                    }
+                    leftItems={
+                      effectiveScope === 'all' && libraryShows.length > 0
+                        ? libraryShows.map((show) => {
+                          const showThumb =
+                            show.thumb_url ||
+                            (show.sample_chat_id !== undefined && show.sample_message_id !== undefined
+                              ? `/api/library/thumb/${encodeURIComponent(String(show.sample_chat_id))}/${show.sample_message_id}`
+                              : undefined);
+                          return (
+                            <MediaCollectionListItem
+                              key={show.show_key}
+                              selected={selectedLibraryShowKey === show.show_key}
+                              onClick={() => void handleSelectLibraryShow(show.show_key)}
+                              title={show.title}
+                              thumbUrl={showThumb}
+                              metaParts={[
+                                `${show.season_count}S`,
+                                `${show.episode_count}${show.episode_count === 1 ? 'EP' : 'EPs'}`,
+                              ]}
+                              accentDate={show.latest_date ? formatMediaDate(show.latest_date) : null}
+                              extra={renderAllChatsBadges(show, scope)}
+                            />
+                          );
+                        })
+                        : webSeriesDrafts.map((draft) => (
+                          <MediaCollectionListItem
+                            key={draft.id}
+                            selected={activeSelectedShow?.id === draft.id}
+                            onClick={() => setSelectedShowId(draft.id)}
+                            title={draft.seriesTitle}
+                            thumbUrl={draft.leadThumbUrl || undefined}
+                            metaParts={[
+                              `${draft.totalSeasons}S`,
+                              `${draft.totalEpisodes}${draft.totalEpisodes === 1 ? 'EP' : 'EPs'}`,
+                            ]}
+                            accentDate={draft.latestDateFormatted}
+                          />
+                        ))
+                    }
+                    rightContent={
+                      activeSelectedShow && (() => {
+                        const currentSeasonNum = activeSeasons[activeSelectedShow.id] || activeSelectedShow.seasons[0]?.seasonNumber || 1;
+                        const currentSeason = activeSelectedShow.seasons.find((s) => s.seasonNumber === currentSeasonNum) || activeSelectedShow.seasons[0];
+                        const allSeasonSelected = currentSeason?.episodes.length > 0 && currentSeason.episodes.every((e) => selectedIds.has(e.video.message_id));
+
+                        return (
+                          <>
+                            {/* Show Header & Quick Actions */}
+                            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pb-3 border-b border-border/40">
+                              <div className="flex items-center gap-3">
+                                <div className="w-12 h-12 rounded-xl overflow-hidden bg-zinc-950 border border-border/60 shrink-0 flex items-center justify-center">
+                                  {activeSelectedShow.leadThumbUrl ? (
+                                    <img src={activeSelectedShow.leadThumbUrl} alt="" loading="lazy" decoding="async" className="w-full h-full object-cover" />
                                   ) : (
-                                    <Clapperboard className="w-5 h-5 text-primary/50" />
+                                    <Tv className="w-6 h-6 text-primary" />
                                   )}
                                 </div>
-                                <div className="min-w-0 flex-1">
-                                  <div className="text-xs font-semibold truncate text-foreground leading-snug">
-                                    {show.title}
-                                  </div>
-                                  <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground mt-0.5 font-mono">
-                                    <span>{show.season_count}S</span>
+                                <div>
+                                  <h3 className="text-sm sm:text-base font-bold text-foreground">
+                                    {activeSelectedShow.seriesTitle}
+                                  </h3>
+                                  <div className="flex items-center gap-2 text-xs text-muted-foreground mt-0.5 flex-wrap font-mono">
+                                    <Badge variant="outline" className="text-[10px] h-4.5 px-1.5 border-primary/30 text-primary font-semibold">
+                                      {activeSelectedShow.totalSeasons} {activeSelectedShow.totalSeasons === 1 ? 'Season' : 'Seasons'}
+                                    </Badge>
+                                    <span>{activeSelectedShow.totalEpisodes} {activeSelectedShow.totalEpisodes === 1 ? 'Episode' : 'Episodes'}</span>
                                     <span>•</span>
-                                    <span>{show.episode_count}{show.episode_count === 1 ? 'EP' : 'EPs'}</span>
-                                    {show.latest_date && (
-                                      <>
-                                        <span>•</span>
-                                        <span className="text-primary truncate">{formatMediaDate(show.latest_date)}</span>
-                                      </>
+                                    <span>{formatBytes(activeSelectedShow.totalBytes)}</span>
+                                    {activeSelectedShow.latestDateFormatted && (
+                                      <span className="flex items-center gap-1 text-primary">
+                                        <Calendar className="w-3 h-3" />
+                                        Latest: {activeSelectedShow.latestDateFormatted}
+                                      </span>
                                     )}
                                   </div>
-                                  {renderAllChatsBadges(show, scope)}
-                                </div>
-                              </button>
-                            );
-                          })
-                          : webSeriesDrafts.map((draft) => {
-                            const isSelected = activeSelectedShow?.id === draft.id;
-                            return (
-                              <button
-                                key={draft.id}
-                                onClick={() => setSelectedShowId(draft.id)}
-                                className={`w-full text-left p-2.5 rounded-xl border transition-colors duration-150 ease-out cursor-pointer flex items-center gap-2.5 ${isSelected
-                                    ? 'border-primary bg-primary/10 ring-1 ring-primary/40 text-foreground'
-                                    : 'border-border/60 hover:bg-muted/40 text-muted-foreground hover:text-foreground'
-                                  }`}
-                              >
-                                <div className="w-10 h-10 rounded-lg overflow-hidden bg-zinc-950 border border-border/60 shrink-0 flex items-center justify-center">
-                                  {draft.leadThumbUrl ? (
-                                    <img src={draft.leadThumbUrl} alt="" loading="lazy" decoding="async" className="w-full h-full object-cover" />
-                                  ) : (
-                                    <Clapperboard className="w-5 h-5 text-primary/50" />
-                                  )}
-                                </div>
-                                <div className="min-w-0 flex-1">
-                                  <div className="text-xs font-semibold truncate text-foreground leading-snug">
-                                    {draft.seriesTitle}
-                                  </div>
-                                  <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground mt-0.5 font-mono">
-                                    <span>{draft.totalSeasons}S</span>
-                                    <span>•</span>
-                                    <span>{draft.totalEpisodes}{draft.totalEpisodes === 1 ? 'EP' : 'EPs'}</span>
-                                    {draft.latestDateFormatted && (
-                                      <>
-                                        <span>•</span>
-                                        <span className="text-primary truncate">{draft.latestDateFormatted}</span>
-                                      </>
-                                    )}
-                                  </div>
-                                </div>
-                              </button>
-                            );
-                          })}
-                      </div>
-                    </div>
-
-                    {/* Right Pane: Selected Show's Seasons & Episodes */}
-                    {activeSelectedShow && (() => {
-                      const currentSeasonNum = activeSeasons[activeSelectedShow.id] || activeSelectedShow.seasons[0]?.seasonNumber || 1;
-                      const currentSeason = activeSelectedShow.seasons.find((s) => s.seasonNumber === currentSeasonNum) || activeSelectedShow.seasons[0];
-                      const allSeasonSelected = currentSeason?.episodes.length > 0 && currentSeason.episodes.every((e) => selectedIds.has(e.video.message_id));
-
-                      return (
-                        <div className="flex-1 min-w-0 w-full rounded-2xl border border-border/80 bg-card/95 p-4 sm:p-5 shadow-xs space-y-4">
-                          {/* Show Header & Quick Actions */}
-                          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pb-3 border-b border-border/40">
-                            <div className="flex items-center gap-3">
-                              <div className="w-12 h-12 rounded-xl overflow-hidden bg-zinc-950 border border-border/60 shrink-0 flex items-center justify-center">
-                                {activeSelectedShow.leadThumbUrl ? (
-                                  <img src={activeSelectedShow.leadThumbUrl} alt="" loading="lazy" decoding="async" className="w-full h-full object-cover" />
-                                ) : (
-                                  <Tv className="w-6 h-6 text-primary" />
-                                )}
-                              </div>
-                              <div>
-                                <h3 className="text-sm sm:text-base font-bold text-foreground">
-                                  {activeSelectedShow.seriesTitle}
-                                </h3>
-                                <div className="flex items-center gap-2 text-xs text-muted-foreground mt-0.5 flex-wrap font-mono">
-                                  <Badge variant="outline" className="text-[10px] h-4.5 px-1.5 border-primary/30 text-primary font-semibold">
-                                    {activeSelectedShow.totalSeasons} {activeSelectedShow.totalSeasons === 1 ? 'Season' : 'Seasons'}
-                                  </Badge>
-                                  <span>{activeSelectedShow.totalEpisodes} {activeSelectedShow.totalEpisodes === 1 ? 'Episode' : 'Episodes'}</span>
-                                  <span>•</span>
-                                  <span>{formatBytes(activeSelectedShow.totalBytes)}</span>
-                                  {activeSelectedShow.latestDateFormatted && (
-                                    <span className="flex items-center gap-1 text-primary">
-                                      <Calendar className="w-3 h-3" />
-                                      Latest: {activeSelectedShow.latestDateFormatted}
-                                    </span>
-                                  )}
                                 </div>
                               </div>
+
+                              {/* Action Buttons for Active Season */}
+                              {currentSeason && (
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <Button
+                                    size="sm"
+                                    variant="default"
+                                    onClick={() => handleBingeSeason(activeSelectedShow.seriesTitle, currentSeason)}
+                                    className="h-8 px-3 text-xs gap-1.5 font-medium bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white shadow-xs cursor-pointer"
+                                    title={`Play all ${currentSeason.episodes.length} episodes of ${currentSeason.seasonLabel} in VLC`}
+                                  >
+                                    <Play className="w-3.5 h-3.5 fill-current" />
+                                    <span>Binge {currentSeason.seasonLabel}</span>
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    onClick={() => handleDownloadSeasonM3u(activeSelectedShow.seriesTitle, currentSeason)}
+                                    className="h-8 px-2.5 text-xs gap-1 cursor-pointer"
+                                    title="Download Season M3U Playlist"
+                                  >
+                                    <Download className="w-3 h-3" />
+                                    <span>Playlist</span>
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => handleSelectSeason(currentSeason)}
+                                    className={`h-8 px-2 text-xs gap-1 cursor-pointer ${allSeasonSelected ? 'bg-primary/10 text-primary border-primary/40' : ''
+                                      }`}
+                                  >
+                                    <CheckSquare className="w-3 h-3" />
+                                    <span>{allSeasonSelected ? 'Deselect Season' : 'Select Season'}</span>
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant={isShowTracked(activeSelectedShow.seriesTitle) ? 'secondary' : 'outline'}
+                                    onClick={() => openTrackUpcomingModal(activeSelectedShow)}
+                                    className={`h-8 px-2.5 text-xs gap-1 cursor-pointer ${isShowTracked(activeSelectedShow.seriesTitle)
+                                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                                        : 'border-primary/40 text-primary hover:bg-primary/10'
+                                      }`}
+                                    title="Watch Telegram channels automatically for the next high-quality episode"
+                                  >
+                                    <Bell className="w-3 h-3" />
+                                    <span>{isShowTracked(activeSelectedShow.seriesTitle) ? 'Tracking Next' : 'Track Next'}</span>
+                                  </Button>
+                                </div>
+                              )}
                             </div>
 
-                            {/* Action Buttons for Active Season */}
-                            {currentSeason && (
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <Button
-                                  size="sm"
-                                  variant="default"
-                                  onClick={() => handleBingeSeason(activeSelectedShow.seriesTitle, currentSeason)}
-                                  className="h-8 px-3 text-xs gap-1.5 font-medium bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white shadow-xs cursor-pointer"
-                                  title={`Play all ${currentSeason.episodes.length} episodes of ${currentSeason.seasonLabel} in VLC`}
-                                >
-                                  <Play className="w-3.5 h-3.5 fill-current" />
-                                  <span>Binge {currentSeason.seasonLabel}</span>
-                                </Button>
-                                <Button
-                                  size="sm"
-                                  variant="secondary"
-                                  onClick={() => handleDownloadSeasonM3u(activeSelectedShow.seriesTitle, currentSeason)}
-                                  className="h-8 px-2.5 text-xs gap-1 cursor-pointer"
-                                  title="Download Season M3U Playlist"
-                                >
-                                  <Download className="w-3 h-3" />
-                                  <span>Playlist</span>
-                                </Button>
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  onClick={() => handleSelectSeason(currentSeason)}
-                                  className={`h-8 px-2 text-xs gap-1 cursor-pointer ${allSeasonSelected ? 'bg-primary/10 text-primary border-primary/40' : ''
-                                    }`}
-                                >
-                                  <CheckSquare className="w-3 h-3" />
-                                  <span>{allSeasonSelected ? 'Deselect Season' : 'Select Season'}</span>
-                                </Button>
-                                <Button
-                                  size="sm"
-                                  variant={isShowTracked(activeSelectedShow.seriesTitle) ? 'secondary' : 'outline'}
-                                  onClick={() => openTrackUpcomingModal(activeSelectedShow)}
-                                  className={`h-8 px-2.5 text-xs gap-1 cursor-pointer ${isShowTracked(activeSelectedShow.seriesTitle)
-                                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
-                                      : 'border-primary/40 text-primary hover:bg-primary/10'
-                                    }`}
-                                  title="Watch Telegram channels automatically for the next high-quality episode"
-                                >
-                                  <Bell className="w-3 h-3" />
-                                  <span>{isShowTracked(activeSelectedShow.seriesTitle) ? 'Tracking Next' : 'Track Next'}</span>
-                                </Button>
+                            {/* Season Selector Tabs */}
+                            {activeSelectedShow.seasons.length > 0 && (
+                              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
+                                {activeSelectedShow.seasons.map((season) => {
+                                  const isActive = season.seasonNumber === currentSeasonNum;
+                                  return (
+                                    <button
+                                      type="button"
+                                      key={season.seasonNumber}
+                                      onClick={() => setActiveSeasons((prev) => ({ ...prev, [activeSelectedShow.id]: season.seasonNumber }))}
+                                      className={`text-xs px-3 py-1.5 rounded-lg transition-colors duration-150 ease-out cursor-pointer flex items-center gap-1.5 font-medium shrink-0 ${isActive
+                                          ? 'bg-primary text-primary-foreground font-semibold shadow-xs'
+                                          : 'bg-muted/40 text-muted-foreground hover:bg-muted hover:text-foreground'
+                                        }`}
+                                    >
+                                      <span>{season.seasonLabel}</span>
+                                      <span className={`text-[10px] font-mono px-1 py-0.2 rounded shrink-0 ${isActive ? 'bg-primary-foreground/15 text-primary-foreground' : 'bg-muted text-muted-foreground'}`}>
+                                        {season.totalEpisodes} {season.totalEpisodes === 1 ? 'EP' : 'EPs'}
+                                      </span>
+                                      <span className="text-[10px] opacity-75 font-mono">
+                                        {formatBytes(season.totalBytes)}
+                                      </span>
+                                    </button>
+                                  );
+                                })}
                               </div>
                             )}
-                          </div>
 
-                          {/* Season Selector Tabs */}
-                          {activeSelectedShow.seasons.length > 0 && (
-                            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
-                              {activeSelectedShow.seasons.map((season) => {
-                                const isActive = season.seasonNumber === currentSeasonNum;
-                                return (
-                                  <button
-                                    type="button"
-                                    key={season.seasonNumber}
-                                    onClick={() => setActiveSeasons((prev) => ({ ...prev, [activeSelectedShow.id]: season.seasonNumber }))}
-                                    className={`text-xs px-3 py-1.5 rounded-lg transition-colors duration-150 ease-out cursor-pointer flex items-center gap-1.5 font-medium shrink-0 ${isActive
-                                        ? 'bg-primary text-primary-foreground font-semibold shadow-xs'
-                                        : 'bg-muted/40 text-muted-foreground hover:bg-muted hover:text-foreground'
-                                      }`}
-                                  >
-                                    <span>{season.seasonLabel}</span>
-                                    <span className={`text-[10px] font-mono px-1 py-0.2 rounded shrink-0 ${isActive ? 'bg-primary-foreground/15 text-primary-foreground' : 'bg-muted text-muted-foreground'}`}>
-                                      {season.totalEpisodes} {season.totalEpisodes === 1 ? 'EP' : 'EPs'}
-                                    </span>
-                                    <span className="text-[10px] opacity-75 font-mono">
-                                      {formatBytes(season.totalBytes)}
-                                    </span>
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          )}
+                            {/* Episodes Grid in Right Pane */}
+                            {currentSeason && (
+                              <MediaCardGrid className={`${uniformGridClass} pt-1`}>
+                                {currentSeason.episodes.map((ep) => {
+                                  const epVideo = ep.video;
+                                  const epThumb = getCinemaThumbUrl(epVideo, scope);
+                                  const isEpSelected = selectedIds.has(epVideo.message_id);
 
-                          {/* Episodes Grid in Right Pane */}
-                          {currentSeason && (
-                            <div className={`${uniformGridClass} pt-1`}>
-                              {currentSeason.episodes.map((ep) => {
-                                const epVideo = ep.video;
-                                const epThumb = getCinemaThumbUrl(epVideo, scope);
-                                const isEpSelected = selectedIds.has(epVideo.message_id);
-
-                                return (
-                                  <div
-                                    key={`${epVideo.chat_id}_${epVideo.message_id}`}
-                                    onClickCapture={handleCardSelectCapture(epVideo.message_id)}
-                                    role={isSelectionMode ? 'checkbox' : undefined}
-                                    aria-checked={isSelectionMode ? isEpSelected : undefined}
-                                    style={{ contain: 'layout style paint', contentVisibility: 'auto', containIntrinsicSize: 'auto 240px' }}
-                                className={`relative h-full rounded-xl border bg-background/85 hover:bg-accent/55 p-2.5 transition-colors duration-150 ease-out flex flex-col justify-between shadow-xs group ${isSelectionMode ? 'cursor-pointer select-none' : ''
-                                      } ${isEpSelected
-                                        ? 'border-primary ring-2 ring-primary/40 bg-primary/10'
-                                        : isSelectionMode
-                                          ? 'border-border/80 hover:border-primary/70 hover:bg-primary/5'
-                                          : 'border-border/60 hover:border-primary/40'
-                                      }`}
-                                  >
-                                    {/* Thumbnail Frame */}
-                                    <div className="relative aspect-video rounded-lg overflow-hidden bg-zinc-950 flex items-center justify-center">
-                                      <div className="absolute inset-0 flex items-center justify-center bg-zinc-900 pointer-events-none z-0">
-                                        <Film className="w-6 h-6 text-zinc-600" />
-                                      </div>
-                                      <img
-                                        src={epThumb}
-                                        alt=""
-                                        aria-hidden="true"
-                                        loading="lazy"
-                                        className="relative z-[1] w-full h-full object-cover transition-transform group-hover:scale-105 duration-300"
-                                        onError={(e) => {
-                                          (e.currentTarget as HTMLElement).style.display = 'none';
-                                        }}
-                                      />
-                                      {isSelectionMode && (
-                                        <div
-                                          className={`absolute top-1.5 right-1.5 z-30 w-5 h-5 rounded-md border flex items-center justify-center shadow-sm ${isEpSelected
-                                              ? 'bg-primary border-primary text-primary-foreground'
-                                              : 'bg-black/65 border-white/50 text-transparent'
-                                            }`}
-                                        >
-                                          <Check className="w-3 h-3 stroke-[3]" />
-                                        </div>
-                                      )}
-                                      <div className="absolute top-1.5 left-1.5 z-10 flex items-center gap-1">
+                                  return (
+                                    <MediaGridCard
+                                      key={`${epVideo.chat_id}_${epVideo.message_id}`}
+                                      onClickCapture={handleCardSelectCapture(epVideo.message_id)}
+                                      role={isSelectionMode ? 'checkbox' : undefined}
+                                      ariaChecked={isSelectionMode ? isEpSelected : undefined}
+                                      selected={isEpSelected}
+                                      selectionMode={isSelectionMode}
+                                      style={{ contain: 'layout style paint', contentVisibility: 'auto', containIntrinsicSize: 'auto 240px' }}
+                                      thumbUrl={epThumb}
+                                      topRightBadges={
+                                        isSelectionMode ? (
+                                          <div
+                                            className={`w-5 h-5 rounded-md border flex items-center justify-center shadow-sm ${isEpSelected
+                                                ? 'bg-primary border-primary text-primary-foreground'
+                                                : 'bg-black/65 border-white/50 text-transparent'
+                                              }`}
+                                          >
+                                            <Check className="w-3 h-3 stroke-[3]" />
+                                          </div>
+                                        ) : undefined
+                                      }
+                                      topLeftBadges={
                                         <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase bg-primary text-primary-foreground shadow-xs">
                                           {ep.episodeLabel}
                                         </span>
-                                      </div>
-                                      <div className="absolute bottom-1.5 right-1.5 z-10">
+                                      }
+                                      bottomRightBadge={
                                         <span className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-black/80 text-white">
                                           {ep.durationFormatted}
                                         </span>
-                                      </div>
-                                      <div
-                                        className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center z-20 pointer-events-none"
-                                      >
-                                        <button
-                                          type="button"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            handleStartPlay(epVideo);
-                                          }}
-                                          aria-label={`Play ${ep.displayTitle}`}
-                                          className="w-9 h-9 rounded-full bg-primary text-primary-foreground flex items-center justify-center shadow-lg group-hover:scale-110 transition-transform cursor-pointer pointer-events-auto"
-                                          title={defaultPlayerPref === 'vlc' ? 'Play in VLC (Default)' : 'Open in Browser Preview (Default)'}
-                                        >
-                                          <Play className="w-4 h-4 fill-current ml-0.5" />
-                                        </button>
-                                      </div>
-                                    </div>
-
-                                    {/* Episode Meta */}
-                                    <div className="pt-2 space-y-1.5 flex-1 flex flex-col justify-between">
-                                      <div>
-                                        <div className="flex items-center justify-between gap-1.5">
+                                      }
+                                      onThumbClick={() => handleStartPlay(epVideo)}
+                                      playLabel={`Play ${ep.displayTitle}`}
+                                      playTitle={defaultPlayerPref === 'vlc' ? 'Play in VLC (Default)' : 'Open in Browser Preview (Default)'}
+                                      title={ep.displayTitle}
+                                      onTitleClick={() => handleStartPlay(epVideo)}
+                                      metaLeft={ep.sizeFormatted}
+                                      metaRight={ep.formattedDate || undefined}
+                                      extraMeta={renderAllChatsBadges(epVideo, scope)}
+                                      actions={
+                                        <>
+                                          <Button
+                                            size="sm"
+                                            variant="default"
+                                            onClick={() => handleStartPlay(epVideo)}
+                                            className="h-6 flex-1 text-[10px] px-2 gap-1 cursor-pointer bg-primary text-primary-foreground hover:opacity-90 font-medium"
+                                          >
+                                            <Play className="w-2.5 h-2.5 fill-current" />
+                                            <span>{defaultPlayerPref === 'vlc' ? 'Play (VLC)' : 'Play'}</span>
+                                          </Button>
+                                          {defaultPlayerPref === 'vlc' ? (
+                                            <Button
+                                              size="sm"
+                                              variant="secondary"
+                                              onClick={() => handleStartPlay(epVideo, true)}
+                                              className="h-6 px-2 text-[10px] gap-1 font-medium cursor-pointer text-primary hover:bg-primary/10 transition-colors"
+                                              title="Open in Browser Preview"
+                                            >
+                                              <span>Preview</span>
+                                            </Button>
+                                          ) : (
+                                            <Button
+                                              size="sm"
+                                              variant="secondary"
+                                              onClick={() => void handlePlayInVlc(epVideo)}
+                                              className="h-6 px-2 text-[10px] gap-1 font-medium cursor-pointer text-orange-700 dark:text-orange-400 hover:bg-orange-500/10 transition-colors"
+                                              title="Play in VLC"
+                                            >
+                                              <span>VLC</span>
+                                            </Button>
+                                          )}
                                           <button
                                             type="button"
-                                            onClick={() => handleStartPlay(epVideo)}
-                                            className="text-left text-xs font-semibold text-foreground line-clamp-1 hover:text-primary transition-colors cursor-pointer min-w-0 flex-1"
-                                            title={ep.displayTitle}
+                                            onClick={() => handleCopyStreamLink(epVideo)}
+                                            className="w-6 h-6 rounded text-muted-foreground hover:text-foreground flex items-center justify-center hover:bg-muted/60 transition-colors cursor-pointer"
+                                            title="Copy link"
+                                            aria-label={`Copy link for ${ep.displayTitle}`}
                                           >
-                                            {ep.displayTitle}
+                                            <Copy className="w-3 h-3" />
                                           </button>
-                                        </div>
-                                        <div className="flex items-center justify-between text-[10px] text-muted-foreground font-mono mt-1">
-                                          <span>{ep.sizeFormatted}</span>
-                                          {ep.formattedDate && (
-                                            <span className="flex items-center gap-1 text-primary">
-                                              <Calendar className="w-2.5 h-2.5" />
-                                              {ep.formattedDate}
-                                            </span>
-                                          )}
-                                        </div>
-                                        {renderAllChatsBadges(epVideo, scope)}
-                                      </div>
-
-                                      {/* Actions */}
-                                      <div className="flex items-center gap-1.5 pt-1.5 border-t border-border/40">
-                                        <Button
-                                          size="sm"
-                                          variant="default"
-                                          onClick={() => handleStartPlay(epVideo)}
-                                          className="h-6 flex-1 text-[10px] px-2 gap-1 cursor-pointer bg-primary text-primary-foreground hover:opacity-90 font-medium"
-                                        >
-                                          <Play className="w-2.5 h-2.5 fill-current" />
-                                          <span>{defaultPlayerPref === 'vlc' ? 'Play (VLC)' : 'Play'}</span>
-                                        </Button>
-                                        {defaultPlayerPref === 'vlc' ? (
-                                          <Button
-                                            size="sm"
-                                            variant="secondary"
-                                            onClick={() => handleStartPlay(epVideo, true)}
-                                            className="h-6 px-2 text-[10px] gap-1 font-medium cursor-pointer text-primary hover:bg-primary/10 transition-colors"
-                                            title="Open in Browser Preview"
-                                          >
-                                            <span>Preview</span>
-                                          </Button>
-                                        ) : (
-                                          <Button
-                                            size="sm"
-                                            variant="secondary"
-                                            onClick={() => void handlePlayInVlc(epVideo)}
-                                            className="h-6 px-2 text-[10px] gap-1 font-medium cursor-pointer text-orange-700 dark:text-orange-400 hover:bg-orange-500/10 transition-colors"
-                                            title="Play in VLC"
-                                          >
-                                            <span>VLC</span>
-                                          </Button>
-                                        )}
-                                        <button
-                                          type="button"
-                                          onClick={() => handleCopyStreamLink(epVideo)}
-                                          className="w-6 h-6 rounded text-muted-foreground hover:text-foreground flex items-center justify-center hover:bg-muted/60 transition-colors cursor-pointer"
-                                          title="Copy link"
-                                          aria-label={`Copy link for ${ep.displayTitle}`}
-                                        >
-                                          <Copy className="w-3 h-3" />
-                                        </button>
-                                      </div>
-                                    </div>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })()}
-                  </div>
+                                        </>
+                                      }
+                                    />
+                                  );
+                                })}
+                              </MediaCardGrid>
+                            )}
+                          </>
+                        );
+                      })()
+                    }
+                  />
                 )
               )}
 

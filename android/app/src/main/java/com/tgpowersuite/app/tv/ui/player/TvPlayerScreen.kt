@@ -4,8 +4,10 @@ import com.tgpowersuite.app.tv.ui.components.TvSidePanel
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -93,8 +95,10 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -104,8 +108,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -129,6 +135,7 @@ import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import com.tgpowersuite.app.TgPowerApp
 import com.tgpowersuite.app.core.TelemetryClient
@@ -249,6 +256,8 @@ fun TvPlayerScreen(
     var playbackError by remember { mutableStateOf<String?>(null) }
 
     val tvPrefs = remember { context.getSharedPreferences("tv_ui_prefs", android.content.Context.MODE_PRIVATE) }
+    var subtitleStyle by remember { mutableStateOf(SubtitleStylePrefs.loadFrom(tvPrefs)) }
+    val playbackStartElapsedMs = remember(request.streamUrl) { SystemClock.elapsedRealtime() }
 
     val player = remember(request.streamUrl) {
         val httpFactory = DefaultHttpDataSource.Factory()
@@ -376,7 +385,27 @@ fun TvPlayerScreen(
     }
 
     DisposableEffect(player) {
+        var streamReadyReported = false
         val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY && !streamReadyReported) {
+                    streamReadyReported = true
+                    val ttfbMs = (SystemClock.elapsedRealtime() - playbackStartElapsedMs).coerceAtLeast(0L)
+                    TelemetryClient.track(
+                        context = context,
+                        event = "stream_ready",
+                        player = "media3",
+                        durationMs = ttfbMs,
+                        meta = buildSanitizedPlaybackMeta(
+                            tracks = tracksSnapshot,
+                            fallbackMime = request.mimeType,
+                            error = null,
+                            decoderFallbackEnabled = true,
+                        ),
+                    )
+                }
+            }
+
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
             }
@@ -386,11 +415,19 @@ fun TvPlayerScreen(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                val elapsedMs = (SystemClock.elapsedRealtime() - playbackStartElapsedMs).coerceAtLeast(0L)
                 TelemetryClient.track(
                     context = context,
                     event = "player_error",
                     player = "media3",
+                    durationMs = elapsedMs,
                     errorCode = error.errorCodeName,
+                    meta = buildSanitizedPlaybackMeta(
+                        tracks = tracksSnapshot,
+                        fallbackMime = request.mimeType,
+                        error = error,
+                        decoderFallbackEnabled = true,
+                    ),
                 )
                 playbackError = formatPlaybackError(error)
                 hudVisible = true
@@ -560,11 +597,21 @@ fun TvPlayerScreen(
                     isFocusableInTouchMode = false
                     descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
                     this.player = player
+                    applySubtitleStyle(this, subtitleStyle)
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT,
                     )
                 }
+            },
+            update = { view ->
+                if (view.player !== player) {
+                    view.player = player
+                }
+                applySubtitleStyle(view, subtitleStyle)
+            },
+            onRelease = { view ->
+                view.player = null
             },
             modifier = Modifier.fillMaxSize(),
         )
@@ -921,9 +968,13 @@ fun TvPlayerScreen(
         }
 
         if (showSubtitleDialog) {
-            TrackPickerDialog(
-                title = "Subtitles",
+            SubtitlePickerDialog(
                 options = extractTracks(tracksSnapshot, C.TRACK_TYPE_TEXT),
+                style = subtitleStyle,
+                onStyleChange = { updated ->
+                    subtitleStyle = updated
+                    updated.saveTo(tvPrefs)
+                },
                 onSelect = { opt ->
                     player.trackSelectionParameters = player.trackSelectionParameters
                         .buildUpon()
@@ -1232,6 +1283,343 @@ private fun TrackPickerRow(
     }
 }
 
+private enum class SubtitleTextSize(val label: String, val fraction: Float, val previewSp: Float) {
+    SMALL("Small", 0.040f, 12f),
+    NORMAL("Normal", 0.0533f, 15f),
+    LARGE("Large", 0.068f, 18f),
+    XL("XL", 0.084f, 21f),
+}
+
+private enum class SubtitleTextColor(val label: String, val argb: Int) {
+    WHITE("White", 0xFFFFFFFF.toInt()),
+    YELLOW("Yellow", 0xFFFFE500.toInt()),
+    CYAN("Cyan", 0xFF00E5FF.toInt()),
+    GREEN("Green", 0xFF69F0AE.toInt()),
+}
+
+private enum class SubtitleBackground(val label: String, val bgArgb: Int, val edgeType: Int) {
+    NONE("None", android.graphics.Color.TRANSPARENT, CaptionStyleCompat.EDGE_TYPE_NONE),
+    SHADOW("Shadow", android.graphics.Color.TRANSPARENT, CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW),
+    BOX("Box", 0xB3000000.toInt(), CaptionStyleCompat.EDGE_TYPE_NONE),
+    SOLID("Solid", 0xFF000000.toInt(), CaptionStyleCompat.EDGE_TYPE_NONE),
+}
+
+private enum class SubtitlePosition(val label: String, val bottomPaddingFraction: Float) {
+    LOW("Low", 0.04f),
+    NORMAL("Normal", 0.08f),
+    HIGH("High", 0.15f),
+}
+
+private data class SubtitleStylePrefs(
+    val textSize: SubtitleTextSize = SubtitleTextSize.NORMAL,
+    val textColor: SubtitleTextColor = SubtitleTextColor.WHITE,
+    val background: SubtitleBackground = SubtitleBackground.SHADOW,
+    val position: SubtitlePosition = SubtitlePosition.NORMAL,
+) {
+    val isCustomized: Boolean
+        get() = this != DEFAULT
+
+    fun saveTo(prefs: SharedPreferences) {
+        prefs.edit()
+            .putString(KEY_SIZE, textSize.name)
+            .putString(KEY_COLOR, textColor.name)
+            .putString(KEY_BG, background.name)
+            .putString(KEY_POS, position.name)
+            .apply()
+    }
+
+    companion object {
+        val DEFAULT = SubtitleStylePrefs()
+        private const val KEY_SIZE = "sub_style_size"
+        private const val KEY_COLOR = "sub_style_color"
+        private const val KEY_BG = "sub_style_bg"
+        private const val KEY_POS = "sub_style_pos"
+
+        fun loadFrom(prefs: SharedPreferences): SubtitleStylePrefs {
+            val size = prefs.getString(KEY_SIZE, null)
+                ?.let { runCatching { SubtitleTextSize.valueOf(it) }.getOrNull() }
+                ?: DEFAULT.textSize
+            val color = prefs.getString(KEY_COLOR, null)
+                ?.let { runCatching { SubtitleTextColor.valueOf(it) }.getOrNull() }
+                ?: DEFAULT.textColor
+            val bg = prefs.getString(KEY_BG, null)
+                ?.let { runCatching { SubtitleBackground.valueOf(it) }.getOrNull() }
+                ?: DEFAULT.background
+            val pos = prefs.getString(KEY_POS, null)
+                ?.let { runCatching { SubtitlePosition.valueOf(it) }.getOrNull() }
+                ?: DEFAULT.position
+            return SubtitleStylePrefs(size, color, bg, pos)
+        }
+    }
+}
+
+private fun applySubtitleStyle(playerView: PlayerView, prefs: SubtitleStylePrefs) {
+    val subView = playerView.subtitleView ?: return
+    val isCustom = prefs.isCustomized
+    subView.setApplyEmbeddedStyles(!isCustom)
+    subView.setApplyEmbeddedFontSizes(!isCustom)
+    subView.setStyle(
+        CaptionStyleCompat(
+            prefs.textColor.argb,
+            prefs.background.bgArgb,
+            android.graphics.Color.TRANSPARENT,
+            prefs.background.edgeType,
+            android.graphics.Color.BLACK,
+            null,
+        ),
+    )
+    subView.setFractionalTextSize(prefs.textSize.fraction)
+    subView.setBottomPaddingFraction(prefs.position.bottomPaddingFraction)
+}
+
+@Composable
+private fun SubtitleStylePill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalTPotPalette.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = when {
+            pressed -> TvTokens.PressScale
+            focused -> TvTokens.FocusScale
+            else -> 1f
+        },
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "subStylePillScale",
+    )
+    val bg by animateColorAsState(
+        targetValue = when {
+            focused -> p.accentBright
+            selected -> p.accentDim
+            else -> p.bgSurfaceAlt
+        },
+        label = "subStylePillBg",
+    )
+    val fg by animateColorAsState(
+        targetValue = when {
+            focused -> p.onAccent
+            selected -> p.accentBright
+            else -> p.textSecondary
+        },
+        label = "subStylePillFg",
+    )
+    val borderColor = when {
+        focused -> p.accentBright
+        selected -> p.accentBright.copy(alpha = 0.65f)
+        else -> p.borderSubtle.copy(alpha = 0.7f)
+    }
+    val shape = RoundedCornerShape(TvTokens.ButtonRadius)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .scale(scale)
+            .clip(shape)
+            .background(bg)
+            .border(TvTokens.BorderThin, borderColor, shape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            )
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+    ) {
+        Text(
+            text = label,
+            color = fg,
+            fontSize = 13.sp,
+            fontWeight = if (selected || focused) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun SubtitlePickerDialog(
+    options: List<TrackOption>,
+    style: SubtitleStylePrefs,
+    onStyleChange: (SubtitleStylePrefs) -> Unit,
+    onSelect: (TrackOption) -> Unit,
+    onDisable: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val p = LocalTPotPalette.current
+    var showStyleTab by remember { mutableStateOf(false) }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        val first = remember { FocusRequester() }
+        val slide = remember { Animatable(1f) }
+        LaunchedEffect(Unit) {
+            withFrameNanos {}
+            runCatching { first.requestFocus() }
+            slide.animateTo(0f, tween(200))
+        }
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.40f)),
+        ) {
+            val panelWidth = (maxWidth * 0.50f)
+                .coerceAtLeast(420.dp.coerceAtMost(maxWidth))
+                .coerceAtMost(640.dp.coerceAtMost(maxWidth))
+            Column(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .width(panelWidth)
+                    .fillMaxHeight()
+                    .graphicsLayer { translationX = size.width * slide.value }
+                    .clip(RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp))
+                    .background(p.bgSurface)
+                    .border(
+                        width = 1.dp,
+                        color = p.borderSubtle.copy(alpha = 0.8f),
+                        shape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp),
+                    )
+                    .verticalScroll(rememberScrollState())
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "Subtitles",
+                    color = p.textPrimary,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    SubtitleStylePill(
+                        label = "Tracks",
+                        selected = !showStyleTab,
+                        onClick = { showStyleTab = false },
+                        modifier = Modifier.weight(1f).focusRequester(first),
+                    )
+                    SubtitleStylePill(
+                        label = "Style",
+                        selected = showStyleTab,
+                        onClick = { showStyleTab = true },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Spacer(Modifier.height(2.dp))
+                if (!showStyleTab) {
+                    TrackPickerRow(
+                        label = "Off",
+                        badges = emptyList(),
+                        selected = options.none { it.selected },
+                        onClick = onDisable,
+                    )
+                    options.forEach { opt ->
+                        TrackPickerRow(
+                            label = opt.label,
+                            badges = opt.badges,
+                            selected = opt.selected,
+                            onClick = { onSelect(opt) },
+                        )
+                    }
+                } else {
+                    val previewBg = Color(style.background.bgArgb)
+                    val previewShadow = if (style.background == SubtitleBackground.SHADOW) {
+                        Shadow(color = Color.Black, offset = Offset(2f, 2f), blurRadius = 4f)
+                    } else {
+                        null
+                    }
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF0A1015))
+                            .border(1.dp, p.borderSubtle.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 16.dp, vertical = 18.dp),
+                    ) {
+                        Text(
+                            text = "Sample subtitle preview",
+                            textAlign = TextAlign.Center,
+                            style = TextStyle(
+                                color = Color(style.textColor.argb),
+                                fontSize = style.textSize.previewSp.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                shadow = previewShadow,
+                            ),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(previewBg)
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
+
+                    Text("Size", color = p.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SubtitleTextSize.entries.forEach { opt ->
+                            SubtitleStylePill(
+                                label = opt.label,
+                                selected = style.textSize == opt,
+                                onClick = { onStyleChange(style.copy(textSize = opt)) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+
+                    Text("Color", color = p.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SubtitleTextColor.entries.forEach { opt ->
+                            SubtitleStylePill(
+                                label = opt.label,
+                                selected = style.textColor == opt,
+                                onClick = { onStyleChange(style.copy(textColor = opt)) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+
+                    Text("Background", color = p.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SubtitleBackground.entries.forEach { opt ->
+                            SubtitleStylePill(
+                                label = opt.label,
+                                selected = style.background == opt,
+                                onClick = { onStyleChange(style.copy(background = opt)) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+
+                    Text("Position", color = p.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SubtitlePosition.entries.forEach { opt ->
+                            SubtitleStylePill(
+                                label = opt.label,
+                                selected = style.position == opt,
+                                onClick = { onStyleChange(style.copy(position = opt)) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(2.dp))
+                    TvSecondaryButton(
+                        label = "Reset to Default",
+                        onClick = { onStyleChange(SubtitleStylePrefs.DEFAULT) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                TvSecondaryButton("Back", onDismiss, Modifier.fillMaxWidth())
+            }
+        }
+    }
+}
+
 @Composable
 private fun TrackPickerDialog(
     title: String,
@@ -1317,6 +1705,77 @@ private fun TrackPickerDialog(
                 TvSecondaryButton("Back", onDismiss, Modifier.fillMaxWidth())
             }
         }
+    }
+}
+
+private val SAFE_MIME_REGEX = Regex("""^[a-z0-9.+-]+/[a-z0-9.+-]+$""")
+
+private fun sanitizeMimeForTelemetry(rawMime: String?): String? {
+    val clean = rawMime?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT).orEmpty()
+    if (clean.isEmpty() || clean.length > 64) return null
+    return clean.takeIf { SAFE_MIME_REGEX.matches(it) }
+}
+
+private fun resolutionBucket(height: Int, rawErrorLower: String): String {
+    return when {
+        height >= 2000 -> "4k"
+        height >= 1000 -> "1080p"
+        height >= 700 -> "720p"
+        height > 0 -> "sd"
+        "3840, 2160" in rawErrorLower || "3840x2160" in rawErrorLower || "2160p" in rawErrorLower -> "4k"
+        "1920, 1080" in rawErrorLower || "1920x1080" in rawErrorLower || "1080p" in rawErrorLower -> "1080p"
+        "1280, 720" in rawErrorLower || "1280x720" in rawErrorLower || "720p" in rawErrorLower -> "720p"
+        else -> "unknown"
+    }
+}
+
+private fun buildSanitizedPlaybackMeta(
+    tracks: Tracks,
+    fallbackMime: String?,
+    error: PlaybackException?,
+    decoderFallbackEnabled: Boolean,
+): Map<String, Any?> {
+    val rawError = if (error != null) {
+        buildString {
+            append(error.message.orEmpty())
+            val causeMsg = error.cause?.message
+            if (!causeMsg.isNullOrBlank()) {
+                append(' ')
+                append(causeMsg)
+            }
+        }
+    } else {
+        ""
+    }
+    val lower = rawError.lowercase(Locale.ROOT)
+    val selectedVideoFormat = tracks.groups
+        .firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }
+        ?.let { group ->
+            (0 until group.length)
+                .firstOrNull { group.isTrackSelected(it) }
+                ?.let { group.getTrackFormat(it) }
+        }
+    val safeMime = sanitizeMimeForTelemetry(selectedVideoFormat?.sampleMimeType)
+        ?: sanitizeMimeForTelemetry(fallbackMime)
+    val codecsLower = selectedVideoFormat?.codecs?.lowercase(Locale.ROOT).orEmpty()
+    val isHevc = safeMime == "video/hevc" ||
+        "hvc1" in codecsLower ||
+        "hev1" in codecsLower ||
+        "video/hevc" in lower ||
+        "hevc" in lower ||
+        "hvc1" in lower ||
+        "hev1" in lower
+
+    return buildMap {
+        if (error != null) {
+            put("error_code", error.errorCode)
+        }
+        put("decoder_fallback", decoderFallbackEnabled)
+        if (safeMime != null) {
+            put("mime", safeMime)
+        }
+        put("is_hevc", isHevc)
+        put("resolution", resolutionBucket(selectedVideoFormat?.height ?: 0, lower))
     }
 }
 

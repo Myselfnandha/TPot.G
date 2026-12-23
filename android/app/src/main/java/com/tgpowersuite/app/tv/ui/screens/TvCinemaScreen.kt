@@ -2,6 +2,7 @@ package com.tgpowersuite.app.tv.ui.screens
 
 import android.content.Context
 import android.graphics.BitmapFactory
+import android.os.SystemClock
 import android.util.Log
 import android.util.LruCache
 import android.widget.Toast
@@ -294,6 +295,7 @@ fun TvCinemaScreen(
                     ?: selectedChatId?.takeIf { it != 0L }
                     ?: TgPowerApp.instance.credentialStore.getAccountMetadata(0)?.userId?.takeIf { it > 0L }
                     ?: 0L
+                val resolveStartElapsedMs = SystemClock.elapsedRealtime()
                 val streamResult = withContext(Dispatchers.IO) {
                     runCatching {
                         api.getStreamUrl(chatId = effectiveChatId, messageId = msg.messageId, filename = fileName)
@@ -302,12 +304,31 @@ fun TvCinemaScreen(
                         refreshedApi.getStreamUrl(chatId = effectiveChatId, messageId = msg.messageId, filename = fileName)
                     }
                 }
+                val resolveElapsedMs = (SystemClock.elapsedRealtime() - resolveStartElapsedMs).coerceAtLeast(0L)
+                val safeMime = media.mimeType
+                    ?.substringBefore(';')
+                    ?.trim()
+                    ?.lowercase(java.util.Locale.ROOT)
+                    ?.takeIf { it.length in 1..64 && Regex("^[a-z0-9.+-]+/[a-z0-9.+-]+$").matches(it) }
+                val resBucket = when {
+                    media.height >= 2000 -> "4k"
+                    media.height >= 1000 -> "1080p"
+                    media.height >= 700 -> "720p"
+                    media.height > 0 -> "sd"
+                    else -> "unknown"
+                }
+                val streamMeta = buildMap<String, Any?> {
+                    if (safeMime != null) put("mime", safeMime)
+                    put("resolution", resBucket)
+                }
                 val stream = streamResult.getOrElse { err ->
                     TelemetryClient.track(
                         context = context,
                         event = "stream_error",
                         player = if (useVlc) "vlc" else "media3",
+                        durationMs = resolveElapsedMs,
                         errorCode = err::class.java.simpleName,
+                        meta = streamMeta,
                     )
                     android.util.Log.e(
                         "TvCinemaScreen",
@@ -325,6 +346,8 @@ fun TvCinemaScreen(
                     context = context,
                     event = "stream_start",
                     player = if (useVlc) "vlc" else "media3",
+                    durationMs = resolveElapsedMs,
+                    meta = streamMeta,
                 )
                 if (useVlc) {
                     onPlayExternalVlc(msg, stream.url, resumeMs)

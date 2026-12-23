@@ -43,6 +43,10 @@ object TelemetryClient {
         "path",
         "token",
         "session",
+        "url",
+        "stream_url",
+        "streamurl",
+        "title",
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

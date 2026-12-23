@@ -1,4 +1,5 @@
 import os
+import math
 import time
 import base64
 import logging
@@ -918,10 +919,15 @@ class RustBridge:
             logger.debug(f"upload_part error: {e}")
             return False
 
-    async def report_flood(self, account_idx: int, seconds: int, tenant_id: Optional[str] = None) -> bool:
+    async def report_flood(self, account_idx: int, seconds: Union[int, float], tenant_id: Optional[str] = None) -> bool:
         try:
+            secs_f = float(seconds)
+            if not math.isfinite(secs_f):
+                return False
+            safe_account_idx = int(account_idx)
+            safe_seconds = max(0, int(math.ceil(secs_f)))
             client = self._get_client()
-            payload: Dict[str, Any] = {"account_idx": account_idx, "seconds": seconds}
+            payload: Dict[str, Any] = {"account_idx": safe_account_idx, "seconds": safe_seconds}
             if tenant_id and str(tenant_id).strip() not in ("", "default", "None"):
                 payload["tenant_id"] = str(tenant_id).strip()
             resp = await client.post(
@@ -929,6 +935,8 @@ class RustBridge:
                 json=payload,
                 timeout=3.0
             )
+            if resp.status_code != 200:
+                logger.warning(f"Rust report_flood failed: {resp.status_code} {resp.text}")
             return resp.status_code == 200
         except Exception:
             return False

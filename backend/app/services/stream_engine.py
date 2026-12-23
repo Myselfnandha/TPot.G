@@ -197,6 +197,43 @@ class StreamEngine:
         self._rust_media_epochs: Dict[Tuple[str, str, str, int, str], int] = {}
         self._worker_loc_cache: Dict[Tuple[Any, ...], Tuple[Any, float]] = {}
         self._worker_latency_ewma: Dict[int, float] = {}
+        self._file_dc_cache: Dict[Tuple[Any, ...], Tuple[int, float]] = {}
+
+    def _get_cached_dc_id(self, media_key: Tuple[Any, ...], doc_id: Optional[int] = None) -> Optional[int]:
+        now_mono = time.monotonic()
+        for key in (media_key, ("doc", int(doc_id)) if doc_id else None):
+            if key is None:
+                continue
+            entry = self._file_dc_cache.get(key)
+            if entry is not None:
+                cached_dc, expires_at = entry
+                if expires_at > now_mono and isinstance(cached_dc, int) and cached_dc > 0:
+                    return cached_dc
+                self._file_dc_cache.pop(key, None)
+        return None
+
+    def _set_cached_dc_id(
+        self,
+        media_key: Tuple[Any, ...],
+        dc_id: Optional[int],
+        doc_id: Optional[int] = None,
+        ttl: float = 3600.0,
+    ) -> None:
+        if not dc_id:
+            return
+        try:
+            dc_int = int(dc_id)
+        except (TypeError, ValueError):
+            return
+        if dc_int <= 0:
+            return
+        now_mono = time.monotonic()
+        if len(self._file_dc_cache) > 4096:
+            self._file_dc_cache = {k: v for k, v in self._file_dc_cache.items() if v[1] > now_mono}
+        expires_at = now_mono + max(1.0, float(ttl))
+        self._file_dc_cache[media_key] = (dc_int, expires_at)
+        if doc_id:
+            self._file_dc_cache[("doc", int(doc_id))] = (dc_int, expires_at)
 
     def _get_chunk_lock(self) -> asyncio.Lock:
         if self._chunk_lock is None:
@@ -578,7 +615,14 @@ class StreamEngine:
         except Exception:
             file_info = None
         file_loc = getattr(file_info, "location", None)
-        dc_id = getattr(file_info, "dc_id", None) or getattr(getattr(client, "session", None), "dc_id", 5)
+        doc_id_hint = getattr(file_loc, "id", None) or getattr(
+            getattr(getattr(message, "media", None), "document", None), "id", None
+        )
+        cached_dc = self._get_cached_dc_id(media_key, doc_id=doc_id_hint)
+        info_dc = getattr(file_info, "dc_id", None)
+        dc_id = cached_dc or info_dc or getattr(getattr(client, "session", None), "dc_id", 5)
+        if info_dc and not cached_dc:
+            self._set_cached_dc_id(media_key, info_dc, doc_id=doc_id_hint)
 
         active_clients = []
         if t_uid is not None:
@@ -685,7 +729,7 @@ class StreamEngine:
             is_head_chunk: bool = False,
             task_obj: Optional[ChunkTask] = None
         ) -> bytes:
-            nonlocal file_loc, message, active_clients
+            nonlocal file_loc, message, active_clients, dc_id
 
             # RC-010: Network-aware chunk download. When the carrier is down,
             # wait for NetworkMonitor to restore connectivity instead of failing
@@ -958,6 +1002,17 @@ class StreamEngine:
                         f"{len(data):,}B in {c_dt:.2f}s ({c_speed:.1f} MB/s) from DC {dc_id} (Telethon fallback)"
                     )
                     return data
+
+                except getattr(errors, "FileMigrateError", ()) as fm_err:
+                    new_dc = getattr(fm_err, "new_dc", None)
+                    if new_dc and int(new_dc) > 0 and int(new_dc) != int(dc_id or 0):
+                        logger.info(
+                            f"STREAM [{clean_name}] File migrated DC {dc_id} -> DC {int(new_dc)}; caching route."
+                        )
+                        dc_id = int(new_dc)
+                        self._set_cached_dc_id(media_key, dc_id, doc_id=doc_id or doc_id_hint)
+                        continue
+                    raise
 
                 except (getattr(errors, "ChannelPrivateError", Exception),
                         getattr(errors, "ChatAdminRequiredError", Exception),
