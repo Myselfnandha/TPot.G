@@ -11,6 +11,7 @@ from app.telegram_client import sender_pool
 from app.services.rate_governor import rate_governor
 from app.services.stream_buffer import stream_buffer, StreamSlidingBuffer
 from app.services.stream_cache import stream_cache_service
+from app.services.rust_bridge import RustStreamCancelledError
 
 logger = logging.getLogger("stream_engine")
 
@@ -869,7 +870,7 @@ class StreamEngine:
                                 f"STREAM [{clean_name}] Aborting superseded chunk at {target_offset:,} "
                                 f"(Rust 409 Conflict, gen={seek_generation}): {r_err}"
                             )
-                            raise asyncio.CancelledError(f"Stream chunk superseded by newer seek: {r_err}")
+                            raise RustStreamCancelledError(f"Stream chunk superseded by newer seek: {r_err}") from r_err
                         except Exception as r_err:
                             t_rust_fail_ms = (time.monotonic() - t_wire_start) * 1000.0
                             if task_obj and hasattr(task_obj, "metrics"):
@@ -1248,6 +1249,9 @@ class StreamEngine:
                             f"Wire task preserved for episode {episode.episode_id}"
                         )
                 raise
+            except RustStreamCancelledError:
+                task_obj.subscribers.discard(request_id)
+                raise
             except Exception as fut_err:
                 if stop_event.is_set() or gen_stop_event.is_set():
                     is_cand = self.seek_episode_manager.is_candidate_window(norm_cid, message_id, c_offset, chunk_size, tenant_id=str(tenant_id or "default"))
@@ -1540,6 +1544,10 @@ class StreamEngine:
                                         wire_speed_mb_s = 0.6 * wire_speed_mb_s + 0.4 * measured_speed
                                         wire_bytes_window = 0
                                         last_wire_calc_time = now_w
+                                except RustStreamCancelledError as r_err:
+                                    stop_event.set()
+                                    await queue.put(ConnectionResetError(str(r_err)))
+                                    break
                                 except asyncio.CancelledError:
                                     if c_idx in buffered or stop_event.is_set():
                                         continue
