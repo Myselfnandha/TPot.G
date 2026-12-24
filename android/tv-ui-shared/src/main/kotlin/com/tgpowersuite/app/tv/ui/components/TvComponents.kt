@@ -60,6 +60,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.delay
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -106,6 +108,19 @@ enum class TvNavTab(val label: String, val icon: ImageVector) {
     CINEMA("Cinema", Icons.Rounded.Movie),
     DASHBOARD("Dashboard", Icons.Rounded.Radar),
     SETTINGS("Settings", Icons.Rounded.Settings),
+}
+
+suspend fun requestFocusWithRetry(
+    requester: FocusRequester,
+    attempts: Int = 3,
+    delayMs: Long = 60L,
+): Boolean {
+    repeat(attempts) { attempt ->
+        withFrameNanos { }
+        if (attempt > 0) delay(delayMs)
+        if (runCatching { requester.requestFocus() }.isSuccess) return true
+    }
+    return false
 }
 
 @Composable
@@ -165,7 +180,7 @@ private fun TvGlassInteractiveButton(
         else -> p.borderSubtle.copy(alpha = 0.85f)
     }
     val borderWidth = when {
-        focused && enabled -> 3.dp
+        focused && enabled -> 3.5.dp
         else -> TvTokens.BorderThin
     }
     val contentColor = when {
@@ -430,7 +445,7 @@ fun TvSurfaceCard(
         else -> Color.Transparent
     }
     val borderWidth = when {
-        focused && onClick != null -> TvTokens.FocusRingWidth
+        focused && onClick != null -> 3.dp
         selected -> 1.5.dp
         else -> 0.dp
     }
@@ -625,7 +640,7 @@ fun TvBrandLogo(
             .clip(RoundedCornerShape(12.dp))
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .then(
-                if (focused) Modifier.border(TvTokens.FocusRingWidth, p.accentBright, RoundedCornerShape(12.dp))
+                if (focused) Modifier.background(p.accent.copy(alpha = if (p.isDark) 0.22f else 0.14f)).border(3.dp, p.accentBright, RoundedCornerShape(12.dp))
                 else Modifier,
             )
             .padding(horizontal = 4.dp, vertical = 2.dp)
@@ -712,13 +727,13 @@ private fun TvHeaderNavTab(
             .clip(shape)
             .background(
                 when {
-                    focused -> p.accent.copy(alpha = if (p.isDark) 0.16f else 0.10f)
+                    focused -> p.accent.copy(alpha = if (p.isDark) 0.24f else 0.16f)
                     pressed -> p.bgSurfaceAlt.copy(alpha = 0.7f)
                     else -> Color.Transparent
                 },
             )
             .then(
-                if (focused) Modifier.border(TvTokens.FocusRingWidth, p.accentBright, shape)
+                if (focused) Modifier.border(3.dp, p.accentBright, shape)
                 else Modifier,
             )
             .pointerHoverIcon(PointerIcon.Hand)

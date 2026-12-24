@@ -49,6 +49,7 @@ import com.tgpowersuite.app.tv.ui.components.TvFocusPill
 import com.tgpowersuite.app.tv.ui.components.TvPrimaryButton
 import com.tgpowersuite.app.tv.ui.components.TvSecondaryButton
 import com.tgpowersuite.app.tv.ui.components.TvSurfaceCard
+import com.tgpowersuite.app.tv.ui.components.requestFocusWithRetry
 import com.tgpowersuite.app.tv.ui.theme.LocalTPotPalette
 
 enum class TvAuthPhase {
@@ -97,7 +98,7 @@ fun TvAuthGateContent(
 
     LaunchedEffect(phase) {
         if (phase != TvAuthPhase.LOADING) {
-            runCatching { primaryFocus.requestFocus() }
+            requestFocusWithRetry(primaryFocus)
         }
     }
 

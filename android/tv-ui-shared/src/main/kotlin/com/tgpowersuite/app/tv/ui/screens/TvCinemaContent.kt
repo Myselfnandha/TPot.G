@@ -128,6 +128,7 @@ import com.tgpowersuite.app.tv.ui.components.TvSecondaryButton
 import com.tgpowersuite.app.tv.ui.components.TvSurfaceCard
 import com.tgpowersuite.app.tv.ui.components.TvThumbBox
 import com.tgpowersuite.app.tv.ui.components.TvTopicSelectorPane
+import com.tgpowersuite.app.tv.ui.components.requestFocusWithRetry
 import com.tgpowersuite.app.tv.ui.models.TvContinueItem
 import com.tgpowersuite.app.tv.ui.models.TvDialogItem
 import com.tgpowersuite.app.tv.ui.models.TvFormatters
@@ -324,22 +325,59 @@ fun TvCinemaContent(
                 else -> focusMediaArea()
             }
         }
+        var wasShowChatDock by remember { mutableStateOf(showChatDock) }
+        var wasShowTopicPicker by remember { mutableStateOf(showTopicPicker) }
+        LaunchedEffect(showChatDock) {
+            val dockClosed = wasShowChatDock && !showChatDock
+            val dockOpened = !wasShowChatDock && showChatDock
+            wasShowChatDock = showChatDock
+            if (!isVisible) return@LaunchedEffect
+            if (dockClosed) {
+                repeat(3) { attempt ->
+                    withFrameNanos { }
+                    if (attempt > 0) kotlinx.coroutines.delay(60L)
+                    if (focusDownFromFilterBar()) return@LaunchedEffect
+                }
+            } else if (dockOpened) {
+                if (!requestFocusWithRetry(selectedChatFocus)) {
+                    requestFocusWithRetry(firstVisibleChatFocus)
+                }
+            }
+        }
+        LaunchedEffect(showTopicPicker) {
+            val pickerClosed = wasShowTopicPicker && !showTopicPicker
+            wasShowTopicPicker = showTopicPicker
+            if (pickerClosed && isVisible) {
+                repeat(3) { attempt ->
+                    withFrameNanos { }
+                    if (attempt > 0) kotlinx.coroutines.delay(60L)
+                    if (focusMediaArea()) return@LaunchedEffect
+                }
+            }
+        }
         LaunchedEffect(isVisible, showTopicPicker, showChatDock, loading, filteredVideos.isNotEmpty()) {
             val returningToCinema = isVisible && !wasCinemaVisible
             wasCinemaVisible = isVisible
             if (isVisible && (!didRequestInitialFocus || returningToCinema)) {
                 didRequestInitialFocus = true
-                withFrameNanos { }
-                if (!cinemaHasFocus) {
-                    val focused = when {
+                var focused = false
+                repeat(3) { attempt ->
+                    withFrameNanos { }
+                    if (attempt > 0) kotlinx.coroutines.delay(60L)
+                    if (cinemaHasFocus) {
+                        focused = true
+                        return@repeat
+                    }
+                    focused = when {
                         showTopicPicker -> topicFirstFocus.tryTvFocus()
                         !loading && filteredVideos.isNotEmpty() -> focusMediaArea()
                         showChatDock -> selectedChatFocus.tryTvFocus() || firstVisibleChatFocus.tryTvFocus()
                         else -> focusMediaArea()
                     }
-                    if (!focused) {
-                        didRequestInitialFocus = false
-                    }
+                    if (focused) return@repeat
+                }
+                if (!focused) {
+                    didRequestInitialFocus = false
                 }
             }
         }
@@ -575,9 +613,8 @@ fun TvCinemaContent(
                 Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(p.borderSubtle))
 
                 val showSavedInDock = dockFilter == DockChatFilter.ALL || dockFilter == DockChatFilter.SAVED
-                val allSourcesSelected = selectedChatId == null
                 val savedIsSelected = resolvedSavedChatId != null && selectedChatId == resolvedSavedChatId
-                val hasSelectedInDock = (showSavedInDock && (allSourcesSelected || savedIsSelected)) ||
+                val hasSelectedInDock = (showSavedInDock && savedIsSelected) ||
                     dockDialogs.any { it.chatId == selectedChatId }
                 val firstVisibleLazyIdx by remember(dockListState) {
                     derivedStateOf {
@@ -593,94 +630,11 @@ fun TvCinemaContent(
                     contentPadding = PaddingValues(vertical = 2.dp),
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
-                    // Pinned All sources row
-                    if (dockFilter == DockChatFilter.ALL) {
-                        item(key = "all_sources") {
-                            val attachFocus = allSourcesSelected || !hasSelectedInDock
-                            val attachFirstVisible = firstVisibleLazyIdx == 0
-                            val rowInteraction = remember { MutableInteractionSource() }
-                            val rowFocused by rowInteraction.collectIsFocusedAsState()
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .then(if (attachFocus) Modifier.focusRequester(selectedChatFocus) else Modifier)
-                                    .then(if (attachFirstVisible) Modifier.focusRequester(firstVisibleChatFocus) else Modifier)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(
-                                        when {
-                                            rowFocused -> p.accent.copy(alpha = if (p.isDark) 0.24f else 0.16f)
-                                            allSourcesSelected -> p.accentDim
-                                            else -> Color.Transparent
-                                        },
-                                    )
-                                    .border(
-                                        width = if (rowFocused) 2.dp else 0.dp,
-                                        color = if (rowFocused) p.accentBright else Color.Transparent,
-                                        shape = RoundedCornerShape(10.dp),
-                                    )
-                                    .onPreviewKeyEvent { ev ->
-                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight && (showTopicPicker || (!loading && filteredVideos.isNotEmpty()))) {
-                                            focusDownFromFilterBar()
-                                        } else {
-                                            false
-                                        }
-                                    }
-                                    .clickable(interactionSource = rowInteraction, indication = null) {
-                                        onSelectChat(null, "All sources")
-                                        if (isCompact) {
-                                            showChatDock = false
-                                            onToggleChatDock(false)
-                                        }
-                                    }
-                                    .padding(horizontal = 8.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(28.dp)
-                                        .clip(CircleShape)
-                                        .background(p.accent.copy(alpha = if (p.isDark) 0.22f else 0.16f)),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.GridView,
-                                        contentDescription = null,
-                                        tint = if (p.isDark) p.accentBright else p.accent,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                }
-                                Text(
-                                    text = "All sources",
-                                    color = p.textPrimary,
-                                    fontSize = 13.sp,
-                                    fontWeight = if (allSourcesSelected) FontWeight.Bold else FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(p.bgSurfaceAlt)
-                                        .padding(horizontal = 7.dp, vertical = 2.dp),
-                                ) {
-                                    Text(
-                                        text = allSourcesCount.toString(),
-                                        color = p.textSecondary,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Medium,
-                                    )
-                                }
-                            }
-                        }
-                    }
-
                     // Pinned Saved Messages row
                     if (showSavedInDock) {
                         item(key = "saved_messages") {
-                            val attachFocus = savedIsSelected
-                            val attachFirstVisible = firstVisibleLazyIdx == (if (dockFilter == DockChatFilter.ALL) 1 else 0)
+                            val attachFocus = savedIsSelected || !hasSelectedInDock
+                            val attachFirstVisible = firstVisibleLazyIdx == 0
                             val rowInteraction = remember { MutableInteractionSource() }
                             val rowFocused by rowInteraction.collectIsFocusedAsState()
                             Row(
@@ -773,7 +727,7 @@ fun TvCinemaContent(
                         val hasUnread = dlg.unreadCount > 0
                         val isSelected = selectedChatId == dlg.chatId
                         val attachFocus = isSelected || (!hasSelectedInDock && !showSavedInDock && idx == 0)
-                        val offset = (if (dockFilter == DockChatFilter.ALL) 1 else 0) + (if (showSavedInDock) 1 else 0)
+                        val offset = if (showSavedInDock) 1 else 0
                         val attachFirstVisible = (idx + offset) == firstVisibleLazyIdx
                         val avatarLabel = remember(dlg.title, dlg.kind) {
                             dlg.title.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "#"
