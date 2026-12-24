@@ -915,7 +915,7 @@ def _install_source_git(latest_version: Optional[str] = None) -> Dict[str, Any]:
     repo_root = Path(config.ROOT_DIR)
     try:
         status_proc = subprocess.run(
-            ["git", "status", "--porcelain"],
+            ["git", "status", "--porcelain", "--untracked-files=no"],
             cwd=str(repo_root),
             capture_output=True,
             text=True,
