@@ -13,15 +13,20 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
@@ -48,6 +53,7 @@ import com.tgpowersuite.app.tv.ui.components.TvMtprotoBootingScreen
 import com.tgpowersuite.app.tv.ui.components.TvNavTab
 import com.tgpowersuite.app.tv.ui.components.TvTopHeader
 import com.tgpowersuite.app.tv.ui.components.TvUpdatePromptDialog
+import com.tgpowersuite.app.tv.ui.components.requestFocusWithRetry
 import com.tgpowersuite.app.tv.ui.player.TvPlayerRequest
 import com.tgpowersuite.app.tv.ui.player.TvPlayerRequestSaver
 import com.tgpowersuite.app.tv.ui.player.TvPlayerScreen
@@ -207,21 +213,33 @@ fun TvAppShell(
 
                                 val activeHeaderFocus = remember { FocusRequester() }
                                 var rootHasFocus by remember { mutableStateOf(false) }
+                                var resumeTick by remember { mutableIntStateOf(0) }
                                 val isWindowFocused = LocalWindowInfo.current.isWindowFocused
+                                val lifecycleOwner = LocalLifecycleOwner.current
+
+                                DisposableEffect(lifecycleOwner) {
+                                    val observer = LifecycleEventObserver { _, event ->
+                                        if (event == Lifecycle.Event.ON_RESUME) {
+                                            resumeTick++
+                                        }
+                                    }
+                                    lifecycleOwner.lifecycle.addObserver(observer)
+                                    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                                }
 
                                 val recoverFocus: () -> Unit = {
                                     runCatching { activeHeaderFocus.requestFocus() }
                                 }
 
                                 // Golden TV invariant: never leave 0 focused nodes after returning
-                                // from an external Activity (PackageInstaller/VLC), closing a modal,
+                                // from an external Activity (PackageInstaller/VLC), ON_RESUME, closing a modal,
                                 // or switching tabs — without ever stealing focus if something already has it.
-                                LaunchedEffect(activeTab, activePlayer == null, showUpdatePrompt, isWindowFocused, rootHasFocus) {
+                                LaunchedEffect(activeTab, activePlayer == null, showUpdatePrompt, isWindowFocused, rootHasFocus, resumeTick) {
                                     if (activePlayer == null && !showUpdatePrompt && isWindowFocused && !rootHasFocus) {
                                         withFrameNanos { }
                                         delay(90L)
                                         if (!rootHasFocus) {
-                                            recoverFocus()
+                                            requestFocusWithRetry(activeHeaderFocus)
                                         }
                                     }
                                 }
