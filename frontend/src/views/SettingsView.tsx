@@ -384,7 +384,10 @@ export const SettingsView: React.FC = () => {
     setInstallResult(null);
     setRestartDismissed(false);
     try {
-      const res = await api.installAppUpdate();
+      const res = await api.installAppUpdate({
+        include_minor: includeMinorUpdates,
+        include_beta: includeBetaUpdates,
+      });
       setInstallResult(res);
       const isError = res.status === 'dirty_working_tree' || res.status === 'error';
       const needsAction = res.status === 'docker_manual' || res.status === 'downloaded_only' || res.status === 'macos_dmg_opened';

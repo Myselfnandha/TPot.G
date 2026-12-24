@@ -3,6 +3,7 @@ Release Tracker API Routes.
 
 Endpoints:
 - GET    /api/releases
+- GET    /api/releases/image
 - GET    /api/releases/watchlist
 - POST   /api/releases/watchlist
 - DELETE /api/releases/watchlist/{item_id}
@@ -15,9 +16,11 @@ from __future__ import annotations
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import Response
 
 from app.auth import verify_auth
 from app.services.release_catalog import (
+    ImageProxyError,
     ReleaseItem,
     ReleaseListResponse,
     WatchlistCreateRequest,
@@ -79,22 +82,40 @@ async def refresh_watchlist() -> dict:
     }
 
 
+@router.get("/image")
+async def get_release_image(
+    url: str = Query(..., description="HTTPS image URL on an allowlisted CDN host"),
+) -> Response:
+    try:
+        data, content_type, cache_status = await release_catalog_service.fetch_cached_image(url)
+    except ImageProxyError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+    return Response(
+        content=data,
+        media_type=content_type,
+        headers={
+            "Cache-Control": "public, max-age=604800",
+            "X-Image-Cache": cache_status,
+        },
+    )
+
+
 @router.get("/{media_type}/{tmdb_id}", response_model=ReleaseItem)
 async def get_release_detail(
     media_type: Literal["movie", "series"],
     tmdb_id: int,
     region: Optional[str] = Query(None),
 ) -> ReleaseItem:
-    if not release_catalog_service._tmdb_api_key():
-        raise HTTPException(
-            status_code=503,
-            detail="TMDB_API_KEY is not configured. Add it in .env or Settings to view release details.",
-        )
-    item = await release_catalog_service.get_detail(
+    item, status_code = await release_catalog_service.get_detail_with_status(
         media_type=media_type,
         tmdb_id=tmdb_id,
         region=region,
     )
     if item is None:
+        if status_code == 503:
+            raise HTTPException(
+                status_code=503,
+                detail="TMDB_API_KEY is not configured and no fallback source can serve this lookup.",
+            )
         raise HTTPException(status_code=404, detail="Release not found")
     return item

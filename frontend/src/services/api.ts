@@ -1131,9 +1131,18 @@ class ApiService {
     );
   }
 
-  async installAppUpdate(): Promise<AppUpdateInstallResponse> {
+  async installAppUpdate(options?: {
+    include_minor?: boolean;
+    include_beta?: boolean;
+  }): Promise<AppUpdateInstallResponse> {
     return this.request<AppUpdateInstallResponse>('/api/system/update/install', {
       method: 'POST',
+      ...(options
+        ? {
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(options),
+          }
+        : {}),
     });
   }
 

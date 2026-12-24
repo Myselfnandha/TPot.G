@@ -8,6 +8,8 @@ All cache and watchlist data live in `SUITE_DB_PATH` (`data/tg_power_suite.db`, 
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import ipaddress
 import json
 import logging
 import os
@@ -17,12 +19,23 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
+from urllib.parse import urljoin, urlsplit
 
 import aiosqlite
 import httpx
 from pydantic import BaseModel, Field
 
 import app.config as cfg
+
+try:
+    from app.services.cbfc_lookup import lookup_cbfc as _lookup_cbfc
+except ImportError:
+    _lookup_cbfc = None  # type: ignore[assignment]
+
+try:
+    from app.services.wikidata_discovery import discover_wikidata_movies as _discover_wikidata_movies
+except ImportError:
+    _discover_wikidata_movies = None  # type: ignore[assignment]
 
 logger = logging.getLogger("release_catalog")
 
@@ -34,6 +47,34 @@ TVMAZE_BASE_URL = "https://api.tvmaze.com"
 
 TMDB_UNREACHABLE_COOLDOWN_SECS = 60.0
 TVMAZE_MAX_ITEMS = 20
+
+IMAGE_HOST_ALLOWLIST = frozenset({
+    "static.tvmaze.com",
+    "m.media-amazon.com",
+    "image.tmdb.org",
+    "img.omdbapi.com",
+})
+IMAGE_CACHE_TTL_SECS = 7 * 24 * 3600  # 7 days
+IMAGE_MAX_BYTES = 5 * 1024 * 1024     # 5 MB
+IMAGE_MAX_REDIRECTS = 3
+IMAGE_CACHE_MAX_FILES = 500
+_IMAGE_CONTENT_TYPE_TO_EXT = {
+    "image/jpeg": ".jpg",
+    "image/jpg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+    "image/avif": ".avif",
+}
+_IMAGE_EXT_TO_CONTENT_TYPE = {
+    ".jpg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".avif": "image/avif",
+}
+_INDIAN_LANGS = frozenset({"ta", "hi", "te", "ml", "kn", "bn", "mr", "pa", "gu", "or", "as"})
+_DEFAULT_IMAGE_CACHE_DIR = Path(__file__).resolve().parents[2] / "data" / "release_images"
 
 ATTRIBUTION = {
     "tmdb": "This product uses the TMDB API but is not endorsed or certified by TMDB.",
@@ -131,6 +172,10 @@ class ReleaseItem(BaseModel):
     year: Optional[int] = None
     release_date: Optional[str] = None
     digital_release_date: Optional[str] = None
+    in_cinemas: Optional[str] = None
+    digital_release: Optional[str] = None
+    physical_release: Optional[str] = None
+    effective_release_date: Optional[str] = None
     runtime_mins: Optional[int] = None
     seasons_count: Optional[int] = None
     episodes_count: Optional[int] = None
@@ -248,6 +293,144 @@ def compute_window_dates(window: str, ref_date: Optional[date] = None) -> Tuple[
     if window == "last_year":
         return today - timedelta(days=365), today
     raise ValueError(f"Unsupported window: {window!r}")
+
+
+def compute_effective_release_date(
+    in_cinemas: Optional[str] = None,
+    digital_release: Optional[str] = None,
+    physical_release: Optional[str] = None,
+) -> Optional[str]:
+    """Compute effective consumer release: min(digital_release, physical_release) falling back to in_cinemas."""
+    consumer = [d for d in (digital_release, physical_release) if d]
+    if consumer:
+        return min(consumer)
+    return in_cinemas or None
+
+
+def parse_discrete_dates_from_movie_release_dates(
+    release_dates_payload: Optional[Dict[str, Any]],
+    region: str = "IN",
+) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+    """
+    Parse (in_cinemas, digital_release, physical_release) YYYY-MM-DD dates from TMDB `release_dates`.
+    Release types: 3 = theatrical (in_cinemas), 4 = digital, 5 = physical.
+    """
+    if not isinstance(release_dates_payload, dict):
+        return None, None, None
+    results = release_dates_payload.get("results") or []
+    target = region.upper()
+    entry_block = next(
+        (r for r in results if str(r.get("iso_3166_1", "")).upper() == target),
+        None,
+    )
+    if not entry_block:
+        return None, None, None
+    release_list = entry_block.get("release_dates") or []
+    if not isinstance(release_list, list):
+        return None, None, None
+
+    theatrical: List[str] = []
+    digital: List[str] = []
+    physical: List[str] = []
+
+    for e in release_list:
+        if not isinstance(e, dict):
+            continue
+        rdate_raw = e.get("release_date")
+        if not (isinstance(rdate_raw, str) and len(rdate_raw) >= 10):
+            continue
+        day = rdate_raw[:10]
+        rtype = e.get("type")
+        if rtype == 3:
+            theatrical.append(day)
+        elif rtype == 4:
+            digital.append(day)
+        elif rtype == 5:
+            physical.append(day)
+
+    return (
+        min(theatrical) if theatrical else None,
+        min(digital) if digital else None,
+        min(physical) if physical else None,
+    )
+
+
+def _apply_cbfc_fallback(item: ReleaseItem) -> ReleaseItem:
+    """Fill missing CBFC cert/descriptors for Indian/Tamil films from optional offline snapshot."""
+    if _lookup_cbfc is None or item.cbfc_cert or item.media_type != "movie":
+        return item
+    lang = (item.original_language or "").strip().lower()
+    if lang and lang not in _INDIAN_LANGS:
+        return item
+    try:
+        cert, descs = _lookup_cbfc(item.title, item.year, item.original_language)
+        if cert:
+            item.cbfc_cert = normalize_cbfc_cert(cert)
+        if descs and not item.cbfc_descriptors:
+            item.cbfc_descriptors = list(descs)
+    except Exception as exc:
+        logger.debug("Optional CBFC lookup failed for %r: %s", item.title, exc)
+    return item
+
+
+class ImageProxyError(Exception):
+    """Typed error for SSRF-safe image cache failures."""
+
+    def __init__(self, status_code: int, detail: str) -> None:
+        super().__init__(detail)
+        self.status_code = status_code
+        self.detail = detail
+
+
+def validate_image_url(raw_url: str) -> str:
+    """
+    Strictly validate an image URL against HTTPS scheme, no userinfo, standard port 443,
+    no IP literals, and exact hostname allowlist.
+    Raises ValueError on any violation.
+    """
+    if not isinstance(raw_url, str):
+        raise ValueError("Image URL must be a string")
+    url = raw_url.strip()
+    if not url:
+        raise ValueError("Image URL is required")
+    parsed = urlsplit(url)
+    if parsed.scheme.lower() != "https":
+        raise ValueError("Only https:// image URLs are allowed")
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise ValueError("URL userinfo is not allowed")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("Invalid URL port") from exc
+    if port is not None and port != 443:
+        raise ValueError("Non-standard ports are not allowed")
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if not host:
+        raise ValueError("Missing hostname")
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        raise ValueError("IP address hosts are not allowed")
+    if host not in IMAGE_HOST_ALLOWLIST:
+        raise ValueError(f"Host {host!r} is not in the image allowlist")
+    return url
+
+
+def _detect_image_ext(content_type: str, url: str) -> str:
+    base_ct = content_type.split(";", 1)[0].strip().lower()
+    if base_ct in _IMAGE_CONTENT_TYPE_TO_EXT:
+        return _IMAGE_CONTENT_TYPE_TO_EXT[base_ct]
+    path_lower = urlsplit(url).path.lower()
+    for ext in _IMAGE_EXT_TO_CONTENT_TYPE:
+        if path_lower.endswith(ext):
+            return ext
+    return ".jpg"
+
+
+def _ext_to_content_type(ext: str) -> str:
+    return _IMAGE_EXT_TO_CONTENT_TYPE.get(ext.lower(), "application/octet-stream")
 
 
 def normalize_cbfc_cert(raw_cert: Optional[str]) -> Optional[str]:
@@ -499,8 +682,11 @@ def _build_fallback_attribution(
     used_tvmaze: bool = True,
     used_omdb: bool = False,
     used_mdblist: bool = False,
+    used_wikidata: bool = False,
 ) -> ReleaseAttribution:
     sources: List[str] = []
+    if used_wikidata:
+        sources.append("Wikidata (CC0)")
     if used_tvmaze:
         sources.append("TVmaze")
     if used_omdb:
@@ -618,33 +804,49 @@ def _tvmaze_show_to_item(
     ratings: Optional[Ratings] = None,
 ) -> ReleaseItem:
     show_id = int(show.get("id") or 0)
-    externals = show.get("externals") if isinstance(show.get("externals"), dict) else {}
-    imdb_id = str(externals.get("imdb")).strip() if externals.get("imdb") else None
+    raw_externals = show.get("externals")
+    externals = raw_externals if isinstance(raw_externals, dict) else {}
+    imdb_val = externals.get("imdb")
+    imdb_id = str(imdb_val).strip() if imdb_val else None
 
     rdate = release_date or show.get("premiered") or None
+    rdate_short = rdate[:10] if isinstance(rdate, str) and len(rdate) >= 10 else None
+    digital_release = rdate_short
+    effective_release_date = compute_effective_release_date(
+        in_cinemas=None,
+        digital_release=digital_release,
+        physical_release=None,
+    )
     runtime_mins = _parse_runtime_mins(show.get("runtime") or show.get("averageRuntime"))
     genres = [str(g).strip() for g in (show.get("genres") or []) if isinstance(g, str) and g.strip()]
 
-    image = show.get("image") if isinstance(show.get("image"), dict) else {}
+    raw_image = show.get("image")
+    image = raw_image if isinstance(raw_image, dict) else {}
     poster_url = image.get("original") or image.get("medium") or None
     backdrop_url = image.get("original") or None
 
     cast: List[CastMember] = []
-    embedded = show.get("_embedded") if isinstance(show.get("_embedded"), dict) else {}
-    raw_cast = embedded.get("cast") if isinstance(embedded.get("cast"), list) else []
+    raw_embedded = show.get("_embedded")
+    embedded = raw_embedded if isinstance(raw_embedded, dict) else {}
+    raw_cast_val = embedded.get("cast")
+    raw_cast = raw_cast_val if isinstance(raw_cast_val, list) else []
     for entry in raw_cast[:15]:
         if not isinstance(entry, dict):
             continue
-        person = entry.get("person") if isinstance(entry.get("person"), dict) else {}
-        char = entry.get("character") if isinstance(entry.get("character"), dict) else {}
+        raw_person = entry.get("person")
+        person = raw_person if isinstance(raw_person, dict) else {}
+        raw_char = entry.get("character")
+        char = raw_char if isinstance(raw_char, dict) else {}
         name = str(person.get("name") or "").strip()
         if not name:
             continue
-        pimg = person.get("image") if isinstance(person.get("image"), dict) else {}
+        raw_pimg = person.get("image")
+        pimg = raw_pimg if isinstance(raw_pimg, dict) else {}
+        char_name = char.get("name")
         cast.append(
             CastMember(
                 name=name,
-                character=str(char.get("name")).strip() or None if char.get("name") else None,
+                character=str(char_name).strip() or None if char_name else None,
                 profile_url=pimg.get("medium") or pimg.get("original") or None,
             )
         )
@@ -661,6 +863,10 @@ def _tvmaze_show_to_item(
         title=str(show.get("name") or "Untitled"),
         year=_extract_year(show.get("premiered") or rdate),
         release_date=rdate,
+        in_cinemas=None,
+        digital_release=digital_release,
+        physical_release=None,
+        effective_release_date=effective_release_date,
         runtime_mins=runtime_mins,
         seasons_count=seasons_count,
         episodes_count=episodes_count,
@@ -743,12 +949,23 @@ class ReleaseCatalogService:
         self,
         db_path: Optional[Path] = None,
         client_factory: Optional[Callable[[], httpx.AsyncClient]] = None,
+        image_cache_dir: Optional[Path] = None,
     ) -> None:
         self._explicit_db_path = db_path
         self._client_factory = client_factory
+        self._explicit_image_cache_dir = image_cache_dir
         self._initialized_dbs: set[str] = set()
         self._init_lock = asyncio.Lock()
         self._tmdb_unreachable_until: float = 0.0
+
+    @property
+    def image_cache_dir(self) -> Path:
+        if self._explicit_image_cache_dir is not None:
+            return Path(self._explicit_image_cache_dir)
+        env_dir = (os.getenv("RELEASE_IMAGE_CACHE_DIR") or "").strip()
+        if env_dir:
+            return Path(env_dir)
+        return _DEFAULT_IMAGE_CACHE_DIR
 
     @property
     def db_path(self) -> Path:
@@ -810,10 +1027,19 @@ class ReleaseCatalogService:
                         cache_key TEXT PRIMARY KEY,
                         payload TEXT NOT NULL,
                         expires_at REAL NOT NULL,
-                        updated_at REAL NOT NULL
+                        updated_at REAL NOT NULL,
+                        in_cinemas TEXT,
+                        digital_release TEXT,
+                        physical_release TEXT
                     )
                     """
                 )
+                # Safe additive migration for existing DBs created before discrete release columns
+                cur = await db.execute("PRAGMA table_info(release_cache)")
+                existing_cols = {str(r[1]) for r in await cur.fetchall()}
+                for col in ("in_cinemas", "digital_release", "physical_release"):
+                    if col not in existing_cols:
+                        await db.execute(f"ALTER TABLE release_cache ADD COLUMN {col} TEXT")
                 await db.execute(
                     """
                     CREATE TABLE IF NOT EXISTS media_watchlist (
@@ -856,7 +1082,15 @@ class ReleaseCatalogService:
         except Exception:
             return None
 
-    async def _cache_set(self, cache_key: str, payload: Any, ttl_secs: int) -> None:
+    async def _cache_set(
+        self,
+        cache_key: str,
+        payload: Any,
+        ttl_secs: int,
+        in_cinemas: Optional[str] = None,
+        digital_release: Optional[str] = None,
+        physical_release: Optional[str] = None,
+    ) -> None:
         await self.ensure_tables()
         now = time.time()
         expires_at = now + ttl_secs
@@ -864,14 +1098,20 @@ class ReleaseCatalogService:
         async with self._connect() as db:
             await db.execute(
                 """
-                INSERT INTO release_cache (cache_key, payload, expires_at, updated_at)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO release_cache (
+                    cache_key, payload, expires_at, updated_at,
+                    in_cinemas, digital_release, physical_release
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(cache_key) DO UPDATE SET
                     payload = excluded.payload,
                     expires_at = excluded.expires_at,
-                    updated_at = excluded.updated_at
+                    updated_at = excluded.updated_at,
+                    in_cinemas = COALESCE(excluded.in_cinemas, release_cache.in_cinemas),
+                    digital_release = COALESCE(excluded.digital_release, release_cache.digital_release),
+                    physical_release = COALESCE(excluded.physical_release, release_cache.physical_release)
                 """,
-                (cache_key, raw, expires_at, now),
+                (cache_key, raw, expires_at, now, in_cinemas, digital_release, physical_release),
             )
             await db.commit()
 
@@ -906,21 +1146,31 @@ class ReleaseCatalogService:
             logger.warning("TMDB request %s failed: %s", path, exc)
             return None
 
+    async def _tvmaze_get_ex(
+        self,
+        client: httpx.AsyncClient,
+        path: str,
+        params: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[Optional[Any], bool]:
+        """Fetch from TVmaze returning (payload, unreachable_flag)."""
+        try:
+            resp = await client.get(f"{TVMAZE_BASE_URL}{path}", params=params or None)
+            if resp.status_code == 200:
+                return resp.json(), False
+            logger.debug("TVmaze request %s returned status %s", path, resp.status_code)
+            return None, resp.status_code >= 500
+        except Exception as exc:
+            logger.debug("TVmaze request %s failed: %s", path, exc)
+            return None, True
+
     async def _tvmaze_get(
         self,
         client: httpx.AsyncClient,
         path: str,
         params: Optional[Dict[str, Any]] = None,
     ) -> Optional[Any]:
-        try:
-            resp = await client.get(f"{TVMAZE_BASE_URL}{path}", params=params or None)
-            if resp.status_code == 200:
-                return resp.json()
-            logger.debug("TVmaze request %s returned status %s", path, resp.status_code)
-            return None
-        except Exception as exc:
-            logger.debug("TVmaze request %s failed: %s", path, exc)
-            return None
+        data, _ = await self._tvmaze_get_ex(client, path, params=params)
+        return data
 
     async def _fetch_omdb_data(
         self,
@@ -1014,7 +1264,8 @@ class ReleaseCatalogService:
         ratings: Ratings,
     ) -> ReleaseItem:
         tmdb_id = int(data.get("id") or 0)
-        ext_ids = data.get("external_ids") if isinstance(data.get("external_ids"), dict) else {}
+        raw_ext_ids = data.get("external_ids")
+        ext_ids = raw_ext_ids if isinstance(raw_ext_ids, dict) else {}
         imdb_id = data.get("imdb_id") or ext_ids.get("imdb_id") or None
 
         if media_type == "movie":
@@ -1027,6 +1278,14 @@ class ReleaseCatalogService:
                 data.get("release_dates"),
                 region=region,
             )
+            in_cinemas, digital_release, physical_release = parse_discrete_dates_from_movie_release_dates(
+                data.get("release_dates"),
+                region=region,
+            )
+            if in_cinemas is None and isinstance(release_date, str) and len(release_date) >= 10:
+                in_cinemas = release_date[:10]
+            if digital_release is None and digital_release_date:
+                digital_release = digital_release_date
         else:
             title = str(data.get("name") or data.get("original_name") or "Untitled")
             release_date = data.get("first_air_date") or None
@@ -1039,6 +1298,15 @@ class ReleaseCatalogService:
                 region=region,
             )
             digital_release_date = None
+            in_cinemas = None
+            digital_release = release_date[:10] if isinstance(release_date, str) and len(release_date) >= 10 else None
+            physical_release = None
+
+        effective_release_date = compute_effective_release_date(
+            in_cinemas=in_cinemas,
+            digital_release=digital_release,
+            physical_release=physical_release,
+        )
 
         genres = [
             str(g.get("name")).strip()
@@ -1065,7 +1333,7 @@ class ReleaseCatalogService:
         ott_providers = parse_ott_providers(data.get("watch/providers"), region=region)
         is_on_ott = len(ott_providers) > 0
 
-        return ReleaseItem(
+        item = ReleaseItem(
             tmdb_id=tmdb_id,
             imdb_id=imdb_id,
             media_type=media_type,
@@ -1073,6 +1341,10 @@ class ReleaseCatalogService:
             year=_extract_year(release_date),
             release_date=release_date,
             digital_release_date=digital_release_date,
+            in_cinemas=in_cinemas,
+            digital_release=digital_release,
+            physical_release=physical_release,
+            effective_release_date=effective_release_date,
             runtime_mins=runtime_mins,
             seasons_count=seasons_count,
             episodes_count=episodes_count,
@@ -1088,6 +1360,7 @@ class ReleaseCatalogService:
             ott_providers=ott_providers,
             is_on_ott=is_on_ott,
         )
+        return _apply_cbfc_fallback(item)
 
     async def _watchlist_lookup_map(self) -> Dict[Tuple[str, int], int]:
         await self.ensure_tables()
@@ -1161,7 +1434,7 @@ class ReleaseCatalogService:
         client: httpx.AsyncClient,
         show_id: int,
     ) -> Tuple[Optional[ReleaseItem], bool, bool]:
-        show_data = await self._tvmaze_get(client, f"/shows/{show_id}", params={"embed": "cast"})
+        show_data, _ = await self._tvmaze_get_ex(client, f"/shows/{show_id}", params={"embed": "cast"})
         if not isinstance(show_data, dict):
             return None, False, False
 
@@ -1184,6 +1457,110 @@ class ReleaseCatalogService:
             seasons_count=seasons_count,
         )
         return await self._enrich_fallback_item(client, item)
+
+    async def _movie_fallback_from_omdb(
+        self,
+        client: httpx.AsyncClient,
+        tmdb_id: int,
+        imdb_id: Optional[str] = None,
+        title: Optional[str] = None,
+        year: Optional[int] = None,
+    ) -> Optional[ReleaseItem]:
+        """Try enriching a movie detail lookup via OMDb/MDBList when TMDB is unavailable."""
+        if not (self._omdb_api_key() and (imdb_id or title)):
+            return None
+        omdb_data = await self._fetch_omdb_data(
+            client,
+            imdb_id=imdb_id,
+            title=title,
+            year=year,
+            media_type="movie",
+        )
+        if not isinstance(omdb_data, dict):
+            return None
+        item = ReleaseItem(
+            tmdb_id=tmdb_id,
+            imdb_id=imdb_id,
+            media_type="movie",
+            title=str(omdb_data.get("Title") or title or "Untitled"),
+            year=year or _extract_year(omdb_data.get("Year")),
+            release_date=None,
+            genres=[g.strip() for g in str(omdb_data.get("Genre") or "").split(",") if g.strip() and g.strip().upper() != "N/A"],
+        )
+        item = _merge_omdb_into_item(item, omdb_data)
+        if self._mdblist_api_key() and item.imdb_id:
+            mdb_ratings = await self._fetch_mdblist_ratings(
+                client,
+                media_type="movie",
+                tmdb_id=tmdb_id,
+                imdb_id=item.imdb_id,
+                tmdb_score=item.ratings.tmdb,
+            )
+            item.ratings = _merge_ratings(mdb_ratings, item.ratings)
+        return _apply_cbfc_fallback(item)
+
+    async def _get_watchlist_entry(self, media_type: MediaType, tmdb_id: int) -> Optional[WatchlistItem]:
+        await self.ensure_tables()
+        async with self._connect() as db:
+            cur = await db.execute(
+                "SELECT * FROM media_watchlist WHERE media_type = ? AND tmdb_id = ?",
+                (media_type, int(tmdb_id)),
+            )
+            row = await cur.fetchone()
+        return self._row_to_watchlist_item(row) if row is not None else None
+
+    async def _wikidata_discover_movies(
+        self,
+        client: httpx.AsyncClient,
+        start_date: date,
+        end_date: date,
+        lang_norm: str,
+    ) -> Tuple[List[ReleaseItem], bool, bool, bool]:
+        if _discover_wikidata_movies is None:
+            return [], False, False, False
+        raw_movies, wd_ok = await _discover_wikidata_movies(
+            client=client,
+            date_from=start_date,
+            date_to=end_date,
+            lang=lang_norm,
+            limit=TVMAZE_MAX_ITEMS,
+        )
+        if not wd_ok or not raw_movies:
+            return [], wd_ok, False, False
+
+        sem = asyncio.Semaphore(4)
+
+        async def _enrich_movie(entry: Dict[str, Any]) -> Tuple[ReleaseItem, bool, bool]:
+            rdate = entry.get("release_date")
+            item = ReleaseItem(
+                tmdb_id=int(entry["tmdb_id"]),
+                imdb_id=entry.get("imdb_id") or None,
+                media_type="movie",
+                title=str(entry.get("title") or "Untitled"),
+                year=entry.get("year"),
+                release_date=rdate,
+                in_cinemas=rdate,
+                effective_release_date=rdate,
+                runtime_mins=entry.get("runtime_mins"),
+                original_language=entry.get("original_language") or None,
+                ratings=Ratings(),
+                ott_providers=[],
+                is_on_ott=False,
+            )
+            async with sem:
+                item, omdb_used, mdb_used = await self._enrich_fallback_item(client, item)
+            item = _apply_cbfc_fallback(item)
+            return item, omdb_used, mdb_used
+
+        results = await asyncio.gather(*(_enrich_movie(entry) for entry in raw_movies))
+        items: List[ReleaseItem] = []
+        used_omdb = False
+        used_mdblist = False
+        for it, omdb_used, mdb_used in results:
+            items.append(it)
+            used_omdb = used_omdb or omdb_used
+            used_mdblist = used_mdblist or mdb_used
+        return items, True, used_omdb, used_mdblist
 
     async def _tvmaze_discover_series(
         self,
@@ -1258,22 +1635,29 @@ class ReleaseCatalogService:
 
         return items, True, used_omdb, used_mdblist
 
-    async def get_detail(
+    async def get_detail_with_status(
         self,
         media_type: MediaType,
         tmdb_id: int,
         region: Optional[str] = None,
-    ) -> Optional[ReleaseItem]:
-        """Fetch full details for a single movie or series."""
+    ) -> Tuple[Optional[ReleaseItem], int]:
+        """
+        Fetch full details for a single movie or series, returning (item, http_status).
+        - 200: item found (from TMDB, SQLite release_cache, or TVmaze/OMDb/MDBList fallback)
+        - 404: item not found by TMDB or active fallback source
+        - 503: TMDB is unconfigured AND no fallback source can serve this lookup
+        """
         if media_type not in ("movie", "series"):
             raise ValueError(f"Invalid media_type: {media_type!r}")
 
         reg = (region or self._default_region()).upper()
-        use_tmdb = bool(self._tmdb_api_key()) and not self._is_tmdb_temporarily_unreachable()
+        has_tmdb_key = bool(self._tmdb_api_key())
+        use_tmdb = has_tmdb_key and not self._is_tmdb_temporarily_unreachable()
         item: Optional[ReleaseItem] = None
+        cache_key = f"detail:{media_type}:{tmdb_id}:{reg}"
+        fb_cache_key = f"fallback:detail:{media_type}:{tmdb_id}:{reg}"
 
         if use_tmdb:
-            cache_key = f"detail:{media_type}:{tmdb_id}:{reg}"
             cached = await self._cache_get(cache_key)
             if isinstance(cached, dict):
                 try:
@@ -1291,7 +1675,8 @@ class ReleaseCatalogService:
                         params={"append_to_response": append},
                     )
                     if isinstance(data, dict):
-                        ext_ids = data.get("external_ids") if isinstance(data.get("external_ids"), dict) else {}
+                        raw_ext_ids = data.get("external_ids")
+                        ext_ids = raw_ext_ids if isinstance(raw_ext_ids, dict) else {}
                         imdb_id = data.get("imdb_id") or ext_ids.get("imdb_id") or None
                         tmdb_score = _to_float(data.get("vote_average"))
                         ratings = await self._fetch_mdblist_ratings(
@@ -1303,31 +1688,228 @@ class ReleaseCatalogService:
                         )
                         item = self._build_detail_item(media_type, data, region=reg, ratings=ratings)
                 if item is not None:
-                    await self._cache_set(cache_key, item.model_dump(), TTL_DETAIL_SECS)
+                    await self._cache_set(
+                        cache_key,
+                        item.model_dump(),
+                        TTL_DETAIL_SECS,
+                        in_cinemas=item.in_cinemas,
+                        digital_release=item.digital_release,
+                        physical_release=item.physical_release,
+                    )
+
+        # Fallback to SQLite release_cache (both TMDB-cached and fallback-cached)
+        if item is None:
+            for key in (cache_key, fb_cache_key):
+                cached = await self._cache_get(key)
+                if isinstance(cached, dict):
+                    try:
+                        item = ReleaseItem.model_validate(cached)
+                        break
+                    except Exception:
+                        item = None
+
+        fallback_unreachable = False
+        fallback_attempted = False
 
         # Fallback to TVmaze (+ optional OMDb/MDBList) for series when TMDB is missing or unreachable
-        if item is None and media_type == "series" and (not self._tmdb_api_key() or self._is_tmdb_temporarily_unreachable()):
-            fb_cache_key = f"fallback:detail:{media_type}:{tmdb_id}:{reg}"
-            fb_cached = await self._cache_get(fb_cache_key)
-            if isinstance(fb_cached, dict):
-                try:
-                    item = ReleaseItem.model_validate(fb_cached)
-                except Exception:
-                    item = None
-            if item is None:
-                async with self._make_client() as client:
-                    item, _, _ = await self._tvmaze_get_detail(client, tmdb_id)
-                if item is not None:
-                    await self._cache_set(fb_cache_key, item.model_dump(), TTL_DETAIL_SECS)
+        if item is None and media_type == "series" and (not has_tmdb_key or self._is_tmdb_temporarily_unreachable()):
+            fallback_attempted = True
+            async with self._make_client() as client:
+                show_data, unreachable = await self._tvmaze_get_ex(client, f"/shows/{tmdb_id}", params={"embed": "cast"})
+                if isinstance(show_data, dict):
+                    episodes_data = await self._tvmaze_get(client, f"/shows/{tmdb_id}/episodes")
+                    episodes_count: Optional[int] = None
+                    seasons_count: Optional[int] = None
+                    if isinstance(episodes_data, list):
+                        episodes_count = len(episodes_data)
+                        seasons = {
+                            int(ep["season"])
+                            for ep in episodes_data
+                            if isinstance(ep, dict) and ep.get("season") is not None
+                        }
+                        if seasons:
+                            seasons_count = len(seasons)
+                    base_item = _tvmaze_show_to_item(
+                        show_data,
+                        episodes_count=episodes_count,
+                        seasons_count=seasons_count,
+                    )
+                    item, _, _ = await self._enrich_fallback_item(client, base_item)
+                else:
+                    fallback_unreachable = unreachable
+            if item is not None:
+                await self._cache_set(
+                    fb_cache_key,
+                    item.model_dump(),
+                    TTL_DETAIL_SECS,
+                    in_cinemas=item.in_cinemas,
+                    digital_release=item.digital_release,
+                    physical_release=item.physical_release,
+                )
+
+        # Fallback to OMDb/MDBList for movies when TMDB is missing/unreachable and we know imdb_id or title via watchlist
+        if item is None and media_type == "movie" and (not has_tmdb_key or self._is_tmdb_temporarily_unreachable()):
+            if self._omdb_api_key():
+                wl_entry = await self._get_watchlist_entry(media_type, tmdb_id)
+                if wl_entry is not None and (wl_entry.imdb_id or wl_entry.title):
+                    fallback_attempted = True
+                    async with self._make_client() as client:
+                        item = await self._movie_fallback_from_omdb(
+                            client,
+                            tmdb_id=tmdb_id,
+                            imdb_id=wl_entry.imdb_id,
+                            title=wl_entry.title,
+                            year=wl_entry.year,
+                        )
+                    if item is not None:
+                        await self._cache_set(
+                            fb_cache_key,
+                            item.model_dump(),
+                            TTL_DETAIL_SECS,
+                            in_cinemas=item.in_cinemas,
+                            digital_release=item.digital_release,
+                            physical_release=item.physical_release,
+                        )
 
         if item is None:
-            return None
+            if not has_tmdb_key and (not fallback_attempted or fallback_unreachable):
+                return None, 503
+            return None, 404
 
         wl_map = await self._watchlist_lookup_map()
         wl_id = wl_map.get((item.media_type, item.tmdb_id))
         item.in_watchlist = wl_id is not None
         item.watchlist_id = wl_id
+        return item, 200
+
+    async def get_detail(
+        self,
+        media_type: MediaType,
+        tmdb_id: int,
+        region: Optional[str] = None,
+    ) -> Optional[ReleaseItem]:
+        """Fetch full details for a single movie or series."""
+        item, _ = await self.get_detail_with_status(media_type, tmdb_id, region=region)
         return item
+
+    def _find_cached_image(self, digest: str) -> Optional[Path]:
+        cache_dir = self.image_cache_dir
+        if not cache_dir.exists():
+            return None
+        for p in cache_dir.glob(f"{digest}.*"):
+            if p.is_file() and not p.name.endswith(".tmp"):
+                return p
+        return None
+
+    def _prune_image_cache(self, now: float) -> None:
+        cache_dir = self.image_cache_dir
+        if not cache_dir.exists():
+            return
+        files = [p for p in cache_dir.iterdir() if p.is_file() and not p.name.endswith(".tmp")]
+        # Delete very old files (> 2x TTL)
+        stale_cutoff = now - (IMAGE_CACHE_TTL_SECS * 2)
+        remaining: List[Tuple[float, Path]] = []
+        for p in files:
+            try:
+                mtime = p.stat().st_mtime
+                if mtime < stale_cutoff:
+                    p.unlink(missing_ok=True)
+                else:
+                    remaining.append((mtime, p))
+            except OSError:
+                continue
+        if len(remaining) > IMAGE_CACHE_MAX_FILES:
+            remaining.sort(key=lambda pair: pair[0])
+            for _, p in remaining[: len(remaining) - IMAGE_CACHE_MAX_FILES]:
+                try:
+                    p.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    async def fetch_cached_image(self, raw_url: str) -> Tuple[bytes, str, str]:
+        """
+        SSRF-safe local disk image cache.
+        Returns (image_bytes, content_type, cache_status) where cache_status is HIT / MISS / STALE.
+        Raises ImageProxyError(status_code, detail) on validation, size, content-type, or uncached upstream errors.
+        """
+        try:
+            validated_url = validate_image_url(raw_url)
+        except ValueError as exc:
+            raise ImageProxyError(400, str(exc)) from exc
+
+        digest = hashlib.sha256(validated_url.encode("utf-8")).hexdigest()
+        cached_path = self._find_cached_image(digest)
+        now = time.time()
+
+        if cached_path is not None:
+            try:
+                age = now - cached_path.stat().st_mtime
+                if age < IMAGE_CACHE_TTL_SECS:
+                    data = cached_path.read_bytes()
+                    return data, _ext_to_content_type(cached_path.suffix), "HIT"
+            except OSError:
+                cached_path = None
+
+        current_url = validated_url
+        try:
+            async with self._make_client() as client:
+                for _ in range(IMAGE_MAX_REDIRECTS + 1):
+                    async with client.stream("GET", current_url, follow_redirects=False) as resp:
+                        if resp.status_code in (301, 302, 303, 307, 308):
+                            location = resp.headers.get("location")
+                            if not location:
+                                raise ImageProxyError(502, "Upstream redirect missing Location header")
+                            next_url = urljoin(current_url, location)
+                            try:
+                                current_url = validate_image_url(next_url)
+                            except ValueError as exc:
+                                raise ImageProxyError(400, f"Disallowed redirect target: {exc}") from exc
+                            continue
+
+                        if resp.status_code != 200:
+                            if cached_path is not None and cached_path.exists():
+                                return cached_path.read_bytes(), _ext_to_content_type(cached_path.suffix), "STALE"
+                            raise ImageProxyError(502, f"Upstream image returned HTTP {resp.status_code}")
+
+                        content_type = (resp.headers.get("content-type") or "").strip().lower()
+                        if not content_type.startswith("image/"):
+                            if cached_path is not None and cached_path.exists():
+                                return cached_path.read_bytes(), _ext_to_content_type(cached_path.suffix), "STALE"
+                            raise ImageProxyError(502, "Upstream response is not an image")
+
+                        cl_raw = resp.headers.get("content-length")
+                        if cl_raw and cl_raw.isdigit() and int(cl_raw) > IMAGE_MAX_BYTES:
+                            raise ImageProxyError(413, "Image exceeds maximum allowed size")
+
+                        buf = bytearray()
+                        async for chunk in resp.aiter_bytes(chunk_size=65536):
+                            buf.extend(chunk)
+                            if len(buf) > IMAGE_MAX_BYTES:
+                                raise ImageProxyError(413, "Image exceeds maximum allowed size")
+
+                        data = bytes(buf)
+                        ext = _detect_image_ext(content_type, current_url)
+                        cache_dir = self.image_cache_dir
+                        cache_dir.mkdir(parents=True, exist_ok=True)
+                        target_path = cache_dir / f"{digest}{ext}"
+                        tmp_path = cache_dir / f"{digest}.{os.getpid()}.tmp"
+                        tmp_path.write_bytes(data)
+                        os.replace(tmp_path, target_path)
+                        if cached_path is not None and cached_path != target_path:
+                            try:
+                                cached_path.unlink(missing_ok=True)
+                            except OSError:
+                                pass
+                        self._prune_image_cache(now)
+                        return data, _ext_to_content_type(ext), "MISS"
+
+                raise ImageProxyError(502, "Too many redirects fetching image")
+        except ImageProxyError:
+            raise
+        except Exception as exc:
+            if cached_path is not None and cached_path.exists():
+                return cached_path.read_bytes(), _ext_to_content_type(cached_path.suffix), "STALE"
+            raise ImageProxyError(502, f"Failed to fetch image: {exc}") from exc
 
     async def _list_releases_fallback(
         self,
@@ -1346,6 +1928,7 @@ class ReleaseCatalogService:
         items: List[ReleaseItem] = []
         total_results = 0
         used_tvmaze = False
+        used_wikidata = False
         used_omdb = False
         used_mdblist = False
         fallback_ok = False
@@ -1354,7 +1937,8 @@ class ReleaseCatalogService:
             try:
                 items = [ReleaseItem.model_validate(x) for x in fb_cached["items"]]
                 total_results = int(fb_cached.get("total_results", len(items)))
-                used_tvmaze = bool(fb_cached.get("used_tvmaze", True))
+                used_tvmaze = bool(fb_cached.get("used_tvmaze", False))
+                used_wikidata = bool(fb_cached.get("used_wikidata", False))
                 used_omdb = bool(fb_cached.get("used_omdb", False))
                 used_mdblist = bool(fb_cached.get("used_mdblist", False))
                 fallback_ok = True
@@ -1363,38 +1947,57 @@ class ReleaseCatalogService:
                 total_results = 0
 
         if not fallback_ok:
-            if media_type in ("all", "series"):
-                async with self._make_client() as client:
-                    items, tv_ok, used_omdb, used_mdblist = await self._tvmaze_discover_series(
+            tv_items: List[ReleaseItem] = []
+            wd_items: List[ReleaseItem] = []
+            tv_ok = False
+            wd_ok = False
+            async with self._make_client() as client:
+                if media_type in ("all", "series"):
+                    tv_items, tv_ok, tv_omdb, tv_mdb = await self._tvmaze_discover_series(
                         client,
                         start_date=start_date,
                         end_date=end_date,
                         lang_norm=lang_norm,
                     )
-                used_tvmaze = tv_ok
-                fallback_ok = tv_ok
-                reverse_sort = window != "upcoming"
-                items.sort(key=lambda it: it.release_date or "", reverse=reverse_sort)
-                total_results = len(items)
-                if fallback_ok:
-                    await self._cache_set(
-                        fb_cache_key,
-                        {
-                            "total_results": total_results,
-                            "items": [it.model_dump() for it in items],
-                            "used_tvmaze": used_tvmaze,
-                            "used_omdb": used_omdb,
-                            "used_mdblist": used_mdblist,
-                        },
-                        get_window_ttl(window),
+                    used_omdb = used_omdb or tv_omdb
+                    used_mdblist = used_mdblist or tv_mdb
+                if media_type in ("all", "movie"):
+                    wd_items, wd_ok, wd_omdb, wd_mdb = await self._wikidata_discover_movies(
+                        client,
+                        start_date=start_date,
+                        end_date=end_date,
+                        lang_norm=lang_norm,
                     )
-            else:
-                # Movie discovery has no free schedule API; report configured only if enrichment keys exist
+                    used_omdb = used_omdb or wd_omdb
+                    used_mdblist = used_mdblist or wd_mdb
+
+            used_tvmaze = tv_ok and (bool(tv_items) or media_type == "series")
+            used_wikidata = wd_ok and (bool(wd_items) or media_type == "movie")
+            fallback_ok = tv_ok or wd_ok
+            items = wd_items + tv_items
+            reverse_sort = window != "upcoming"
+            items.sort(key=lambda it: it.release_date or "", reverse=reverse_sort)
+            total_results = len(items)
+            if fallback_ok:
+                await self._cache_set(
+                    fb_cache_key,
+                    {
+                        "total_results": total_results,
+                        "items": [it.model_dump() for it in items],
+                        "used_tvmaze": used_tvmaze,
+                        "used_wikidata": used_wikidata,
+                        "used_omdb": used_omdb,
+                        "used_mdblist": used_mdblist,
+                    },
+                    get_window_ttl(window),
+                )
+            elif media_type == "movie":
+                # Report configured only if enrichment keys exist even when Wikidata is unreachable
                 has_enrichment = bool(self._omdb_api_key() or self._mdblist_api_key())
                 if has_enrichment:
                     return ReleaseListResponse(
                         configured=True,
-                        message=f"{reason} Movie schedule discovery requires TMDB; showing fallback mode.",
+                        message=f"{reason} Movie discovery via Wikidata is currently unreachable; showing fallback mode.",
                         window=window,
                         region=reg,
                         page=page,
@@ -1404,6 +2007,7 @@ class ReleaseCatalogService:
                             used_tvmaze=False,
                             used_omdb=bool(self._omdb_api_key()),
                             used_mdblist=bool(self._mdblist_api_key()),
+                            used_wikidata=False,
                         ),
                     )
 
@@ -1440,6 +2044,7 @@ class ReleaseCatalogService:
                 used_tvmaze=used_tvmaze,
                 used_omdb=used_omdb,
                 used_mdblist=used_mdblist,
+                used_wikidata=used_wikidata,
             ),
         )
 
@@ -1469,7 +2074,7 @@ class ReleaseCatalogService:
                 reg=reg,
                 not_on_ott=not_on_ott,
                 page=page,
-                reason="TMDB_API_KEY is not configured; using TVmaze fallback for series releases.",
+                reason="TMDB_API_KEY is not configured; using Wikidata (CC0) and TVmaze fallback releases.",
             )
 
         if self._is_tmdb_temporarily_unreachable():
@@ -1480,7 +2085,7 @@ class ReleaseCatalogService:
                 reg=reg,
                 not_on_ott=not_on_ott,
                 page=page,
-                reason="TMDB is temporarily unreachable; using TVmaze fallback for series releases.",
+                reason="TMDB is temporarily unreachable; using Wikidata (CC0) and TVmaze fallback releases.",
             )
 
         start_date, end_date = compute_window_dates(window)
@@ -1567,7 +2172,8 @@ class ReleaseCatalogService:
                             params={"append_to_response": append},
                         )
                         if isinstance(detail_data, dict):
-                            ext_ids = detail_data.get("external_ids") if isinstance(detail_data.get("external_ids"), dict) else {}
+                            raw_ext_ids = detail_data.get("external_ids")
+                            ext_ids = raw_ext_ids if isinstance(raw_ext_ids, dict) else {}
                             imdb_id = detail_data.get("imdb_id") or ext_ids.get("imdb_id") or None
                             tmdb_score = _to_float(detail_data.get("vote_average"))
                             ratings = await self._fetch_mdblist_ratings(

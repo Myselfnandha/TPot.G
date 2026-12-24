@@ -3,7 +3,7 @@ import time
 import psutil
 import logging
 from typing import Dict, Any, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from app.auth import verify_auth, verify_admin_auth
 from app.services.queue_manager import queue_manager
 from app.services.stream_buffer import stream_buffer
@@ -214,12 +214,28 @@ async def update_system_update_preferences(
 
 
 @router.post("/update/install")
-async def install_system_update(_auth=Depends(verify_admin_auth)):
+async def install_system_update(
+    payload: Optional[Dict[str, Any]] = Body(default=None),
+    include_minor: Optional[bool] = Query(None),
+    include_beta: Optional[bool] = Query(None),
+    _auth=Depends(verify_admin_auth),
+):
     """Downloads, verifies SHA256, and installs the latest application update (admin only)."""
     import httpx
     from app.services.updater import install_update
+    body = payload or {}
+    eff_minor = (
+        bool(body["include_minor"])
+        if "include_minor" in body and body["include_minor"] is not None
+        else include_minor
+    )
+    eff_beta = (
+        bool(body["include_beta"])
+        if "include_beta" in body and body["include_beta"] is not None
+        else include_beta
+    )
     try:
-        return await install_update()
+        return await install_update(include_minor=eff_minor, include_beta=eff_beta)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except httpx.HTTPError as exc:

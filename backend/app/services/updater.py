@@ -913,7 +913,7 @@ def trigger_restart(
     }
 
 
-def _install_source_git() -> Dict[str, Any]:
+def _install_source_git(latest_version: Optional[str] = None) -> Dict[str, Any]:
     """Updates a git source checkout via `git pull --ff-only` and refreshes changed lockfiles."""
     repo_root = Path(config.ROOT_DIR)
     try:
@@ -1070,13 +1070,21 @@ def _install_source_git() -> Dict[str, Any]:
         "helper_script": None,
     })
 
-    base_msg = (
-        "Git source checkout updated via fast-forward pull."
-        if updated_commits
-        else "Git source checkout is already up to date with tracking branch."
-    )
-    if dep_notes:
-        base_msg = f"{base_msg} {' '.join(dep_notes)}"
+    if updated_commits:
+        base_msg = "Git source checkout updated via fast-forward pull."
+        if dep_notes:
+            base_msg = f"{base_msg} {' '.join(dep_notes)}"
+        message = f"{base_msg} Restart now or later to apply."
+    elif latest_version and is_newer_version(latest_version, config.APP_VERSION):
+        clean_latest = latest_version.lstrip("vV")
+        clean_current = config.APP_VERSION.lstrip("vV")
+        message = (
+            f"Git source checkout is already at the latest commit. "
+            f"Restart the app/server to load v{clean_latest} (currently running v{clean_current})."
+        )
+    else:
+        base_msg = "Git source checkout is already up to date with tracking branch."
+        message = f"{base_msg} Restart now or later to apply."
     return {
         "status": "installed",
         "install_method": "source_git",
@@ -1085,11 +1093,14 @@ def _install_source_git() -> Dict[str, Any]:
         "relaunch_cmd": relaunch_cmd,
         "helper_status": "source_git",
         "updated_commits": updated_commits,
-        "message": f"{base_msg} Restart now or later to apply.",
+        "message": message,
     }
 
 
-async def install_update() -> Dict[str, Any]:
+async def install_update(
+    include_minor: Optional[bool] = None,
+    include_beta: Optional[bool] = None,
+) -> Dict[str, Any]:
     """Downloads, verifies SHA256, and triggers platform-appropriate update installation."""
     if is_docker():
         return {
@@ -1099,7 +1110,11 @@ async def install_update() -> Dict[str, Any]:
             "command": DOCKER_PULL_COMMAND,
         }
 
-    info = await check_for_update(force=True)
+    info = await check_for_update(
+        force=True,
+        include_minor=include_minor,
+        include_beta=include_beta,
+    )
     if not info.get("update_available"):
         return {
             "status": "up_to_date",
@@ -1109,7 +1124,7 @@ async def install_update() -> Dict[str, Any]:
         }
 
     if info.get("install_method") == "source_git":
-        return _install_source_git()
+        return _install_source_git(latest_version=info.get("latest_version"))
 
     asset = info.get("asset")
     if not asset or not asset.get("url"):

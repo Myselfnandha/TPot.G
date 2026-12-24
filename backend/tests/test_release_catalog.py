@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import sqlite3
+import time
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
@@ -14,9 +17,13 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.services import release_catalog as rc_mod
 from app.services.release_catalog import (
+    IMAGE_CACHE_TTL_SECS,
+    IMAGE_MAX_BYTES,
     ReleaseCatalogService,
+    ReleaseItem,
     VALID_WINDOWS,
     WatchlistCreateRequest,
+    compute_effective_release_date,
     compute_window_dates,
     get_window_ttl,
     normalize_cbfc_cert,
@@ -24,7 +31,9 @@ from app.services.release_catalog import (
     normalize_omdb_ratings,
     parse_cbfc_from_movie_release_dates,
     parse_cbfc_from_tv_content_ratings,
+    parse_discrete_dates_from_movie_release_dates,
     parse_ott_providers,
+    validate_image_url,
 )
 
 
@@ -637,3 +646,347 @@ async def test_tmdb_network_error_triggers_fallback_with_cooldown(
     assert resp2.title == "Severance"
     assert resp2.episodes_count == 1
     assert tmdb_calls == 1
+
+
+class TestDiscreteReleaseColumnsAndMigration:
+    def test_compute_effective_release_date(self):
+        assert compute_effective_release_date("2026-10-01", "2026-12-10", "2026-12-05") == "2026-12-05"
+        assert compute_effective_release_date("2026-10-01", "2026-12-01", "2026-12-15") == "2026-12-01"
+        assert compute_effective_release_date("2026-10-01", "2026-11-20", None) == "2026-11-20"
+        assert compute_effective_release_date("2026-10-01", None, "2026-11-25") == "2026-11-25"
+        assert compute_effective_release_date("2026-10-01", None, None) == "2026-10-01"
+        assert compute_effective_release_date(None, None, None) is None
+
+    def test_parse_discrete_dates_from_movie_release_dates(self):
+        payload = {
+            "results": [
+                {
+                    "iso_3166_1": "IN",
+                    "release_dates": [
+                        {"type": 3, "release_date": "2026-10-18T00:00:00.000Z"},
+                        {"type": 3, "release_date": "2026-10-20T00:00:00.000Z"},
+                        {"type": 4, "release_date": "2026-12-01T00:00:00.000Z"},
+                        {"type": 5, "release_date": "2026-11-25T00:00:00.000Z"},
+                    ],
+                }
+            ]
+        }
+        in_cinemas, digital, physical = parse_discrete_dates_from_movie_release_dates(payload, region="IN")
+        assert in_cinemas == "2026-10-18"
+        assert digital == "2026-12-01"
+        assert physical == "2026-11-25"
+        assert compute_effective_release_date(in_cinemas, digital, physical) == "2026-11-25"
+
+    @pytest.mark.asyncio
+    async def test_legacy_release_cache_migrates_without_data_loss(self, tmp_path: Path):
+        db_path = tmp_path / "legacy.db"
+        # Create old release_cache table WITHOUT discrete columns and seed a row
+        conn = sqlite3.connect(str(db_path))
+        conn.execute(
+            """
+            CREATE TABLE release_cache (
+                cache_key TEXT PRIMARY KEY,
+                payload TEXT NOT NULL,
+                expires_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            )
+            """
+        )
+        now = time.time()
+        conn.execute(
+            "INSERT INTO release_cache (cache_key, payload, expires_at, updated_at) VALUES (?, ?, ?, ?)",
+            ("detail:movie:1:IN", json.dumps({"title": "Legacy"}), now + 3600, now),
+        )
+        conn.commit()
+        conn.close()
+
+        svc = ReleaseCatalogService(db_path=db_path)
+        await svc.ensure_tables()
+
+        conn = sqlite3.connect(str(db_path))
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(release_cache)").fetchall()}
+        assert {"in_cinemas", "digital_release", "physical_release"}.issubset(cols)
+        row = conn.execute(
+            "SELECT payload, in_cinemas, digital_release, physical_release FROM release_cache WHERE cache_key = ?",
+            ("detail:movie:1:IN",),
+        ).fetchone()
+        conn.close()
+        assert row is not None
+        assert json.loads(row[0])["title"] == "Legacy"
+        assert row[1:] == (None, None, None)
+
+    @pytest.mark.asyncio
+    async def test_tmdb_detail_persists_discrete_dates_to_cache_columns(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        monkeypatch.setenv("TMDB_API_KEY", "fake-tmdb")
+        monkeypatch.delenv("MDBLIST_API_KEY", raising=False)
+        db_path = tmp_path / "suite.db"
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if "/movie/101" in str(request.url):
+                data = _sample_movie_detail(101, digital_date="2026-12-22T00:00:00.000Z")
+                data["release_dates"]["results"][0]["release_dates"].append(
+                    {"type": 5, "release_date": "2026-12-28T00:00:00.000Z"}
+                )
+                return httpx.Response(200, json=data)
+            return httpx.Response(404)
+
+        svc = ReleaseCatalogService(db_path=db_path, client_factory=_mock_client_factory(handler))
+        item = await svc.get_detail("movie", 101, region="IN")
+        assert item is not None
+        assert item.in_cinemas == "2026-12-18"
+        assert item.digital_release == "2026-12-22"
+        assert item.physical_release == "2026-12-28"
+        assert item.effective_release_date == "2026-12-22"
+
+        conn = sqlite3.connect(str(db_path))
+        row = conn.execute(
+            "SELECT in_cinemas, digital_release, physical_release FROM release_cache WHERE cache_key = ?",
+            ("detail:movie:101:IN",),
+        ).fetchone()
+        conn.close()
+        assert row == ("2026-12-18", "2026-12-22", "2026-12-28")
+
+
+class TestDetailEndpointFallback:
+    def test_detail_series_fallback_and_404_and_503_without_tmdb_key(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        monkeypatch.delenv("TMDB_API_KEY", raising=False)
+        monkeypatch.delenv("OMDB_API_KEY", raising=False)
+        monkeypatch.delenv("MDBLIST_API_KEY", raising=False)
+        monkeypatch.setattr(rc_mod.cfg, "TMDB_API_KEY", "")
+        monkeypatch.setattr(rc_mod.cfg, "OMDB_API_KEY", "")
+        monkeypatch.setattr(rc_mod.cfg, "MDBLIST_API_KEY", "")
+        monkeypatch.setattr(rc_mod.release_catalog_service, "_explicit_db_path", tmp_path / "detail_fb.db")
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            if "api.tvmaze.com/shows/82/episodes" in url:
+                return httpx.Response(200, json=[{"id": 1, "season": 1}, {"id": 2, "season": 2}])
+            if "api.tvmaze.com/shows/82" in url:
+                return httpx.Response(200, json=_sample_tvmaze_show(82))
+            if "api.tvmaze.com/shows/99999" in url:
+                return httpx.Response(404)
+            raise httpx.ConnectError("unreachable", request=request)
+
+        monkeypatch.setattr(rc_mod.release_catalog_service, "_client_factory", _mock_client_factory(handler))
+
+        with TestClient(app) as client:
+            # TVmaze finds series -> 200 (no longer 503!)
+            res_ok = client.get("/api/releases/series/82?region=IN")
+            assert res_ok.status_code == 200
+            body = res_ok.json()
+            assert body["title"] == "Severance"
+            assert body["digital_release"] == "2026-12-20"
+            assert body["effective_release_date"] == "2026-12-20"
+
+            # TVmaze returns 404 -> 404
+            res_404 = client.get("/api/releases/series/99999?region=IN")
+            assert res_404.status_code == 404
+
+            # Movie with no TMDB key, no cache, no OMDb -> 503
+            res_503 = client.get("/api/releases/movie/777?region=IN")
+            assert res_503.status_code == 503
+
+    @pytest.mark.asyncio
+    async def test_detail_movie_serves_from_sqlite_cache_and_omdb_watchlist_fallback(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        monkeypatch.delenv("TMDB_API_KEY", raising=False)
+        monkeypatch.setattr(rc_mod.cfg, "TMDB_API_KEY", "")
+        monkeypatch.setenv("OMDB_API_KEY", "fake-omdb")
+        monkeypatch.delenv("MDBLIST_API_KEY", raising=False)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if "www.omdbapi.com" in str(request.url):
+                return httpx.Response(200, json=_sample_omdb_payload())
+            raise httpx.ConnectError("offline", request=request)
+
+        svc = ReleaseCatalogService(
+            db_path=tmp_path / "movie_fb.db",
+            client_factory=_mock_client_factory(handler),
+        )
+
+        # 1) Cached movie serves offline even without TMDB_API_KEY
+        cached_item = ReleaseItem(
+            tmdb_id=101,
+            media_type="movie",
+            title="Cached Film",
+            year=2026,
+            in_cinemas="2026-12-01",
+            effective_release_date="2026-12-01",
+        )
+        await svc._cache_set("detail:movie:101:IN", cached_item.model_dump(), 3600, in_cinemas="2026-12-01")
+        got_cached, status_cached = await svc.get_detail_with_status("movie", 101, region="IN")
+        assert status_cached == 200
+        assert got_cached is not None and got_cached.title == "Cached Film"
+
+        # 2) Watchlist movie with imdb_id falls back to OMDb
+        await svc.add_to_watchlist(
+            WatchlistCreateRequest(
+                media_type="movie",
+                tmdb_id=555,
+                imdb_id="tt11280740",
+                title="Severance Movie",
+                year=2026,
+                target_region="IN",
+            )
+        )
+        got_omdb, status_omdb = await svc.get_detail_with_status("movie", 555, region="IN")
+        assert status_omdb == 200
+        assert got_omdb is not None
+        assert got_omdb.ratings.imdb == 8.7
+
+        # 3) Series when TVmaze is unreachable and no TMDB key -> 503
+        got_series, status_series = await svc.get_detail_with_status("series", 12345, region="IN")
+        assert got_series is None
+        assert status_series == 503
+
+
+class TestImageCacheAndSsrfProtection:
+    @pytest.mark.parametrize(
+        "bad_url",
+        [
+            "http://image.tmdb.org/t/p/w500/poster.jpg",
+            "https://evil.example.com/poster.jpg",
+            "https://image.tmdb.org.evil.com/t/p/w500/poster.jpg",
+            "https://sub.image.tmdb.org/t/p/w500/poster.jpg",
+            "https://127.0.0.1/poster.jpg",
+            "https://10.0.0.1/poster.jpg",
+            "https://169.254.169.254/latest/meta-data",
+            "https://[::1]/poster.jpg",
+            "https://user:pass@image.tmdb.org/t/p/w500/poster.jpg",
+            "https://image.tmdb.org:8443/t/p/w500/poster.jpg",
+            "file:///etc/passwd",
+            "",
+        ],
+    )
+    def test_validate_image_url_rejects_ssrf(self, bad_url: str):
+        with pytest.raises(ValueError):
+            validate_image_url(bad_url)
+
+    def test_image_route_ssrf_cache_hit_and_stale_fallback(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        cache_dir = tmp_path / "release_images"
+        monkeypatch.setattr(rc_mod.release_catalog_service, "_explicit_image_cache_dir", cache_dir)
+        upstream_calls = 0
+        upstream_mode = "ok"
+        fake_jpeg = b"\xff\xd8\xff\xe0" + b"JPEGDATA"
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal upstream_calls
+            upstream_calls += 1
+            url = str(request.url)
+            if upstream_mode == "redirect_evil":
+                return httpx.Response(302, headers={"Location": "https://evil.example.com/steal.jpg"})
+            if upstream_mode == "redirect_loopback":
+                return httpx.Response(302, headers={"Location": "http://127.0.0.1/secret"})
+            if upstream_mode == "not_image":
+                return httpx.Response(200, headers={"content-type": "text/html"}, content=b"<html>nope</html>")
+            if upstream_mode == "too_big":
+                return httpx.Response(
+                    200,
+                    headers={"content-type": "image/jpeg"},
+                    content=b"x" * (IMAGE_MAX_BYTES + 10),
+                )
+            if upstream_mode == "fail":
+                return httpx.Response(503)
+            if "image.tmdb.org" in url:
+                return httpx.Response(200, headers={"content-type": "image/jpeg"}, content=fake_jpeg)
+            return httpx.Response(404)
+
+        monkeypatch.setattr(rc_mod.release_catalog_service, "_client_factory", _mock_client_factory(handler))
+        valid_url = "https://image.tmdb.org/t/p/w500/abc.jpg"
+
+        with TestClient(app) as client:
+            # SSRF URL rejected with 400 (and route is NOT shadowed by /{media_type}/{tmdb_id})
+            r_bad = client.get("/api/releases/image", params={"url": "https://127.0.0.1/secret.jpg"})
+            assert r_bad.status_code == 400
+            r_http = client.get("/api/releases/image", params={"url": "http://image.tmdb.org/t/p/w500/abc.jpg"})
+            assert r_http.status_code == 400
+            assert upstream_calls == 0
+
+            # Redirect SSRF blocked with 400
+            upstream_mode = "redirect_evil"
+            r_redir = client.get("/api/releases/image", params={"url": valid_url})
+            assert r_redir.status_code == 400
+            upstream_mode = "redirect_loopback"
+            r_redir2 = client.get("/api/releases/image", params={"url": valid_url})
+            assert r_redir2.status_code == 400
+
+            # Non-image content-type rejected with 502
+            upstream_mode = "not_image"
+            r_html = client.get("/api/releases/image", params={"url": valid_url})
+            assert r_html.status_code == 502
+
+            # Oversized image rejected with 413
+            upstream_mode = "too_big"
+            r_big = client.get("/api/releases/image", params={"url": valid_url})
+            assert r_big.status_code == 413
+
+            # First valid fetch -> MISS and written to disk
+            upstream_mode = "ok"
+            calls_before = upstream_calls
+            r1 = client.get("/api/releases/image", params={"url": valid_url})
+            assert r1.status_code == 200
+            assert r1.content == fake_jpeg
+            assert r1.headers["content-type"].startswith("image/jpeg")
+            assert r1.headers["x-image-cache"] == "MISS"
+            assert upstream_calls == calls_before + 1
+            cached_files = list(cache_dir.glob("*.jpg"))
+            assert len(cached_files) == 1
+
+            # Second valid fetch -> HIT without hitting upstream
+            r2 = client.get("/api/releases/image", params={"url": valid_url})
+            assert r2.status_code == 200
+            assert r2.content == fake_jpeg
+            assert r2.headers["x-image-cache"] == "HIT"
+            assert upstream_calls == calls_before + 1
+
+            # Expire cache file mtime & fail upstream -> STALE fallback
+            old_ts = time.time() - (IMAGE_CACHE_TTL_SECS + 60)
+            os.utime(cached_files[0], (old_ts, old_ts))
+            upstream_mode = "fail"
+            r3 = client.get("/api/releases/image", params={"url": valid_url})
+            assert r3.status_code == 200
+            assert r3.content == fake_jpeg
+            assert r3.headers["x-image-cache"] == "STALE"
+
+
+def test_optional_cbfc_fallback_helper(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(
+        rc_mod,
+        "_lookup_cbfc",
+        lambda title, year, lang: ("U/A 16+", ["Violence", "Action"]),
+    )
+    item = ReleaseItem(
+        tmdb_id=999,
+        media_type="movie",
+        title="Vikram",
+        year=2022,
+        original_language="ta",
+    )
+    updated = rc_mod._apply_cbfc_fallback(item)
+    assert updated.cbfc_cert == "U/A 16+"
+    assert updated.cbfc_descriptors == ["Violence", "Action"]
+
+    # Non-Indian film should not call/overwrite via CBFC fallback
+    en_item = ReleaseItem(
+        tmdb_id=1000,
+        media_type="movie",
+        title="Inception",
+        year=2010,
+        original_language="en",
+    )
+    assert rc_mod._apply_cbfc_fallback(en_item).cbfc_cert is None

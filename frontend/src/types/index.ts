@@ -722,6 +722,10 @@ export interface ReleaseItem {
   year?: number | null;
   release_date?: string | null;
   digital_release_date?: string | null;
+  in_cinemas?: string | null;
+  digital_release?: string | null;
+  physical_release?: string | null;
+  effective_release_date?: string | null;
   runtime_mins?: number | null;
   seasons_count?: number | null;
   episodes_count?: number | null;

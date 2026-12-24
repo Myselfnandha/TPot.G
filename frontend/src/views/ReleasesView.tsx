@@ -127,6 +127,26 @@ const DEFAULT_ATTRIBUTION = {
   justwatch: 'Streaming availability data provided by JustWatch.',
 };
 
+const CACHED_IMAGE_HOSTS = new Set([
+  'static.tvmaze.com',
+  'm.media-amazon.com',
+  'image.tmdb.org',
+  'img.omdbapi.com',
+]);
+
+function getCachedImageUrl(url?: string): string | undefined {
+  if (!url) return undefined;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === 'https:' && CACHED_IMAGE_HOSTS.has(parsed.hostname)) {
+      return `/api/releases/image?url=${encodeURIComponent(url)}`;
+    }
+  } catch {
+    return url;
+  }
+  return url;
+}
+
 function formatShortDate(dateStr?: string | null): string | undefined {
   if (!dateStr) return undefined;
   const parsed = new Date(dateStr);
@@ -672,7 +692,7 @@ export const ReleasesView: React.FC = () => {
       <CinemaMediaCard
         key={key}
         density="dense"
-        thumbUrl={item.backdrop_url || item.poster_url || undefined}
+        thumbUrl={getCachedImageUrl(item.backdrop_url || item.poster_url || undefined)}
         fallback={
           item.media_type === 'series' ? (
             <Tv className="w-6 h-6 text-zinc-600" />
@@ -810,7 +830,7 @@ export const ReleasesView: React.FC = () => {
         key={`wl-${w.id}`}
         density="dense"
         tone={isNew ? 'upgraded' : 'default'}
-        thumbUrl={w.poster_url || undefined}
+        thumbUrl={getCachedImageUrl(w.poster_url || undefined)}
         fallback={
           w.media_type === 'series' ? (
             <Tv className="w-6 h-6 text-zinc-600" />
@@ -1155,7 +1175,7 @@ export const ReleasesView: React.FC = () => {
               <div className="relative h-44 sm:h-56 w-full bg-zinc-950 overflow-hidden rounded-t-xl">
                 {(selectedItem.backdrop_url || selectedItem.poster_url) && (
                   <img
-                    src={selectedItem.backdrop_url || selectedItem.poster_url || undefined}
+                    src={getCachedImageUrl(selectedItem.backdrop_url || selectedItem.poster_url || undefined)}
                     alt=""
                     aria-hidden="true"
                     className="w-full h-full object-cover opacity-55"
@@ -1165,7 +1185,7 @@ export const ReleasesView: React.FC = () => {
                 <div className="absolute bottom-3 left-4 right-4 flex items-end gap-3">
                   {selectedItem.poster_url && (
                     <img
-                      src={selectedItem.poster_url}
+                      src={getCachedImageUrl(selectedItem.poster_url)}
                       alt={selectedItem.title}
                       className="w-16 sm:w-20 aspect-[2/3] rounded-lg object-cover border border-white/15 shadow-xl shrink-0 hidden sm:block"
                     />
@@ -1258,6 +1278,60 @@ export const ReleasesView: React.FC = () => {
                     <span>{isSelectedInWatchlist ? 'In Watchlist' : 'Add to Watchlist'}</span>
                   </Button>
                 </div>
+
+                {/* Release Timeline */}
+                {(selectedItem.in_cinemas || selectedItem.digital_release || selectedItem.physical_release) && (
+                  <section className="space-y-1.5">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                      <CalendarDays className="w-3.5 h-3.5 text-primary" />
+                      Release Timeline
+                    </h4>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      {[
+                        { key: 'in_cinemas', label: 'In Cinemas', date: selectedItem.in_cinemas },
+                        { key: 'digital_release', label: 'Digital / OTT', date: selectedItem.digital_release },
+                        { key: 'physical_release', label: 'Physical', date: selectedItem.physical_release },
+                      ].map((entry) => {
+                        const isEffective =
+                          Boolean(entry.date) &&
+                          Boolean(selectedItem.effective_release_date) &&
+                          entry.date === selectedItem.effective_release_date;
+                        return (
+                          <div
+                            key={entry.key}
+                            className={`rounded-xl border p-2.5 flex flex-col justify-between ${
+                              isEffective
+                                ? 'border-emerald-500/45 bg-emerald-500/10'
+                                : 'border-border/60 bg-muted/35'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="text-[10px] font-medium text-muted-foreground">
+                                {entry.label}
+                              </span>
+                              {isEffective && (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[9px] font-semibold leading-none">
+                                  Effective
+                                </span>
+                              )}
+                            </div>
+                            <span
+                              className={`text-xs font-bold font-mono tabular-nums mt-1 ${
+                                entry.date
+                                  ? isEffective
+                                    ? 'text-emerald-300'
+                                    : 'text-foreground'
+                                  : 'text-muted-foreground/50'
+                              }`}
+                            >
+                              {entry.date ? formatShortDate(entry.date) : '—'}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                )}
 
                 {/* Synopsis */}
                 <section className="space-y-1.5">

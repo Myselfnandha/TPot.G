@@ -1009,6 +1009,8 @@ class SeriesTrackerService:
             await db.commit()
             cur = await db.execute("SELECT * FROM tracked_series WHERE id = ?;", (rule_id,))
             row = await cur.fetchone()
+            if row is None:
+                raise RuntimeError(f"Failed to reload tracked series rule {rule_id}")
             rule = self._row_to_rule(row)
 
         await self._emit_state_update("series_tracker:rules_updated", {"rule": rule}, user_id)
@@ -1124,6 +1126,8 @@ class SeriesTrackerService:
                 )
                 row = await cur.fetchone()
             await db.commit()
+            if row is None:
+                return None
             rule = self._row_to_rule(row)
 
         await self._emit_state_update("series_tracker:rules_updated", {"rule": rule}, user_id)
@@ -1266,6 +1270,8 @@ class SeriesTrackerService:
 
             cur2 = await db.execute("SELECT * FROM tracked_episode_releases WHERE id = ?;", (detection_id,))
             updated = await cur2.fetchone()
+            if updated is None:
+                return None
             result = self._row_to_detection(updated)
 
             cur_rule = await db.execute("SELECT * FROM tracked_series WHERE id = ?;", (rule_id,))
@@ -1355,6 +1361,8 @@ class SeriesTrackerService:
 
             cur2 = await db.execute("SELECT * FROM tracked_episode_releases WHERE id = ?;", (detection_id,))
             updated = await cur2.fetchone()
+            if updated is None:
+                return None
             result = self._row_to_detection(updated)
 
             cur_rule = await db.execute("SELECT * FROM tracked_series WHERE id = ?;", (rule_id,))
@@ -2076,7 +2084,8 @@ class SeriesTrackerService:
                     )
                 await db.commit()
                 cur2 = await db.execute("SELECT * FROM tracked_episode_releases WHERE id = ?;", (det_id,))
-                detection_row = self._row_to_detection(await cur2.fetchone())
+                fetched_det = await cur2.fetchone()
+                detection_row = self._row_to_detection(fetched_det) if fetched_det is not None else None
             else:
                 if existing["status"] == "watched":
                     return None
@@ -2124,7 +2133,8 @@ class SeriesTrackerService:
                 )
                 await db.commit()
                 cur2 = await db.execute("SELECT * FROM tracked_episode_releases WHERE id = ?;", (det_id,))
-                detection_row = self._row_to_detection(await cur2.fetchone())
+                fetched_det = await cur2.fetchone()
+                detection_row = self._row_to_detection(fetched_det) if fetched_det is not None else None
 
         if not detection_row:
             return None
@@ -2191,7 +2201,9 @@ class SeriesTrackerService:
                 )
                 await db.commit()
                 cur = await db.execute("SELECT * FROM tracked_episode_releases WHERE id = ?;", (detection["id"],))
-                detection = self._row_to_detection(await cur.fetchone())
+                reloaded_det = await cur.fetchone()
+                if reloaded_det is not None:
+                    detection = self._row_to_detection(reloaded_det)
 
         # Push matched series episode into the main Sniffer Dispatched Media Feed
         try:
@@ -2362,7 +2374,9 @@ class SeriesTrackerService:
                 )
                 await db.commit()
                 cur = await db.execute("SELECT * FROM tracked_episode_releases WHERE id = ?;", (detection_id,))
-                det = self._row_to_detection(await cur.fetchone())
+                reloaded_det = await cur.fetchone()
+                if reloaded_det is not None:
+                    det = self._row_to_detection(reloaded_det)
 
         await self._emit_state_update("series_tracker:rules_updated", {"detection": det}, user_id)
         return det

@@ -837,3 +837,108 @@ def test_config_read_app_version_prefers_git_tag_with_fallback(monkeypatch, tmp_
 
     with patch("subprocess.run", return_value=MagicMock(returncode=1, stdout="", stderr="no tags")):
         assert config._read_app_version() == "1.2.3"
+
+
+@pytest.mark.asyncio
+async def test_install_update_forwards_include_minor_and_beta(monkeypatch):
+    monkeypatch.setattr(updater, "is_docker", lambda: False)
+    mock_check = AsyncMock(return_value={
+        "current_version": "12.2.1",
+        "latest_version": "12.2.2",
+        "update_available": True,
+        "install_method": "source_git",
+    })
+    mock_git = MagicMock(return_value={"status": "installed", "install_method": "source_git"})
+    monkeypatch.setattr(updater, "check_for_update", mock_check)
+    monkeypatch.setattr(updater, "_install_source_git", mock_git)
+
+    res = await updater.install_update(include_minor=True, include_beta=True)
+    assert res["status"] == "installed"
+    mock_check.assert_awaited_once_with(force=True, include_minor=True, include_beta=True)
+    mock_git.assert_called_once_with(latest_version="12.2.2")
+
+
+@pytest.mark.asyncio
+async def test_install_update_minor_release_respects_channel_flag(monkeypatch):
+    monkeypatch.setattr(config, "APP_VERSION", "12.2.1")
+    monkeypatch.setattr(updater, "is_docker", lambda: False)
+    monkeypatch.setattr(updater, "detect_platform", lambda: "linux")
+    monkeypatch.setattr(updater, "detect_arch", lambda: "amd64")
+    monkeypatch.setattr(updater, "_is_source_git_checkout", lambda: True)
+    monkeypatch.delenv("APPIMAGE", raising=False)
+    monkeypatch.delenv("TPOTG_INSTALL_MANIFEST", raising=False)
+    monkeypatch.setattr(updater, "get_update_preferences", lambda: {"include_minor": False, "include_beta": False})
+    monkeypatch.setattr(updater, "_install_source_git", lambda latest_version=None: {
+        "status": "installed",
+        "install_method": "source_git",
+        "latest_version": latest_version,
+    })
+
+    mock_resp = MagicMock()
+    mock_resp.json.return_value = {
+        "tag_name": "v12.2.2",
+        "name": "v12.2.2",
+        "body": "Patch release",
+        "html_url": "https://github.com/Myselfnandha/TPot.G/releases/tag/v12.2.2",
+        "published_at": "2026-12-24T00:00:00Z",
+        "prerelease": False,
+        "assets": [],
+    }
+    mock_resp.raise_for_status = MagicMock()
+
+    mock_client = AsyncMock()
+    mock_client.get = AsyncMock(return_value=mock_resp)
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=False)
+
+    with patch("app.services.updater.httpx.AsyncClient", return_value=mock_client):
+        res_without = await updater.install_update()
+        assert res_without["status"] == "up_to_date"
+
+        res_with = await updater.install_update(include_minor=True, include_beta=False)
+        assert res_with["status"] == "installed"
+        assert res_with["latest_version"] == "12.2.2"
+
+
+def test_system_update_install_route_forwards_body_and_query(monkeypatch):
+    app = FastAPI()
+    app.include_router(system_router)
+    from app.auth import verify_admin_auth
+    app.dependency_overrides[verify_admin_auth] = lambda: {"is_admin": True}
+
+    mock_install = AsyncMock(return_value={"status": "installed"})
+    monkeypatch.setattr(updater, "install_update", mock_install)
+
+    client = TestClient(app)
+    r_body = client.post("/api/system/update/install", json={"include_minor": True, "include_beta": False})
+    assert r_body.status_code == 200
+    mock_install.assert_awaited_with(include_minor=True, include_beta=False)
+
+    r_query = client.post("/api/system/update/install?include_minor=false&include_beta=true")
+    assert r_query.status_code == 200
+    mock_install.assert_awaited_with(include_minor=False, include_beta=True)
+
+    r_empty = client.post("/api/system/update/install")
+    assert r_empty.status_code == 200
+    mock_install.assert_awaited_with(include_minor=None, include_beta=None)
+
+
+def test_install_source_git_already_at_latest_commit_newer_release(monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "ROOT_DIR", tmp_path)
+    monkeypatch.setattr(config, "APP_VERSION", "12.2.1")
+
+    responses = [
+        MagicMock(returncode=0, stdout="", stderr=""),  # git status --porcelain
+        MagicMock(returncode=0, stdout="abc123\n", stderr=""),  # git rev-parse HEAD (before)
+        MagicMock(returncode=0, stdout="Already up to date.\n", stderr=""),  # git pull --ff-only
+        MagicMock(returncode=0, stdout="abc123\n", stderr=""),  # git rev-parse HEAD (after)
+    ]
+    with patch("app.services.updater.subprocess.run", side_effect=responses):
+        res = updater._install_source_git(latest_version="12.2.2")
+
+    assert res["status"] == "installed"
+    assert res["updated_commits"] is False
+    assert res["restart_required"] is True
+    assert "already at the latest commit" in res["message"].lower()
+    assert "v12.2.2" in res["message"]
+    assert "v12.2.1" in res["message"]
