@@ -914,42 +914,6 @@ def _install_source_git(latest_version: Optional[str] = None) -> Dict[str, Any]:
     """Updates a git source checkout via `git pull --ff-only` and refreshes changed lockfiles."""
     repo_root = Path(config.ROOT_DIR)
     try:
-        status_proc = subprocess.run(
-            ["git", "status", "--porcelain", "--untracked-files=no"],
-            cwd=str(repo_root),
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-    except Exception as exc:
-        return {
-            "status": "error",
-            "install_method": "source_git",
-            "restart_required": False,
-            "can_restart_now": False,
-            "message": f"Failed to inspect git working tree: {exc}",
-        }
-
-    if status_proc.returncode != 0:
-        err = (status_proc.stderr or status_proc.stdout or "").strip()
-        return {
-            "status": "error",
-            "install_method": "source_git",
-            "restart_required": False,
-            "can_restart_now": False,
-            "message": f"git status failed: {err}",
-        }
-
-    if (status_proc.stdout or "").strip():
-        return {
-            "status": "dirty_working_tree",
-            "install_method": "source_git",
-            "restart_required": False,
-            "can_restart_now": False,
-            "message": "Working tree has uncommitted changes. Commit or stash them before updating.",
-        }
-
-    try:
         before_proc = subprocess.run(
             ["git", "rev-parse", "HEAD"],
             cwd=str(repo_root),
