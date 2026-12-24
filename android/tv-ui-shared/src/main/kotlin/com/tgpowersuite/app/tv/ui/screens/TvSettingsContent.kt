@@ -578,6 +578,7 @@ fun TvSettingsContent(
                                                     TPotThemeMode.CRIMSON_NEON -> Icons.Rounded.LocalFireDepartment
                                                     TPotThemeMode.DARK -> Icons.Rounded.DarkMode
                                                     TPotThemeMode.LIGHT -> Icons.Rounded.WbSunny
+                                                    TPotThemeMode.TEAL_LIBRARY -> Icons.Rounded.Palette
                                                 }
                                                 Column(
                                                     modifier = Modifier

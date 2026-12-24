@@ -187,7 +187,7 @@ async def check_system_update(
         return await check_for_update(
             force=force,
             include_minor=include_minor,
-            include_beta=include_beta,
+            include_beta=False,
         )
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail=f"Failed to query GitHub releases: {exc}")
@@ -209,7 +209,7 @@ async def update_system_update_preferences(
     from app.services.updater import set_update_preferences
     return set_update_preferences(
         include_minor=payload.get("include_minor") if "include_minor" in payload else None,
-        include_beta=payload.get("include_beta") if "include_beta" in payload else None,
+        include_beta=False,
     )
 
 
@@ -229,13 +229,8 @@ async def install_system_update(
         if "include_minor" in body and body["include_minor"] is not None
         else include_minor
     )
-    eff_beta = (
-        bool(body["include_beta"])
-        if "include_beta" in body and body["include_beta"] is not None
-        else include_beta
-    )
     try:
-        return await install_update(include_minor=eff_minor, include_beta=eff_beta)
+        return await install_update(include_minor=eff_minor, include_beta=False)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except httpx.HTTPError as exc:

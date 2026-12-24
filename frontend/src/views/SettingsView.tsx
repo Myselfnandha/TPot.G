@@ -221,9 +221,6 @@ export const SettingsView: React.FC = () => {
   const [includeMinorUpdates, setIncludeMinorUpdates] = useState<boolean>(() => {
     return readStorage('tg_update_minor', 'false') === 'true';
   });
-  const [includeBetaUpdates, setIncludeBetaUpdates] = useState<boolean>(() => {
-    return readStorage('tg_update_beta', 'false') === 'true';
-  });
   const [updateInfo, setUpdateInfo] = useState<AppUpdateCheckResponse | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
@@ -297,7 +294,6 @@ export const SettingsView: React.FC = () => {
   const loadUpdateCheck = async (
     force = false,
     minorOverride?: boolean,
-    betaOverride?: boolean,
   ) => {
     if (checkingUpdate) return;
     setCheckingUpdate(true);
@@ -310,7 +306,6 @@ export const SettingsView: React.FC = () => {
       const res = await api.checkAppUpdate(
         force,
         minorOverride ?? includeMinorUpdates,
-        betaOverride ?? includeBetaUpdates,
       );
       setUpdateInfo(res);
       if (res.error) {
@@ -363,18 +358,7 @@ export const SettingsView: React.FC = () => {
     } catch {
       // Local preference still forwarded via query params
     }
-    void loadUpdateCheck(enabled, enabled, includeBetaUpdates);
-  };
-
-  const handleToggleBetaUpdates = async (enabled: boolean) => {
-    setIncludeBetaUpdates(enabled);
-    writeStorage('tg_update_beta', enabled ? 'true' : 'false');
-    try {
-      await api.setUpdatePreferences({ include_beta: enabled });
-    } catch {
-      // Local preference still forwarded via query params
-    }
-    void loadUpdateCheck(enabled, includeMinorUpdates, enabled);
+    void loadUpdateCheck(enabled, enabled);
   };
 
   const handleInstallUpdate = async () => {
@@ -386,7 +370,6 @@ export const SettingsView: React.FC = () => {
     try {
       const res = await api.installAppUpdate({
         include_minor: includeMinorUpdates,
-        include_beta: includeBetaUpdates,
       });
       setInstallResult(res);
       const isError = res.status === 'dirty_working_tree' || res.status === 'error';
@@ -1654,7 +1637,7 @@ export const SettingsView: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                <div className="grid grid-cols-1 gap-3 pt-1">
                   <div className="flex items-center justify-between gap-3 rounded-xl border border-border/60 bg-background/40 px-3.5 py-2.5">
                     <div className="space-y-0.5">
                       <div className="text-xs font-medium text-foreground">Minor updates</div>
@@ -1666,20 +1649,6 @@ export const SettingsView: React.FC = () => {
                       aria-label="Include minor updates"
                       checked={includeMinorUpdates}
                       onCheckedChange={(v) => void handleToggleMinorUpdates(v)}
-                      className="cursor-pointer"
-                    />
-                  </div>
-                  <div className="flex items-center justify-between gap-3 rounded-xl border border-border/60 bg-background/40 px-3.5 py-2.5">
-                    <div className="space-y-0.5">
-                      <div className="text-xs font-medium text-foreground">Beta-testing updates</div>
-                      <div className="text-[11px] text-foreground/70">
-                        Include pre-release and beta builds.
-                      </div>
-                    </div>
-                    <Switch
-                      aria-label="Include beta updates"
-                      checked={includeBetaUpdates}
-                      onCheckedChange={(v) => void handleToggleBetaUpdates(v)}
                       className="cursor-pointer"
                     />
                   </div>

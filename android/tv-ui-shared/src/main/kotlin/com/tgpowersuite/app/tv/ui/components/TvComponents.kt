@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Radar
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -423,18 +424,19 @@ fun TvSurfaceCard(
     val borderColor = when {
         focused && onClick != null -> p.accentBright
         selected -> p.accent
-        else -> p.borderSubtle.copy(alpha = 0.75f)
+        else -> Color.Transparent
     }
     val borderWidth = when {
-        focused && onClick != null -> TvTokens.FocusRingWidthFilled
+        focused && onClick != null -> TvTokens.FocusRingWidth
         selected -> 1.5.dp
-        else -> TvTokens.BorderThin
+        else -> 0.dp
     }
     val cardBg = when {
-        focused && onClick != null -> p.accent.copy(alpha = if (p.isDark) 0.20f else 0.12f)
+        focused && onClick != null -> p.accent.copy(alpha = if (p.isDark) 0.16f else 0.10f)
+            .compositeOver(p.bgSurface)
         selected -> p.accentDim.copy(alpha = if (pressed && onClick != null) 0.45f else 0.55f)
-        pressed && onClick != null -> p.bgSurfaceAlt.copy(alpha = 0.88f)
-        else -> p.bgSurface.copy(alpha = 0.80f)
+        pressed && onClick != null -> p.bgSurfaceAlt.copy(alpha = 0.92f)
+        else -> p.bgSurface.copy(alpha = 0.88f)
     }
 
     Box(
@@ -455,10 +457,16 @@ fun TvSurfaceCard(
                 },
             )
             .background(cardBg)
-            .border(
-                borderWidth,
-                borderColor,
-                RoundedCornerShape(cornerRadius),
+            .then(
+                if (borderWidth > 0.dp) {
+                    Modifier.border(
+                        borderWidth,
+                        borderColor,
+                        RoundedCornerShape(cornerRadius),
+                    )
+                } else {
+                    Modifier
+                },
             ),
         content = content,
     )
@@ -590,7 +598,7 @@ fun TvBrandLogo(
                 .clip(RoundedCornerShape(12.dp))
                 .background(
                     Brush.linearGradient(
-                        colors = listOf(Color(0xFF0EA5E9), Color(0xFF10B981)),
+                        colors = listOf(p.accent, p.accentBright),
                     ),
                 ),
             contentAlignment = Alignment.Center,
@@ -598,7 +606,7 @@ fun TvBrandLogo(
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.Send,
                 contentDescription = "TPot.G",
-                tint = Color.White,
+                tint = p.onAccent,
                 modifier = Modifier.size(size * 0.52f).rotate(-12f),
             )
         }
@@ -623,6 +631,205 @@ fun TvBrandLogo(
     }
 }
 
+@Composable
+private fun TvHeaderNavTab(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalTPotPalette.current
+    val haptic = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = when {
+            pressed -> TvTokens.PressScale
+            focused -> TvTokens.FocusScale
+            else -> 1f
+        },
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "tvHeaderTabScale",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = when {
+            selected -> p.accent
+            focused -> p.textPrimary
+            else -> p.textSecondary
+        },
+        label = "tvHeaderTabContent",
+    )
+    val shape = RoundedCornerShape(10.dp)
+    Box(
+        modifier = modifier
+            .zIndex(if (focused) 1f else 0f)
+            .scale(scale)
+            .clip(shape)
+            .background(
+                when {
+                    focused -> p.accent.copy(alpha = if (p.isDark) 0.16f else 0.10f)
+                    pressed -> p.bgSurfaceAlt.copy(alpha = 0.7f)
+                    else -> Color.Transparent
+                },
+            )
+            .then(
+                if (focused) Modifier.border(TvTokens.FocusRingWidth, p.accentBright, shape)
+                else Modifier,
+            )
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = ripple(color = p.accentBright),
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                },
+            )
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = contentColor,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = label,
+                    color = contentColor,
+                    fontSize = 13.sp,
+                    fontWeight = if (selected || focused) FontWeight.Bold else FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .width(if (selected) 28.dp else 0.dp)
+                    .height(2.5.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (selected) p.accent else Color.Transparent),
+            )
+        }
+    }
+}
+
+@Composable
+private fun TvUserAvatarBadge(
+    userLabel: String,
+    compact: Boolean = false,
+) {
+    val p = LocalTPotPalette.current
+    val avatarSize = if (compact) 28.dp else 32.dp
+    Row(
+        modifier = Modifier
+            .widthIn(max = if (compact) 150.dp else 200.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(p.bgRoot.copy(alpha = 0.65f))
+            .border(1.dp, p.borderSubtle.copy(alpha = 0.7f), RoundedCornerShape(999.dp))
+            .padding(start = 4.dp, end = if (compact) 10.dp else 12.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(modifier = Modifier.size(avatarSize)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(CircleShape)
+                    .background(p.accentDim)
+                    .border(1.dp, p.accent.copy(alpha = 0.55f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Person,
+                    contentDescription = "Telegram Account",
+                    tint = p.accentBright,
+                    modifier = Modifier.size(if (compact) 15.dp else 17.dp),
+                )
+            }
+            // Connected status dot
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(if (compact) 8.dp else 9.dp)
+                    .clip(CircleShape)
+                    .background(p.bgSurface)
+                    .padding(1.5.dp)
+                    .clip(CircleShape)
+                    .background(p.accentBright),
+            )
+        }
+        Text(
+            text = userLabel,
+            color = p.textPrimary,
+            fontSize = if (compact) 11.sp else 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+fun TvProgressBar(
+    progress: Float,
+    modifier: Modifier = Modifier,
+    height: Dp = 3.dp,
+) {
+    val p = LocalTPotPalette.current
+    val clamped = progress.coerceIn(0f, 1f)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(height)
+            .background(Color.Black.copy(alpha = 0.38f)),
+    ) {
+        if (clamped > 0f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .fillMaxWidth(clamped)
+                    .background(p.accent),
+            )
+        }
+    }
+}
+
+@Composable
+fun TvDurationPill(
+    text: String,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color.Black.copy(alpha = 0.72f))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    ) {
+        Text(
+            text = text,
+            color = Color.White,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold,
+            fontFamily = FontFamily.Monospace,
+            maxLines = 1,
+        )
+    }
+}
+
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun TvTopHeader(
@@ -633,6 +840,7 @@ fun TvTopHeader(
     modifier: Modifier = Modifier,
     updateBadgeLabel: String? = null,
     onClickUpdateBadge: (() -> Unit)? = null,
+    onRefresh: (() -> Unit)? = null,
 ) {
     val p = LocalTPotPalette.current
     val tabRequesters = remember { List(TvNavTab.entries.size) { FocusRequester() } }
@@ -641,9 +849,11 @@ fun TvTopHeader(
         runCatching { tabRequesters[activeTab.ordinal].requestFocus() }
     }
     val updateFocus = remember { FocusRequester() }
+    val refreshFocus = remember { FocusRequester() }
     val hasUpdate = updateBadgeLabel != null && onClickUpdateBadge != null
+    val hasRefresh = onRefresh != null
 
-    BoxWithConstraints(modifier = modifier.fillMaxWidth().background(p.bgSurface.copy(alpha = 0.88f))) {
+    BoxWithConstraints(modifier = modifier.fillMaxWidth().background(p.bgSurface.copy(alpha = 0.94f))) {
         val isCompact = maxWidth < 990.dp
         Column(modifier = Modifier.fillMaxWidth().focusGroup()) {
             if (isCompact) {
@@ -668,6 +878,23 @@ fun TvTopHeader(
                                 .focusRequester(updateFocus)
                                 .focusProperties {
                                     left = FocusRequester.Cancel
+                                    right = if (hasRefresh) refreshFocus else FocusRequester.Cancel
+                                    up = FocusRequester.Cancel
+                                    down = tabRequesters.last()
+                                },
+                        )
+                    }
+
+                    if (hasRefresh) {
+                        TvIconButton(
+                            icon = Icons.Rounded.Refresh,
+                            contentDescription = "Refresh",
+                            compact = true,
+                            onClick = onRefresh!!,
+                            modifier = Modifier
+                                .focusRequester(refreshFocus)
+                                .focusProperties {
+                                    left = if (hasUpdate) updateFocus else FocusRequester.Cancel
                                     right = FocusRequester.Cancel
                                     up = FocusRequester.Cancel
                                     down = tabRequesters.last()
@@ -675,56 +902,19 @@ fun TvTopHeader(
                         )
                     }
 
-                    Row(
-                        modifier = Modifier
-                            .widthIn(max = 150.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(p.bgRoot.copy(alpha = 0.72f))
-                            .border(1.dp, p.borderSubtle.copy(alpha = 0.85f), RoundedCornerShape(999.dp))
-                            .padding(start = 4.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(22.dp)
-                                .clip(CircleShape)
-                                .background(p.accentDim)
-                                .border(1.dp, p.accent.copy(alpha = 0.5f), CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Person,
-                                contentDescription = "Telegram Account",
-                                tint = p.accentBright,
-                                modifier = Modifier.size(13.dp),
-                            )
-                        }
-                        Text(
-                            text = userLabel,
-                            color = p.textPrimary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    TvUserAvatarBadge(userLabel = userLabel, compact = true)
                 }
 
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 12.dp, end = 12.dp, bottom = 8.dp)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(p.bgRoot.copy(alpha = 0.72f))
-                        .border(1.dp, p.borderSubtle.copy(alpha = 0.8f), RoundedCornerShape(20.dp))
-                        .padding(horizontal = 4.dp, vertical = 4.dp)
+                        .padding(start = 12.dp, end = 12.dp, bottom = 6.dp)
                         .focusGroup(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     TvNavTab.entries.forEachIndexed { idx, tab ->
-                        TvFocusPill(
+                        TvHeaderNavTab(
                             label = tab.label,
                             icon = tab.icon,
                             selected = activeTab == tab,
@@ -735,7 +925,11 @@ fun TvTopHeader(
                                 .focusProperties {
                                     left = if (idx > 0) tabRequesters[idx - 1] else FocusRequester.Cancel
                                     right = if (idx < TvNavTab.entries.lastIndex) tabRequesters[idx + 1] else FocusRequester.Cancel
-                                    up = if (hasUpdate) updateFocus else FocusRequester.Cancel
+                                    up = when {
+                                        hasUpdate -> updateFocus
+                                        hasRefresh -> refreshFocus
+                                        else -> FocusRequester.Cancel
+                                    }
                                     down = FocusRequester.Default
                                 },
                         )
@@ -755,17 +949,12 @@ fun TvTopHeader(
                     Spacer(Modifier.weight(1f))
 
                     Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(24.dp))
-                            .background(p.bgRoot.copy(alpha = 0.72f))
-                            .border(1.dp, p.borderSubtle.copy(alpha = 0.8f), RoundedCornerShape(24.dp))
-                            .padding(horizontal = 5.dp, vertical = 4.dp)
-                            .focusGroup(),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.focusGroup(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         TvNavTab.entries.forEachIndexed { idx, tab ->
-                            TvFocusPill(
+                            TvHeaderNavTab(
                                 label = tab.label,
                                 icon = tab.icon,
                                 selected = activeTab == tab,
@@ -777,6 +966,7 @@ fun TvTopHeader(
                                         right = when {
                                             idx < TvNavTab.entries.lastIndex -> tabRequesters[idx + 1]
                                             hasUpdate -> updateFocus
+                                            hasRefresh -> refreshFocus
                                             else -> FocusRequester.Cancel
                                         }
                                         up = FocusRequester.Cancel
@@ -798,6 +988,23 @@ fun TvTopHeader(
                                 .focusRequester(updateFocus)
                                 .focusProperties {
                                     left = tabRequesters.last()
+                                    right = if (hasRefresh) refreshFocus else FocusRequester.Cancel
+                                    up = FocusRequester.Cancel
+                                    down = FocusRequester.Default
+                                },
+                        )
+                    }
+
+                    if (hasRefresh) {
+                        TvIconButton(
+                            icon = Icons.Rounded.Refresh,
+                            contentDescription = "Refresh",
+                            compact = true,
+                            onClick = onRefresh!!,
+                            modifier = Modifier
+                                .focusRequester(refreshFocus)
+                                .focusProperties {
+                                    left = if (hasUpdate) updateFocus else tabRequesters.last()
                                     right = FocusRequester.Cancel
                                     up = FocusRequester.Cancel
                                     down = FocusRequester.Default
@@ -805,44 +1012,10 @@ fun TvTopHeader(
                         )
                     }
 
-                    // Telegram Account Badge (profile icon + username badge, non-status-button)
-                    Row(
-                        modifier = Modifier
-                            .widthIn(max = 200.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(p.bgRoot.copy(alpha = 0.72f))
-                            .border(1.dp, p.borderSubtle.copy(alpha = 0.85f), RoundedCornerShape(999.dp))
-                            .padding(start = 6.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(26.dp)
-                                .clip(CircleShape)
-                                .background(p.accentDim)
-                                .border(1.dp, p.accent.copy(alpha = 0.5f), CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Person,
-                                contentDescription = "Telegram Account",
-                                tint = p.accentBright,
-                                modifier = Modifier.size(15.dp),
-                            )
-                        }
-                        Text(
-                            text = userLabel,
-                            color = p.textPrimary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    TvUserAvatarBadge(userLabel = userLabel, compact = false)
                 }
             }
-            Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(p.borderSubtle.copy(alpha = 0.65f)))
+            Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(p.borderSubtle.copy(alpha = 0.55f)))
         }
     }
 }

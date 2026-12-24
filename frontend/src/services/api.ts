@@ -1110,19 +1110,16 @@ class ApiService {
   async checkAppUpdate(
     force = false,
     includeMinor?: boolean,
-    includeBeta?: boolean,
   ): Promise<AppUpdateCheckResponse> {
     const params = new URLSearchParams({ force: force ? 'true' : 'false' });
     if (typeof includeMinor === 'boolean') params.set('include_minor', String(includeMinor));
-    if (typeof includeBeta === 'boolean') params.set('include_beta', String(includeBeta));
     return this.request<AppUpdateCheckResponse>(`/api/system/update/check?${params.toString()}`);
   }
 
   async setUpdatePreferences(prefs: {
     include_minor?: boolean;
-    include_beta?: boolean;
-  }): Promise<{ include_minor: boolean; include_beta: boolean }> {
-    return this.request<{ include_minor: boolean; include_beta: boolean }>(
+  }): Promise<{ include_minor: boolean }> {
+    return this.request<{ include_minor: boolean }>(
       '/api/system/update/preferences',
       {
         method: 'POST',
@@ -1133,7 +1130,6 @@ class ApiService {
 
   async installAppUpdate(options?: {
     include_minor?: boolean;
-    include_beta?: boolean;
   }): Promise<AppUpdateInstallResponse> {
     return this.request<AppUpdateInstallResponse>('/api/system/update/install', {
       method: 'POST',

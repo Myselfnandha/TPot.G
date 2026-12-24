@@ -311,7 +311,7 @@ fun TvCinemaContent(
         val focusMediaArea: () -> Boolean = {
             restoreMediaFocus.tryTvFocus() || firstMediaPlayFocus.tryTvFocus() || mediaAreaFocus.tryTvFocus()
         }
-        val focusDownFromFilterBar: () -> Boolean = {
+                val focusDownFromFilterBar: () -> Boolean = {
             if (!isCompact && (filter == TvCinemaFilter.MOVIES || filter == TvCinemaFilter.SERIES)) {
                 sidebarFirstFocus.tryTvFocus() || focusMediaArea()
             } else {
@@ -325,66 +325,707 @@ fun TvCinemaContent(
                 false
             }
         }
-        Column(modifier = Modifier.fillMaxSize()) {
-            if (loadNotice != null) Text(loadNotice, color = p.accentAmber, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp))
-            // Responsive Toolbar: 1-row Web UI layout at >=1200dp (1920x1080), 2-row at <1200dp (960x540), compact at <700dp
+        val renderChatDock: @Composable (Modifier) -> Unit = { panelModifier ->
+            val primaryDockTabs = remember {
+                listOf(
+                    DockChatFilter.ALL,
+                    DockChatFilter.CHANNELS,
+                    DockChatFilter.CHATS,
+                    DockChatFilter.GROUPS,
+                )
+            }
+            val dockDialogs = remember(dialogs, dockSearch, dockFilter, selfUserId) {
+                val q = dockSearch.trim().lowercase(Locale.US)
+                dialogs.filter { d ->
+                    if (d.kind == "saved_messages" || d.kind == "saved" || (selfUserId != null && d.chatId == selfUserId)) {
+                        return@filter false
+                    }
+                    val matchesQuery = q.isEmpty() ||
+                        d.title.lowercase(Locale.US).contains(q) ||
+                        (d.username?.lowercase(Locale.US)?.contains(q) == true)
+                    val matchesType = when (dockFilter) {
+                        DockChatFilter.ALL -> true
+                        DockChatFilter.CHANNELS -> d.kind == "channel"
+                        DockChatFilter.CHATS -> d.kind == "user" || d.kind == "private"
+                        DockChatFilter.GROUPS -> d.kind == "group" || d.kind == "supergroup"
+                        DockChatFilter.BOTS -> d.kind == "bot"
+                        DockChatFilter.SAVED -> false
+                        DockChatFilter.CONTACTS -> d.kind == "contact" || d.kind == "user"
+                    }
+                    matchesQuery && matchesType
+                }
+            }
+            val savedDialog = remember(dialogs, selfUserId) {
+                dialogs.firstOrNull {
+                    it.kind == "saved_messages" || it.kind == "saved" || (selfUserId != null && it.chatId == selfUserId)
+                }
+            }
+            val resolvedSavedChatId = savedDialog?.chatId ?: selfUserId
+            val allSourcesCount = remember(dialogs) { dialogs.size }
+
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(p.bgSurface.copy(alpha = 0.88f))
-                    .padding(horizontal = if (isCompact) 12.dp else TvTokens.ScreenPadding, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = panelModifier
+                    .background(p.bgSurface.copy(alpha = if (isCompact) 0.99f else 0.96f))
+                    .padding(horizontal = 12.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (isWideDesktop) {
+                // Sources header
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        TvActionButton(
-                            label = if (showChatDock) "Hide sources" else "Show sources",
-                            icon = Icons.AutoMirrored.Rounded.Chat,
-                            primary = showChatDock,
+                        Text(
+                            text = "Sources",
+                            color = p.textPrimary,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(p.accentDim.copy(alpha = if (p.isDark) 0.75f else 0.9f))
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = allSourcesCount.toString(),
+                                color = if (p.isDark) p.accentBright else p.accent,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        TvIconButton(
+                            icon = Icons.Rounded.Refresh,
+                            contentDescription = "Refresh chats",
                             compact = true,
-                            modifier = if (!showChatDock) filterBarDownModifier else Modifier,
+                            loading = loading,
+                            onClick = onRefresh,
+                        )
+                        TvIconButton(
+                            icon = Icons.Rounded.Close,
+                            contentDescription = "Hide sources",
+                            compact = true,
                             onClick = {
-                                showChatDock = !showChatDock
-                                onToggleChatDock(showChatDock)
+                                showChatDock = false
+                                onToggleChatDock(false)
                             },
                         )
-                        Row(
-                            modifier = Modifier
-                                .widthIn(max = 230.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(p.bgRoot.copy(alpha = 0.85f))
-                                .border(1.dp, p.borderSubtle, RoundedCornerShape(999.dp))
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(p.accentBright))
+                    }
+                }
+
+                // Clean always-visible search input
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(p.bgRoot.copy(alpha = if (p.isDark) 0.75f else 0.92f))
+                        .border(1.dp, p.borderSubtle, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = p.textMuted,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (dockSearch.isEmpty()) {
                             Text(
-                                text = "# $selectedChatName",
-                                color = p.textPrimary,
+                                text = "Search sources...",
+                                color = p.textMuted,
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        // Minimal Single-Line Segmented Filter Bar
+                        BasicTextField(
+                            value = dockSearch,
+                            onValueChange = {
+                                dockSearch = it
+                                onDockSearchChange(it)
+                                dockSearchExpanded = it.isNotBlank()
+                            },
+                            singleLine = true,
+                            textStyle = TextStyle(color = p.textPrimary, fontSize = 12.sp),
+                            cursorBrush = SolidColor(p.accent),
+                            modifier = Modifier.fillMaxWidth().dpadTextFieldNav(focusManager, keyboard),
+                        )
+                    }
+                    if (dockSearch.isNotEmpty()) {
+                        val clearInteraction = remember { MutableInteractionSource() }
+                        val clearFocused by clearInteraction.collectIsFocusedAsState()
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(if (clearFocused) p.accent.copy(alpha = 0.2f) else Color.Transparent)
+                                .clickable(interactionSource = clearInteraction, indication = null) {
+                                    dockSearch = ""
+                                    onDockSearchChange("")
+                                    dockSearchExpanded = false
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Clear search",
+                                tint = p.textSecondary,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
+                    }
+                }
+
+                // Underline filter tabs: All | Channels | Chats | Groups
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    primaryDockTabs.forEachIndexed { chipIdx, f ->
+                        val active = dockFilter == f
+                        val tabInteraction = remember { MutableInteractionSource() }
+                        val tabFocused by tabInteraction.collectIsFocusedAsState()
+                        Column(
+                            modifier = Modifier
+                                .then(if (chipIdx == 0) Modifier.focusRequester(firstChipFocus) else Modifier)
+                                .onPreviewKeyEvent { ev ->
+                                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown) {
+                                        firstVisibleChatFocus.tryTvFocus() || selectedChatFocus.tryTvFocus()
+                                    } else {
+                                        false
+                                    }
+                                }
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(if (tabFocused) p.accent.copy(alpha = 0.14f) else Color.Transparent)
+                                .clickable(interactionSource = tabInteraction, indication = null) {
+                                    dockFilter = f
+                                    onDockFilterChange(f)
+                                }
+                                .padding(horizontal = 2.dp, vertical = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Text(
+                                text = f.label,
+                                color = when {
+                                    active -> if (p.isDark) p.accentBright else p.accent
+                                    tabFocused -> p.textPrimary
+                                    else -> p.textSecondary
+                                },
+                                fontSize = 12.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .width(if (active) 28.dp else 0.dp)
+                                    .height(2.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(if (active) p.accent else Color.Transparent),
+                            )
+                        }
+                    }
+                }
+                Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(p.borderSubtle))
+
+                val showSavedInDock = dockFilter == DockChatFilter.ALL || dockFilter == DockChatFilter.SAVED
+                val allSourcesSelected = selectedChatId == null
+                val savedIsSelected = resolvedSavedChatId != null && selectedChatId == resolvedSavedChatId
+                val hasSelectedInDock = (showSavedInDock && (allSourcesSelected || savedIsSelected)) ||
+                    dockDialogs.any { it.chatId == selectedChatId }
+                val firstVisibleLazyIdx by remember(dockListState) {
+                    derivedStateOf {
+                        dockListState.layoutInfo.visibleItemsInfo
+                            .firstOrNull { it.offset >= -it.size / 2 }
+                            ?.index ?: dockListState.firstVisibleItemIndex
+                    }
+                }
+
+                LazyColumn(
+                    state = dockListState,
+                    modifier = Modifier.weight(1f).fillMaxWidth().focusGroup(),
+                    contentPadding = PaddingValues(vertical = 2.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    // Pinned All sources row
+                    if (dockFilter == DockChatFilter.ALL) {
+                        item(key = "all_sources") {
+                            val attachFocus = allSourcesSelected || !hasSelectedInDock
+                            val attachFirstVisible = firstVisibleLazyIdx == 0
+                            val rowInteraction = remember { MutableInteractionSource() }
+                            val rowFocused by rowInteraction.collectIsFocusedAsState()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(if (attachFocus) Modifier.focusRequester(selectedChatFocus) else Modifier)
+                                    .then(if (attachFirstVisible) Modifier.focusRequester(firstVisibleChatFocus) else Modifier)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        when {
+                                            rowFocused -> p.accent.copy(alpha = if (p.isDark) 0.24f else 0.16f)
+                                            allSourcesSelected -> p.accentDim
+                                            else -> Color.Transparent
+                                        },
+                                    )
+                                    .border(
+                                        width = if (rowFocused) 2.dp else 0.dp,
+                                        color = if (rowFocused) p.accentBright else Color.Transparent,
+                                        shape = RoundedCornerShape(10.dp),
+                                    )
+                                    .onPreviewKeyEvent { ev ->
+                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight && !loading && filteredVideos.isNotEmpty()) {
+                                            focusDownFromFilterBar()
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                    .clickable(interactionSource = rowInteraction, indication = null) {
+                                        onSelectChat(null, "All sources")
+                                        if (isCompact) {
+                                            showChatDock = false
+                                            onToggleChatDock(false)
+                                        }
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(p.accent.copy(alpha = if (p.isDark) 0.22f else 0.16f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.GridView,
+                                        contentDescription = null,
+                                        tint = if (p.isDark) p.accentBright else p.accent,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                                Text(
+                                    text = "All sources",
+                                    color = p.textPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (allSourcesSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(p.bgSurfaceAlt)
+                                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        text = allSourcesCount.toString(),
+                                        color = p.textSecondary,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Pinned Saved Messages row
+                    if (showSavedInDock) {
+                        item(key = "saved_messages") {
+                            val attachFocus = savedIsSelected
+                            val attachFirstVisible = firstVisibleLazyIdx == (if (dockFilter == DockChatFilter.ALL) 1 else 0)
+                            val rowInteraction = remember { MutableInteractionSource() }
+                            val rowFocused by rowInteraction.collectIsFocusedAsState()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(if (attachFocus) Modifier.focusRequester(selectedChatFocus) else Modifier)
+                                    .then(if (attachFirstVisible) Modifier.focusRequester(firstVisibleChatFocus) else Modifier)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        when {
+                                            rowFocused -> p.accent.copy(alpha = if (p.isDark) 0.24f else 0.16f)
+                                            savedIsSelected -> p.accentDim
+                                            else -> Color.Transparent
+                                        },
+                                    )
+                                    .border(
+                                        width = if (rowFocused) 2.dp else 0.dp,
+                                        color = if (rowFocused) p.accentBright else Color.Transparent,
+                                        shape = RoundedCornerShape(10.dp),
+                                    )
+                                    .onPreviewKeyEvent { ev ->
+                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight && !loading && filteredVideos.isNotEmpty()) {
+                                            focusDownFromFilterBar()
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                    .clickable(interactionSource = rowInteraction, indication = null) {
+                                        onSelectChat(resolvedSavedChatId, savedDialog?.title ?: "Saved Messages")
+                                        if (isCompact) {
+                                            showChatDock = false
+                                            onToggleChatDock(false)
+                                        }
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(p.accentBlue.copy(alpha = if (p.isDark) 0.22f else 0.14f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Bookmark,
+                                        contentDescription = null,
+                                        tint = p.accentBlue,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                                Text(
+                                    text = "Saved Messages",
+                                    color = p.textPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (savedIsSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (savedDialog != null && savedDialog.unreadCount > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(p.bgSurfaceAlt)
+                                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                                    ) {
+                                        Text(
+                                            text = savedDialog.unreadCount.toString(),
+                                            color = p.textSecondary,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                    }
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PushPin,
+                                        contentDescription = null,
+                                        tint = p.textMuted,
+                                        modifier = Modifier.size(12.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Channel / Chat / Group rows with colored circular badges
+                    itemsIndexed(dockDialogs, key = { _, it -> it.chatId }) { idx, dlg ->
+                        val hasUnread = dlg.unreadCount > 0
+                        val isSelected = selectedChatId == dlg.chatId
+                        val attachFocus = isSelected || (!hasSelectedInDock && !showSavedInDock && idx == 0)
+                        val offset = (if (dockFilter == DockChatFilter.ALL) 1 else 0) + (if (showSavedInDock) 1 else 0)
+                        val attachFirstVisible = (idx + offset) == firstVisibleLazyIdx
+                        val avatarLabel = remember(dlg.title, dlg.kind) {
+                            dlg.title.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "#"
+                        }
+                        val badgeColor = remember(dlg.chatId) {
+                            val palette = listOf(
+                                Color(0xFF0EA5E9),
+                                Color(0xFF10B981),
+                                Color(0xFF8B5CF6),
+                                Color(0xFFF59E0B),
+                                Color(0xFFEF4444),
+                                Color(0xFF06B6D4),
+                                Color(0xFFEC4899),
+                                Color(0xFF14B8A6),
+                            )
+                            palette[((dlg.chatId % palette.size) + palette.size).toInt() % palette.size]
+                        }
+                        val interaction = remember { MutableInteractionSource() }
+                        val focused by interaction.collectIsFocusedAsState()
+                        val pressed by interaction.collectIsPressedAsState()
+                        val rowScale by animateFloatAsState(
+                            targetValue = when {
+                                pressed -> TvTokens.PressScale
+                                focused -> TvTokens.FocusScale
+                                else -> 1f
+                            },
+                            label = "dockDialogRowScale",
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(if (attachFocus) Modifier.focusRequester(selectedChatFocus) else Modifier)
+                                .then(if (attachFirstVisible) Modifier.focusRequester(firstVisibleChatFocus) else Modifier)
+                                .zIndex(if (focused) 1f else 0f)
+                                .scale(rowScale)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    when {
+                                        focused -> p.accent.copy(alpha = if (p.isDark) 0.24f else 0.16f)
+                                        isSelected -> p.accentDim
+                                        else -> Color.Transparent
+                                    },
+                                )
+                                .border(
+                                    width = if (focused) 2.dp else 0.dp,
+                                    color = if (focused) p.accentBright else Color.Transparent,
+                                    shape = RoundedCornerShape(10.dp),
+                                )
+                                .onPreviewKeyEvent { ev ->
+                                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight && !loading && filteredVideos.isNotEmpty()) {
+                                        focusDownFromFilterBar()
+                                    } else {
+                                        false
+                                    }
+                                }
+                                .clickable(interactionSource = interaction, indication = null) {
+                                    onSelectChat(dlg.chatId, dlg.title)
+                                    if (isCompact) {
+                                        showChatDock = false
+                                        onToggleChatDock(false)
+                                    }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val chatPhoto = chatPhotoProvider(dlg.chatId)
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(badgeColor),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (chatPhoto != null) {
+                                    Image(
+                                        bitmap = chatPhoto,
+                                        contentDescription = dlg.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                } else {
+                                    Text(
+                                        text = avatarLabel,
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                            Text(
+                                text = dlg.title,
+                                color = if (isSelected) p.textPrimary else p.textSecondary,
+                                fontSize = 13.sp,
+                                fontWeight = if (isSelected || hasUnread) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (hasUnread) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(p.accentBlue)
+                                        .padding(horizontal = 6.dp, vertical = 1.dp),
+                                ) {
+                                    Text(
+                                        text = dlg.unreadCount.toString(),
+                                        color = Color.White,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Bottom Connected status dot
+                Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(p.borderSubtle))
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(p.accent),
+                    )
+                    Text(
+                        text = if (loading) "Syncing..." else "Connected",
+                        color = p.textSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+        }
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (loadNotice != null) {
+                Text(
+                    text = loadNotice,
+                    color = p.accentAmber,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp),
+                )
+            }
+            // Main Library header (shown above the media pane when sources dock is hidden or inline on desktop)
+            val renderLibraryHeader: @Composable () -> Unit = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    // Row 1: Bold Library heading on left, clean search bar on right
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (!showChatDock) {
+                                TvActionButton(
+                                    label = "Sources",
+                                    icon = Icons.AutoMirrored.Rounded.Chat,
+                                    primary = false,
+                                    compact = true,
+                                    onClick = {
+                                        showChatDock = true
+                                        onToggleChatDock(true)
+                                    },
+                                )
+                            }
+                            Text(
+                                text = "Library",
+                                color = p.textPrimary,
+                                fontSize = if (isCompact) 22.sp else 26.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                            )
+                            if (selectedChatName.isNotBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(p.accentDim)
+                                        .padding(horizontal = 10.dp, vertical = 3.dp),
+                                ) {
+                                    Text(
+                                        text = "$selectedChatName · ${filteredVideos.size}",
+                                        color = if (p.isDark) p.accentBright else p.accent,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .widthIn(min = if (isCompact) 140.dp else 220.dp, max = if (isCompact) 180.dp else 300.dp)
+                                .height(38.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(p.bgSurface)
+                                .border(1.dp, p.borderSubtle, RoundedCornerShape(999.dp))
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = null,
+                                tint = p.textMuted,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Box(modifier = Modifier.weight(1f)) {
+                                if (searchQuery.isEmpty()) {
+                                    Text(
+                                        text = "Search library...",
+                                        color = p.textMuted,
+                                        fontSize = 13.sp,
+                                        maxLines = 1,
+                                    )
+                                }
+                                BasicTextField(
+                                    value = searchQuery,
+                                    onValueChange = {
+                                        searchQuery = it
+                                        onSearchQueryChange(it)
+                                        searchExpanded = it.isNotBlank()
+                                    },
+                                    singleLine = true,
+                                    textStyle = TextStyle(color = p.textPrimary, fontSize = 13.sp),
+                                    cursorBrush = SolidColor(p.accent),
+                                    modifier = Modifier.fillMaxWidth().dpadTextFieldNav(focusManager, keyboard),
+                                )
+                            }
+                            if (searchQuery.isNotEmpty()) {
+                                TvIconButton(
+                                    icon = Icons.Rounded.Close,
+                                    contentDescription = "Clear search",
+                                    compact = true,
+                                    onClick = {
+                                        searchQuery = ""
+                                        onSearchQueryChange("")
+                                        searchExpanded = false
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    // Row 2: Segmented pills (All videos | Movies | Series) + Sort + Grid/List toggle + Refresh
+                    Row(
+                        modifier = Modifier.fillMaxWidth().focusGroup(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
-                                .background(p.bgRoot.copy(alpha = 0.9f))
+                                .background(p.bgSurface)
                                 .border(1.dp, p.borderSubtle, RoundedCornerShape(999.dp))
-                                .padding(2.dp),
+                                .padding(3.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             TvCinemaFilter.entries.forEach { f ->
                                 val active = filter == f
-                                val label = if (f == TvCinemaFilter.SERIES) "Series" else f.label
+                                val label = when (f) {
+                                    TvCinemaFilter.ALL -> "All videos"
+                                    TvCinemaFilter.MOVIES -> "Movies"
+                                    TvCinemaFilter.SERIES -> "Series"
+                                }
                                 val tabInteraction = remember { MutableInteractionSource() }
                                 val tabFocused by tabInteraction.collectIsFocusedAsState()
                                 val tabPressed by tabInteraction.collectIsPressedAsState()
@@ -401,29 +1042,24 @@ fun TvCinemaContent(
                                         .then(filterBarDownModifier)
                                         .zIndex(if (tabFocused) 1f else 0f)
                                         .scale(tabScale)
-                                        .clip(RoundedCornerShape(TvTokens.PillRadius))
+                                        .clip(RoundedCornerShape(999.dp))
                                         .background(
                                             when {
                                                 active -> p.accent
-                                                tabFocused -> p.accent.copy(alpha = if (p.isDark) 0.24f else 0.16f)
-                                                    .compositeOver(p.bgSurface.copy(alpha = 1f))
+                                                tabFocused -> p.accent.copy(alpha = if (p.isDark) 0.22f else 0.14f)
                                                 else -> Color.Transparent
                                             },
                                         )
                                         .border(
-                                            width = if (tabFocused) 2.5.dp else 0.dp,
-                                            color = when {
-                                                tabFocused && active -> if (p.isDark) Color.White else p.textPrimary
-                                                tabFocused -> p.accentBright
-                                                else -> Color.Transparent
-                                            },
-                                            shape = RoundedCornerShape(TvTokens.PillRadius),
+                                            width = if (tabFocused) 2.dp else 0.dp,
+                                            color = if (tabFocused) (if (active) p.onAccent else p.accentBright) else Color.Transparent,
+                                            shape = RoundedCornerShape(999.dp),
                                         )
                                         .clickable(interactionSource = tabInteraction, indication = null) {
                                             filter = f
                                             onFilterChange(f)
                                         }
-                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                        .padding(horizontal = 14.dp, vertical = 6.dp),
                                 ) {
                                     Text(
                                         text = label,
@@ -432,292 +1068,16 @@ fun TvCinemaContent(
                                             tabFocused -> p.textPrimary
                                             else -> p.textSecondary
                                         },
-                                        fontSize = 11.sp,
+                                        fontSize = 12.sp,
                                         fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1,
                                     )
                                 }
                             }
                         }
-                        TvSecondaryButton(
-                            label = "Date: ${sort.label}",
-                            icon = Icons.AutoMirrored.Rounded.Sort,
-                            compact = true,
-                            modifier = filterBarDownModifier,
-                            onClick = {
-                                val entries = TvCinemaSort.entries
-                                sort = entries[(sort.ordinal + 1) % entries.size]
-                                onSortChange(sort)
-                            },
-                        )
-                        if (searchExpanded) {
-                            Row(
-                                modifier = Modifier
-                                    .width(220.dp)
-                                    .height(36.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(p.bgRoot)
-                                    .border(1.dp, p.accent, RoundedCornerShape(8.dp))
-                                    .padding(horizontal = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(Icons.Rounded.Search, contentDescription = null, tint = p.textSecondary, modifier = Modifier.size(16.dp))
-                                Box(modifier = Modifier.weight(1f)) {
-                                    if (searchQuery.isEmpty()) {
-                                        Text("Search archive...", color = p.textMuted, fontSize = 12.sp)
-                                    }
-                                    BasicTextField(
-                                        value = searchQuery,
-                                        onValueChange = {
-                                            searchQuery = it
-                                            onSearchQueryChange(it)
-                                        },
-                                        singleLine = true,
-                                        textStyle = TextStyle(color = p.textPrimary, fontSize = 12.sp),
-                                        cursorBrush = SolidColor(p.accentBright),
-                                        modifier = Modifier.fillMaxWidth().dpadTextFieldNav(focusManager, keyboard),
-                                    )
-                                }
-                                TvIconButton(
-                                    icon = Icons.Rounded.Close,
-                                    contentDescription = "Close search",
-                                    compact = true,
-                                    onClick = {
-                                        searchQuery = ""
-                                        onSearchQueryChange("")
-                                        searchExpanded = false
-                                    },
-                                )
-                            }
-                        } else {
-                            TvIconButton(
-                                icon = Icons.Rounded.Search,
-                                contentDescription = "Search archive",
-                                compact = true,
-                                modifier = filterBarDownModifier,
-                                onClick = { searchExpanded = true },
-                            )
-                        }
-                        TvIconButton(
-                            icon = Icons.Rounded.Refresh,
-                            contentDescription = "Refresh Cinema",
-                            compact = true,
-                            loading = loading,
-                            modifier = filterBarDownModifier,
-                            onClick = onRefresh,
-                        )
-                        Spacer(Modifier.weight(1f))
-                        CinemaViewSwitcher(
-                            viewMode = viewMode,
-                            modifier = filterBarDownModifier,
-                            onSelect = {
-                                viewMode = it
-                                onViewModeChange(it)
-                            },
-                        )
-                    }
-                } else if (isCompact) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (searchExpanded) {
-                            Row(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(36.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(p.bgRoot)
-                                    .border(1.dp, p.accent, RoundedCornerShape(8.dp))
-                                    .padding(horizontal = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(Icons.Rounded.Search, contentDescription = null, tint = p.textSecondary, modifier = Modifier.size(16.dp))
-                                Box(modifier = Modifier.weight(1f)) {
-                                    if (searchQuery.isEmpty()) {
-                                        Text("Search archive...", color = p.textMuted, fontSize = 12.sp)
-                                    }
-                                    BasicTextField(
-                                        value = searchQuery,
-                                        onValueChange = {
-                                            searchQuery = it
-                                            onSearchQueryChange(it)
-                                        },
-                                        singleLine = true,
-                                        textStyle = TextStyle(color = p.textPrimary, fontSize = 12.sp),
-                                        cursorBrush = SolidColor(p.accentBright),
-                                        modifier = Modifier.fillMaxWidth().dpadTextFieldNav(focusManager, keyboard),
-                                    )
-                                }
-                                TvIconButton(
-                                    icon = Icons.Rounded.Close,
-                                    contentDescription = "Close search",
-                                    compact = true,
-                                    onClick = {
-                                        searchQuery = ""
-                                        onSearchQueryChange("")
-                                        searchExpanded = false
-                                    },
-                                )
-                            }
-                        } else {
-                            TvActionButton(
-                                label = if (showChatDock) "Close" else "Chats",
-                                icon = Icons.AutoMirrored.Rounded.Chat,
-                                primary = showChatDock,
-                                compact = true,
-                                onClick = {
-                                    showChatDock = !showChatDock
-                                    onToggleChatDock(showChatDock)
-                                },
-                            )
-                            Box(modifier = Modifier.weight(1f)) {
-                                TvBadge(
-                                    text = "# $selectedChatName · ${filteredVideos.size}",
-                                    bgColor = p.accentDim,
-                                    textColor = p.accentBright,
-                                )
-                            }
-                            TvIconButton(
-                                icon = Icons.Rounded.Search,
-                                contentDescription = "Search archive",
-                                compact = true,
-                                onClick = { searchExpanded = true },
-                            )
-                        }
-                        TvIconButton(
-                            icon = Icons.Rounded.Refresh,
-                            contentDescription = "Refresh Cinema",
-                            compact = true,
-                            loading = loading,
-                            onClick = onRefresh,
-                        )
-                    }
 
-                    LazyRow(
-                        modifier = Modifier.fillMaxWidth().focusGroup(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        items(TvCinemaFilter.entries, key = { it.name }) { f ->
-                            TvFocusPill(
-                                label = if (f == TvCinemaFilter.SERIES) "Series" else f.label,
-                                selected = filter == f,
-                                modifier = filterBarDownModifier,
-                                onClick = {
-                                    filter = f
-                                    onFilterChange(f)
-                                },
-                            )
-                        }
-                        item(key = "sort_pill") {
-                            TvSecondaryButton(
-                                label = sort.label,
-                                icon = Icons.AutoMirrored.Rounded.Sort,
-                                compact = true,
-                                modifier = filterBarDownModifier,
-                                onClick = {
-                                    val entries = TvCinemaSort.entries
-                                    sort = entries[(sort.ordinal + 1) % entries.size]
-                                    onSortChange(sort)
-                                },
-                            )
-                        }
-                        item(key = "view_switcher") {
-                            CinemaViewSwitcher(
-                                viewMode = viewMode,
-                                modifier = filterBarDownModifier,
-                                onSelect = {
-                                    viewMode = it
-                                    onViewModeChange(it)
-                                },
-                            )
-                        }
-                    }
-                } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().focusGroup(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        TvActionButton(
-                            label = if (showChatDock) "Close Chat" else "Chats",
-                            icon = Icons.AutoMirrored.Rounded.Chat,
-                            primary = showChatDock,
-                            compact = true,
-                            onClick = {
-                                showChatDock = !showChatDock
-                                onToggleChatDock(showChatDock)
-                            },
-                        )
-                        TvBadge(
-                            text = "# $selectedChatName · ${filteredVideos.size}",
-                            bgColor = p.accentDim,
-                            textColor = p.accentBright,
-                        )
-                        TvCinemaFilter.entries.forEach { f ->
-                            TvFocusPill(
-                                label = f.label,
-                                selected = filter == f,
-                                modifier = filterBarDownModifier,
-                                onClick = {
-                                    filter = f
-                                    onFilterChange(f)
-                                },
-                            )
-                        }
-                        if (searchExpanded) {
-                            Row(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(36.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(p.bgRoot)
-                                    .border(1.dp, p.accent, RoundedCornerShape(8.dp))
-                                    .padding(horizontal = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(Icons.Rounded.Search, contentDescription = null, tint = p.textSecondary, modifier = Modifier.size(16.dp))
-                                Box(modifier = Modifier.weight(1f)) {
-                                    if (searchQuery.isEmpty()) {
-                                        Text("Search archive...", color = p.textMuted, fontSize = 12.sp)
-                                    }
-                                    BasicTextField(
-                                        value = searchQuery,
-                                        onValueChange = {
-                                            searchQuery = it
-                                            onSearchQueryChange(it)
-                                        },
-                                        singleLine = true,
-                                        textStyle = TextStyle(color = p.textPrimary, fontSize = 12.sp),
-                                        cursorBrush = SolidColor(p.accentBright),
-                                        modifier = Modifier.fillMaxWidth().dpadTextFieldNav(focusManager, keyboard),
-                                    )
-                                }
-                                TvIconButton(
-                                    icon = Icons.Rounded.Close,
-                                    contentDescription = "Close search",
-                                    compact = true,
-                                    onClick = {
-                                        searchQuery = ""
-                                        onSearchQueryChange("")
-                                        searchExpanded = false
-                                    },
-                                )
-                            }
-                        } else {
-                            Spacer(Modifier.weight(1f))
-                            TvIconButton(
-                                icon = Icons.Rounded.Search,
-                                contentDescription = "Search archive",
-                                compact = true,
-                                modifier = filterBarDownModifier,
-                                onClick = { searchExpanded = true },
-                            )
-                        }
+                        Spacer(Modifier.weight(1f))
+
                         TvSecondaryButton(
                             label = sort.label,
                             icon = Icons.AutoMirrored.Rounded.Sort,
@@ -748,449 +1108,6 @@ fun TvCinemaContent(
                     }
                 }
             }
-            Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(p.borderSubtle))
-
-            val renderChatDock: @Composable (Modifier) -> Unit = { panelModifier ->
-                val dockDialogs = remember(dialogs, dockSearch, dockFilter, selfUserId) {
-                    val q = dockSearch.trim().lowercase(Locale.US)
-                    dialogs.filter { d ->
-                        if (d.kind == "saved_messages" || d.kind == "saved" || (selfUserId != null && d.chatId == selfUserId)) {
-                            return@filter false
-                        }
-                        val matchesQuery = q.isEmpty() ||
-                            d.title.lowercase(Locale.US).contains(q) ||
-                            (d.username?.lowercase(Locale.US)?.contains(q) == true)
-                        val matchesType = when (dockFilter) {
-                            DockChatFilter.ALL -> true
-                            DockChatFilter.CHANNELS -> d.kind == "channel"
-                            DockChatFilter.CHATS -> d.kind == "user" || d.kind == "private"
-                            DockChatFilter.GROUPS -> d.kind == "group" || d.kind == "supergroup"
-                            DockChatFilter.BOTS -> d.kind == "bot"
-                            DockChatFilter.SAVED -> false
-                            DockChatFilter.CONTACTS -> d.kind == "contact" || d.kind == "user"
-                        }
-                        matchesQuery && matchesType
-                    }
-                }
-                val savedDialog = remember(dialogs, selfUserId) {
-                    dialogs.firstOrNull {
-                        it.kind == "saved_messages" || it.kind == "saved" || (selfUserId != null && it.chatId == selfUserId)
-                    }
-                }
-                val resolvedSavedChatId = savedDialog?.chatId ?: selfUserId
-
-                Column(
-                    modifier = panelModifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(p.bgSurface.copy(alpha = if (isCompact) 0.98f else 0.92f))
-                        .border(1.dp, p.borderSubtle, RoundedCornerShape(10.dp))
-                        .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    // Replicated Web Chat Dock Header (no close dock button inside dock; non-squishing compact controls)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Send,
-                                contentDescription = null,
-                                tint = p.accentBlue,
-                                modifier = Modifier.size(14.dp).rotate(-12f),
-                            )
-                            Text(
-                                text = "Telegram Chats",
-                                color = p.textPrimary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(p.accentDim.copy(alpha = 0.7f))
-                                    .border(1.dp, p.accent.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                            ) {
-                                Text(dialogs.size.toString(), color = p.accentBright, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                        val dockHeaderDownModifier = Modifier.onPreviewKeyEvent { ev ->
-                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown && !dockSearchExpanded) {
-                                firstChipFocus.tryTvFocus() || firstVisibleChatFocus.tryTvFocus() || selectedChatFocus.tryTvFocus()
-                            } else {
-                                false
-                            }
-                        }
-                        TvIconButton(
-                            icon = if (dockSearchExpanded) Icons.Rounded.Close else Icons.Rounded.Search,
-                            contentDescription = if (dockSearchExpanded) "Close chat search" else "Search chats",
-                            primary = dockSearchExpanded,
-                            compact = true,
-                            modifier = dockHeaderDownModifier,
-                            onClick = {
-                                if (dockSearchExpanded) {
-                                    dockSearch = ""
-                                    dockSearchExpanded = false
-                                } else {
-                                    dockSearchExpanded = true
-                                }
-                            },
-                        )
-                        TvIconButton(
-                            icon = Icons.Rounded.Refresh,
-                            contentDescription = "Refresh chats",
-                            compact = true,
-                            loading = loading,
-                            modifier = dockHeaderDownModifier,
-                            onClick = onRefresh,
-                        )
-                        if (isCompact) {
-                            TvIconButton(
-                                icon = Icons.Rounded.Close,
-                                contentDescription = "Close chats",
-                                compact = true,
-                                modifier = dockHeaderDownModifier,
-                                onClick = {
-                                    showChatDock = false
-                                    onToggleChatDock(false)
-                                },
-                            )
-                        }
-                    }
-
-                    // Expandable Emerald-bordered Search Pill (hidden by default, toggled by Search icon)
-                    AnimatedVisibility(visible = dockSearchExpanded) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(36.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(p.bgRoot.copy(alpha = 0.85f))
-                                .border(1.dp, p.accent, RoundedCornerShape(12.dp))
-                                .padding(horizontal = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(Icons.Rounded.Search, contentDescription = null, tint = p.textSecondary, modifier = Modifier.size(15.dp))
-                            Box(modifier = Modifier.weight(1f)) {
-                                if (dockSearch.isEmpty()) {
-                                    Text("Search chats, @user, or t.me link...", color = p.textMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                BasicTextField(
-                                    value = dockSearch,
-                                    onValueChange = {
-                                        dockSearch = it
-                                        onDockSearchChange(it)
-                                    },
-                                    singleLine = true,
-                                    textStyle = TextStyle(color = p.textPrimary, fontSize = 12.sp),
-                                    cursorBrush = SolidColor(p.accentBright),
-                                    modifier = Modifier.fillMaxWidth().dpadTextFieldNav(focusManager, keyboard),
-                                )
-                            }
-                            val clearInteraction = remember { MutableInteractionSource() }
-                            val clearFocused by clearInteraction.collectIsFocusedAsState()
-                            val clearPressed by clearInteraction.collectIsPressedAsState()
-                            Box(
-                                modifier = Modifier
-                                    .size(24.dp)
-                                    .zIndex(if (clearFocused) 1f else 0f)
-                                    .scale(if (clearPressed) TvTokens.PressScale else if (clearFocused) TvTokens.FocusScale else 1f)
-                                    .clip(RoundedCornerShape(TvTokens.ButtonRadiusSmall))
-                                    .border(
-                                        width = if (clearFocused) TvTokens.FocusRingWidth else 0.dp,
-                                        color = if (clearFocused) p.accentBright else Color.Transparent,
-                                        shape = RoundedCornerShape(TvTokens.ButtonRadiusSmall),
-                                    )
-                                    .clickable(interactionSource = clearInteraction, indication = null) {
-                                        dockSearch = ""
-                                        onDockSearchChange("")
-                                        dockSearchExpanded = false
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Close search",
-                                    tint = if (clearFocused) p.accentBright else p.textSecondary,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                            }
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusGroup()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 4.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        DockChatFilter.entries.forEachIndexed { chipIdx, f ->
-                            TvFocusPill(
-                                label = f.label,
-                                selected = dockFilter == f,
-                                modifier = Modifier
-                                    .then(if (chipIdx == 0) Modifier.focusRequester(firstChipFocus) else Modifier)
-                                    .onPreviewKeyEvent { ev ->
-                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown) {
-                                            firstVisibleChatFocus.tryTvFocus() || selectedChatFocus.tryTvFocus()
-                                        } else {
-                                            false
-                                        }
-                                    },
-                                onClick = {
-                                    dockFilter = f
-                                    onDockFilterChange(f)
-                                },
-                            )
-                        }
-                    }
-
-                    val showSavedInDock = dockFilter == DockChatFilter.ALL || dockFilter == DockChatFilter.SAVED
-                    val savedIsSelected = selectedChatId == null || (resolvedSavedChatId != null && selectedChatId == resolvedSavedChatId)
-                    val hasSelectedInDock = (showSavedInDock && savedIsSelected) || dockDialogs.any { it.chatId == selectedChatId }
-                    val firstVisibleLazyIdx by remember(dockListState) {
-                        derivedStateOf {
-                            dockListState.layoutInfo.visibleItemsInfo
-                                .firstOrNull { it.offset >= -it.size / 2 }
-                                ?.index ?: dockListState.firstVisibleItemIndex
-                        }
-                    }
-
-                    LazyColumn(
-                        state = dockListState,
-                        modifier = Modifier.weight(1f).fillMaxWidth().focusGroup(),
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        if (showSavedInDock) {
-                            item(key = "saved_messages") {
-                                val attachFocus = savedIsSelected || !hasSelectedInDock
-                                val attachFirstVisible = firstVisibleLazyIdx == 0
-                                TvSurfaceCard(
-                                    modifier = Modifier
-                                        .then(if (attachFocus) Modifier.focusRequester(selectedChatFocus) else Modifier)
-                                        .then(if (attachFirstVisible) Modifier.focusRequester(firstVisibleChatFocus) else Modifier)
-                                        .onPreviewKeyEvent { ev ->
-                                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight && !loading && filteredVideos.isNotEmpty()) {
-                                                focusDownFromFilterBar()
-                                            } else {
-                                                false
-                                            }
-                                        },
-                                    selected = savedIsSelected,
-                                    onClick = {
-                                        onSelectChat(resolvedSavedChatId, savedDialog?.title ?: "Saved Messages")
-                                        if (isCompact) {
-                                            showChatDock = false
-                                            onToggleChatDock(false)
-                                        }
-                                    },
-                                    cornerRadius = TvTokens.CardRadiusSmall,
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 8.dp, vertical = 2.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(26.dp)
-                                                .clip(CircleShape)
-                                                .background(p.bgRoot.copy(alpha = 0.85f))
-                                                .border(1.dp, p.accentBlue.copy(alpha = 0.45f), CircleShape),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Icon(Icons.Rounded.Bookmark, contentDescription = null, tint = p.accentBlue, modifier = Modifier.size(13.dp))
-                                        }
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                Text("Saved Messages (Personal Cloud)", color = p.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                                                Icon(Icons.Rounded.PushPin, contentDescription = null, tint = p.textSecondary, modifier = Modifier.size(11.dp))
-                                            }
-                                            Text(savedDialog?.username?.let { "@$it" } ?: "Personal Cloud", color = p.textSecondary, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                                        }
-                                        if (savedIsSelected) {
-                                            Icon(Icons.Rounded.Check, contentDescription = null, tint = p.textPrimary, modifier = Modifier.size(14.dp))
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        itemsIndexed(dockDialogs, key = { _, it -> it.chatId }) { idx, dlg ->
-                            val hasUnread = dlg.unreadCount > 0
-                            val isSelected = selectedChatId == dlg.chatId
-                            val attachFocus = isSelected || (!hasSelectedInDock && !showSavedInDock && idx == 0)
-                            val lazyIdx = idx + if (showSavedInDock) 1 else 0
-                            val attachFirstVisible = lazyIdx == firstVisibleLazyIdx
-                            val avatarLabel = remember(dlg.title, dlg.kind) {
-                                if (dlg.kind == "channel" || dlg.kind == "group") "#"
-                                else dlg.title.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "C"
-                            }
-                            val interaction = remember { MutableInteractionSource() }
-                            val focused by interaction.collectIsFocusedAsState()
-                            val pressed by interaction.collectIsPressedAsState()
-                            val rowScale by animateFloatAsState(
-                                targetValue = when {
-                                    pressed -> TvTokens.PressScale
-                                    focused -> TvTokens.FocusScale
-                                    else -> 1f
-                                },
-                                label = "dockDialogRowScale",
-                            )
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .then(if (attachFocus) Modifier.focusRequester(selectedChatFocus) else Modifier)
-                                    .then(if (attachFirstVisible) Modifier.focusRequester(firstVisibleChatFocus) else Modifier)
-                                    .zIndex(if (focused) 1f else 0f)
-                                    .scale(rowScale)
-                                    .clip(RoundedCornerShape(TvTokens.CardRadiusSmall))
-                                    .background(
-                                        when {
-                                            focused -> p.accent.copy(alpha = if (p.isDark) 0.28f else 0.18f)
-                                            isSelected && p.isDark -> p.accentDim
-                                            isSelected -> p.bgSurfaceAlt
-                                            hasUnread -> p.bgSurface
-                                            else -> Color.Transparent
-                                        },
-                                    )
-                                    .border(
-                                        width = if (focused) 2.5.dp else if (isSelected) 1.5.dp else if (hasUnread) 1.dp else 0.dp,
-                                        color = when {
-                                            focused -> p.accentBright
-                                            isSelected -> p.accent
-                                            hasUnread -> p.borderSubtle
-                                            else -> Color.Transparent
-                                        },
-                                        shape = RoundedCornerShape(TvTokens.CardRadiusSmall),
-                                    )
-                                    .onPreviewKeyEvent { ev ->
-                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight && !loading && filteredVideos.isNotEmpty()) {
-                                            focusDownFromFilterBar()
-                                        } else {
-                                            false
-                                        }
-                                    }
-                                    .clickable(interactionSource = interaction, indication = null) {
-                                        onSelectChat(dlg.chatId, dlg.title)
-                                        if (isCompact) {
-                                            showChatDock = false
-                                            onToggleChatDock(false)
-                                        }
-                                    },
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                if (hasUnread) {
-                                    Box(
-                                        modifier = Modifier
-                                            .width(3.dp)
-                                            .height(28.dp)
-                                            .background(p.accentBlue),
-                                    )
-                                }
-                                Row(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .padding(horizontal = if (hasUnread) 7.dp else 8.dp, vertical = 2.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    val chatPhoto = chatPhotoProvider(dlg.chatId)
-                                    Box(
-                                        modifier = Modifier
-                                            .size(26.dp)
-                                            .clip(CircleShape)
-                                            .background(p.bgSurfaceAlt)
-                                            .border(1.dp, p.borderSubtle, CircleShape),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        if (chatPhoto != null) {
-                                            Image(
-                                                bitmap = chatPhoto,
-                                                contentDescription = dlg.title,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier.fillMaxSize(),
-                                            )
-                                        } else {
-                                            Text(avatarLabel, color = p.accentBright, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                        }
-                                    }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            if (hasUnread) {
-                                                Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(p.accentBlue))
-                                            }
-                                            Text(
-                                                text = dlg.title,
-                                                color = p.textPrimary,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false),
-                                            )
-                                            if (dlg.kind == "bot") {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .clip(RoundedCornerShape(4.dp))
-                                                        .border(1.dp, p.accentBlue.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
-                                                        .padding(horizontal = 4.dp, vertical = 1.dp),
-                                                ) {
-                                                    Text("BOT", color = p.accentBlue, fontSize = 8.sp, fontWeight = FontWeight.Bold)
-                                                }
-                                            }
-                                            if (dlg.isForum) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .clip(RoundedCornerShape(4.dp))
-                                                        .border(1.dp, p.accent.copy(alpha = 0.7f), RoundedCornerShape(4.dp))
-                                                        .padding(horizontal = 4.dp, vertical = 1.dp),
-                                                ) {
-                                                    Text("FORUM", color = p.accentBright, fontSize = 8.sp, fontWeight = FontWeight.Bold)
-                                                }
-                                            }
-                                        }
-                                        Text(
-                                            text = dlg.username?.let { "@$it" } ?: dlg.kind,
-                                            color = p.textMuted,
-                                            fontSize = 11.sp,
-                                            fontFamily = FontFamily.Monospace,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    if (hasUnread) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(999.dp))
-                                                .background(p.accentBlue)
-                                                .padding(horizontal = 7.dp, vertical = 1.dp),
-                                        ) {
-                                            Text(dlg.unreadCount.toString(), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
 
             val renderMediaBody: @Composable (Dp) -> Unit = { mediaWidth ->
                 val sidebarWidth = (mediaWidth * 0.19f).coerceIn(190.dp, 260.dp)
@@ -1199,7 +1116,8 @@ fun TvCinemaContent(
                 } else {
                     adaptiveGridCols((mediaWidth - sidebarWidth - 14.dp).coerceAtLeast(320.dp), viewMode)
                 }
-                Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    renderLibraryHeader()
                     if (showTopicPicker) {
                         TvTopicSelectorPane(
                             topics = topics,
@@ -1489,16 +1407,24 @@ fun TvCinemaContent(
             } else {
                 Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     AnimatedVisibility(visible = showChatDock) {
-                        val dockWidth = (this@BoxWithConstraints.maxWidth * 0.19f).coerceIn(295.dp, 320.dp)
-                        renderChatDock(
-                            Modifier
-                                .width(dockWidth)
-                                .fillMaxHeight()
-                                .padding(start = 12.dp, top = 12.dp, bottom = 12.dp),
-                        )
+                        val dockWidth = (this@BoxWithConstraints.maxWidth * 0.21f).coerceIn(250.dp, 300.dp)
+                        Row(modifier = Modifier.width(dockWidth).fillMaxHeight()) {
+                            renderChatDock(
+                                Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight(),
+                            )
+                            Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(p.borderSubtle))
+                        }
                     }
 
-                    BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxHeight().padding(14.dp)) {
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .background(p.bgRoot)
+                            .padding(horizontal = 20.dp, vertical = 16.dp),
+                    ) {
                         renderMediaBody(maxWidth)
                     }
                 }
@@ -1605,39 +1531,130 @@ private fun CinemaCardsArea(
                     video.height > 0 -> "${video.height}p"
                     else -> null
                 }
+                val dateLabel = remember(video.dateEpoch) {
+                    if (video.dateEpoch > 0L) {
+                        SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(video.dateEpoch * 1000L))
+                    } else null
+                }
                 val meta = listOfNotNull(
-                    video.episodeInfo?.let { "S%02d E%02d".format(it.season, it.episode) },
-                    quality, if (video.sizeBytes > 0) TvFormatters.formatBytes(video.sizeBytes) else null,
+                    video.episodeInfo?.let { "S%02dE%02d".format(it.season, it.episode) } ?: dateLabel,
+                    quality,
+                    if (video.sizeBytes > 0) TvFormatters.formatBytes(video.sizeBytes) else null,
                 ).joinToString(" · ")
-                TvSurfaceCard(
-                    modifier = Modifier.fillMaxWidth()
+                val cardInteraction = remember { MutableInteractionSource() }
+                val cardFocused by cardInteraction.collectIsFocusedAsState()
+                val cardPressed by cardInteraction.collectIsPressedAsState()
+                val cardScale by animateFloatAsState(
+                    targetValue = when {
+                        cardPressed -> TvTokens.PressScale
+                        cardFocused -> TvTokens.FocusScale
+                        else -> 1f
+                    },
+                    label = "libraryCardScale",
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
                         .then(if (first == video.mediaKey) Modifier.focusRequester(firstPlayFocusRequester) else Modifier)
                         .then(if (anchor == video.mediaKey) Modifier.focusRequester(restoreFocusRequester) else Modifier)
+                        .zIndex(if (cardFocused) 1f else 0f)
+                        .scale(cardScale)
                         .onFocusChanged { if (it.isFocused) anchor = video.mediaKey }
                         .onPreviewKeyEvent { event ->
                             if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionLeft &&
                                 index % columns == 0 && leftDockFocusRequester != null) {
                                 leftDockFocusRequester.tryTvFocus()
                             } else false
+                        }
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(interactionSource = cardInteraction, indication = null) {
+                            anchor = video.mediaKey
+                            detail = video.mediaKey
                         },
-                    onClick = { anchor = video.mediaKey; detail = video.mediaKey },
-                    quickPlay = {
-                        anchor = video.mediaKey
-                        restoreAfterPlay = true
-                        onPlay(video, watch?.positionMs?.takeIf { it > 0L && (duration <= 0L || it < duration) } ?: 0L)
-                    },
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Column(Modifier.fillMaxWidth()) {
-                        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
-                            TvThumbBox(if (video.hasThumb) thumbProvider(video.chatId, video.messageId) else null, Modifier.fillMaxSize())
-                            if (video.durationSecs > 0) TvBadge(TvFormatters.formatDurationSecs(video.durationSecs),
-                                Color.Black.copy(alpha = 0.8f), Color.White, Modifier.align(Alignment.BottomEnd).padding(8.dp))
-                            if (fraction > 0f) Box(Modifier.align(Alignment.BottomStart).fillMaxWidth(fraction).height(4.dp).background(p.accent))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(16f / 9f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .border(
+                                width = if (cardFocused) 2.5.dp else 0.dp,
+                                color = if (cardFocused) p.accentBright else Color.Transparent,
+                                shape = RoundedCornerShape(10.dp),
+                            ),
+                    ) {
+                        TvThumbBox(
+                            if (video.hasThumb) thumbProvider(video.chatId, video.messageId) else null,
+                            Modifier.fillMaxSize(),
+                        )
+                        if (video.durationSecs > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(8.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color.Black.copy(alpha = 0.78f))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = TvFormatters.formatDurationSecs(video.durationSecs),
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
                         }
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            Text(video.title, color = p.textPrimary, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
-                            Text(meta.ifBlank { "Video" }, color = p.textSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (fraction > 0f) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .fillMaxWidth()
+                                    .height(3.dp)
+                                    .background(Color.Black.copy(alpha = 0.45f)),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(fraction)
+                                        .fillMaxHeight()
+                                        .background(p.accent),
+                                )
+                            }
                         }
+                    }
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 1.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = video.title,
+                                color = p.textPrimary,
+                                fontSize = 14.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "···",
+                                color = p.textMuted,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(start = 6.dp),
+                            )
+                        }
+                        Text(
+                            text = meta.ifBlank { "Video" },
+                            color = p.textMuted,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }
@@ -1729,12 +1746,12 @@ private fun buildMovieYearGroups(videos: List<TvMediaItem>): List<CinemaYearGrou
 
 private fun adaptiveGridCols(availableWidth: Dp, mode: TvCinemaViewMode): Int {
     val minWidth = when (mode) {
-        TvCinemaViewMode.LARGE -> 310.dp
-        TvCinemaViewMode.STANDARD -> 246.dp
-        TvCinemaViewMode.COMPACT -> 202.dp
+        TvCinemaViewMode.LARGE -> 280.dp
+        TvCinemaViewMode.STANDARD -> 220.dp
+        TvCinemaViewMode.COMPACT -> 190.dp
     }
     val gap = TvTokens.CardGap
-    return ((availableWidth - 12.dp + gap) / (minWidth + gap)).toInt().coerceIn(1, 7)
+    return ((availableWidth - 12.dp + gap) / (minWidth + gap)).toInt().coerceIn(1, 6)
 }
 
 @Composable

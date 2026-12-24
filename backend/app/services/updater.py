@@ -66,7 +66,7 @@ def get_update_preferences() -> Dict[str, bool]:
             raw = json.loads(p.read_text(encoding="utf-8"))
             return {
                 "include_minor": bool(raw.get("include_minor", False)),
-                "include_beta": bool(raw.get("include_beta", False)),
+                "include_beta": False,
             }
         except Exception:
             pass
@@ -82,8 +82,8 @@ def set_update_preferences(
     prefs = get_update_preferences()
     if include_minor is not None:
         prefs["include_minor"] = bool(include_minor)
-    if include_beta is not None:
-        prefs["include_beta"] = bool(include_beta)
+    # Beta channel is removed; keep key false for backwards compatibility.
+    prefs["include_beta"] = False
     p = _prefs_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(prefs, indent=2), encoding="utf-8")
@@ -156,13 +156,13 @@ def is_release_eligible(
     include_minor: bool = False,
     include_beta: bool = False,
 ) -> bool:
-    """Applies channel policy: major-only stable by default, optional minor and beta."""
+    """Applies channel policy: major-only stable by default, optional minor (beta disabled)."""
     if not latest:
         return False
     l_core, l_stable_flag, _ = parse_semver(latest)
     c_core, _, _ = parse_semver(current)
     effective_prerelease = bool(is_prerelease or l_stable_flag == 0)
-    if effective_prerelease and not include_beta:
+    if effective_prerelease:
         return False
     if not is_newer_version(latest, current):
         return False
@@ -425,7 +425,8 @@ async def check_for_update(
     """Checks GitHub Releases for a newer version, using a 5-minute TTL cache."""
     prefs = get_update_preferences()
     eff_minor = prefs["include_minor"] if include_minor is None else bool(include_minor)
-    eff_beta = prefs["include_beta"] if include_beta is None else bool(include_beta)
+    # Beta channel is removed; silently treat any caller request as stable.
+    eff_beta = False
     cache_key = (eff_minor, eff_beta)
 
     now = time.monotonic()
@@ -441,11 +442,7 @@ async def check_for_update(
     platform_name = detect_platform()
     arch = detect_arch()
     docker_env = is_docker()
-    api_url = (
-        f"https://api.github.com/repos/{config.GITHUB_REPO}/releases?per_page=15"
-        if eff_beta
-        else f"https://api.github.com/repos/{config.GITHUB_REPO}/releases/latest"
-    )
+    api_url = f"https://api.github.com/repos/{config.GITHUB_REPO}/releases/latest"
 
     headers = {
         "Accept": "application/vnd.github+json",
@@ -1113,7 +1110,7 @@ async def install_update(
     info = await check_for_update(
         force=True,
         include_minor=include_minor,
-        include_beta=include_beta,
+        include_beta=False,
     )
     if not info.get("update_available"):
         return {

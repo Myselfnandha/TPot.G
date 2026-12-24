@@ -308,7 +308,7 @@ jobs:
         run: |
           set -euo pipefail
           PRERELEASE_FLAG=""
-          if [[ "${TAG}" == *-beta* ]] || [[ "${TAG}" == *-rc* ]] || [[ "${TAG}" == v0.* ]] || [[ "${TAG}" == desktop-v0.* ]]; then
+          if [[ "${TAG}" == v0.* ]] || [[ "${TAG}" == desktop-v0.* ]]; then
             PRERELEASE_FLAG="--prerelease"
           fi
           if ! gh release view "${TAG}" >/dev/null 2>&1; then

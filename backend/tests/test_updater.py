@@ -154,7 +154,7 @@ def test_release_channel_eligibility():
     assert updater.is_release_eligible("v1.2.0", "1.1.0", is_prerelease=False, include_minor=False, include_beta=False) is False
     assert updater.is_release_eligible("v1.2.0", "1.1.0", is_prerelease=False, include_minor=True, include_beta=False) is True
     assert updater.is_release_eligible("v2.0.0-beta.1", "1.1.0", is_prerelease=True, include_minor=False, include_beta=False) is False
-    assert updater.is_release_eligible("v2.0.0-beta.1", "1.1.0", is_prerelease=True, include_minor=False, include_beta=True) is True
+    assert updater.is_release_eligible("v2.0.0-beta.1", "1.1.0", is_prerelease=True, include_minor=False, include_beta=True) is False
 
 
 @pytest.mark.asyncio
@@ -854,7 +854,7 @@ async def test_install_update_forwards_include_minor_and_beta(monkeypatch):
 
     res = await updater.install_update(include_minor=True, include_beta=True)
     assert res["status"] == "installed"
-    mock_check.assert_awaited_once_with(force=True, include_minor=True, include_beta=True)
+    mock_check.assert_awaited_once_with(force=True, include_minor=True, include_beta=False)
     mock_git.assert_called_once_with(latest_version="12.2.2")
 
 
@@ -916,11 +916,11 @@ def test_system_update_install_route_forwards_body_and_query(monkeypatch):
 
     r_query = client.post("/api/system/update/install?include_minor=false&include_beta=true")
     assert r_query.status_code == 200
-    mock_install.assert_awaited_with(include_minor=False, include_beta=True)
+    mock_install.assert_awaited_with(include_minor=False, include_beta=False)
 
     r_empty = client.post("/api/system/update/install")
     assert r_empty.status_code == 200
-    mock_install.assert_awaited_with(include_minor=None, include_beta=None)
+    mock_install.assert_awaited_with(include_minor=None, include_beta=False)
 
 
 def test_install_source_git_already_at_latest_commit_newer_release(monkeypatch, tmp_path):

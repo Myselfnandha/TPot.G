@@ -34,6 +34,11 @@ enum class TPotThemeMode(
         key = "clean_daylight",
         displayName = "Light",
         subtitle = "High-clarity slate · Emerald & sky accents",
+    ),
+    TEAL_LIBRARY(
+        key = "teal_library",
+        displayName = "Teal Library",
+        subtitle = "Pure white canvas · Mint sidebar & teal accents",
     );
 
     companion object {
@@ -145,11 +150,32 @@ private val LightPalette = TPotPalette(
     ambientGlowSecondary = Color(0x080EA5E9),
 )
 
+private val TealLibraryPalette = TPotPalette(
+    isDark = false,
+    bgRoot = Color(0xFFFFFFFF),
+    bgSurface = Color(0xFFF2F8F6),
+    bgSurfaceAlt = Color(0xFFE0F2EF),
+    borderSubtle = Color(0xFFE3ECE9),
+    accent = Color(0xFF0D7C72),
+    accentBright = Color(0xFF0A665E),
+    accentDim = Color(0xFFDDF0EC),
+    accentBlue = Color(0xFF0284C7),
+    accentAmber = Color(0xFFD97706),
+    danger = Color(0xFFDC2626),
+    textPrimary = Color(0xFF111827),
+    textSecondary = Color(0xFF4B5563),
+    textMuted = Color(0xFF6B7280),
+    onAccent = Color(0xFFFFFFFF),
+    ambientGlow = Color(0x140D7C72),
+    ambientGlowSecondary = Color(0x0A14B8A6),
+)
+
 fun paletteFor(mode: TPotThemeMode): TPotPalette = when (mode) {
     TPotThemeMode.CYBER_EMERALD -> CyberEmeraldPalette
     TPotThemeMode.CRIMSON_NEON -> CrimsonNeonPalette
     TPotThemeMode.DARK -> DarkPalette
     TPotThemeMode.LIGHT -> LightPalette
+    TPotThemeMode.TEAL_LIBRARY -> TealLibraryPalette
 }
 
 fun isDaytimeNow(hourOfDay: Int = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)): Boolean =
