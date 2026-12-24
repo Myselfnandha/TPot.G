@@ -857,18 +857,8 @@ pub fn build_router(app_state: Arc<AppState>) -> Router {
         .with_state(app_state)
 }
 
-fn format_bind_error(addr: &str, err: &std::io::Error) -> String {
-    if err.kind() == std::io::ErrorKind::AddrInUse {
-        format!(
-            "tg-rust-core cannot bind to {addr}: address already in use (another tg-rust-core instance may already be listening)"
-        )
-    } else {
-        format!("tg-rust-core failed to bind to {addr}: {err}")
-    }
-}
-
 #[tokio::main]
-async fn main() -> std::process::ExitCode {
+async fn main() {
     tracing_subscriber::fmt::init();
 
     let auth_token_raw = std::env::var("TG_RUST_CORE_AUTH_TOKEN")
@@ -886,19 +876,14 @@ async fn main() -> std::process::ExitCode {
         .and_then(|v| v.trim().parse::<u16>().ok())
         .unwrap_or(8099);
     let addr = format!("127.0.0.1:{port}");
-    let listener = match tokio::net::TcpListener::bind(&addr).await {
-        Ok(listener) => listener,
-        Err(err) => {
-            tracing::error!("{}", format_bind_error(&addr, &err));
-            return std::process::ExitCode::FAILURE;
-        }
-    };
+    let listener = tokio::net::TcpListener::bind(&addr)
+        .await
+        .expect("Failed to bind tg-rust-core listener");
     println!("tg-rust-core running on http://{addr}");
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await
         .expect("Server failure");
-    std::process::ExitCode::SUCCESS
 }
 
 async fn shutdown_signal() {
@@ -1004,20 +989,5 @@ mod tests {
         assert_eq!(unreg.0["success"], true);
         let _router = build_router(state);
         assert_eq!(Method::POST.as_str(), "POST");
-    }
-
-    #[test]
-    fn test_format_bind_error() {
-        let addr_in_use = std::io::Error::new(std::io::ErrorKind::AddrInUse, "in use");
-        let msg = format_bind_error("127.0.0.1:8099", &addr_in_use);
-        assert!(msg.contains("127.0.0.1:8099"));
-        assert!(msg.contains("already in use"));
-        assert!(msg.contains("another tg-rust-core instance"));
-
-        let perm_denied = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied");
-        let msg = format_bind_error("127.0.0.1:8099", &perm_denied);
-        assert!(msg.contains("failed to bind to 127.0.0.1:8099"));
-        assert!(msg.contains("denied"));
-        assert!(!msg.contains("another tg-rust-core instance"));
     }
 }

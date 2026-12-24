@@ -129,10 +129,8 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
-import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
-import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.ui.CaptionStyleCompat
@@ -277,19 +275,7 @@ fun TvPlayerScreen(
         val savedSubEnabled = tvPrefs.getBoolean("subtitle_enabled", !savedSubLabel.equals("Off", ignoreCase = true))
         val savedSubCodes = resolvePrefLangCodes(savedSubLabel)
 
-        val renderersFactory = DefaultRenderersFactory(context)
-            .setEnableDecoderFallback(true)
-            .setMediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
-                val decoders = MediaCodecSelector.DEFAULT.getDecoderInfos(
-                    mimeType,
-                    requiresSecureDecoder,
-                    requiresTunnelingDecoder,
-                )
-                val filtered = decoders.filterNot { it.name.equals("c2.goldfish.hevc.decoder", ignoreCase = true) }
-                filtered.ifEmpty { decoders }
-            }
-
-        ExoPlayer.Builder(context, renderersFactory)
+        ExoPlayer.Builder(context)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory, extractorsFactory))
             .build()
@@ -433,7 +419,7 @@ fun TvPlayerScreen(
                         decoderFallbackEnabled = true,
                     ),
                 )
-                playbackError = formatPlaybackError(error)
+                playbackError = error.localizedMessage ?: "Playback failed (${error.errorCodeName})"
                 hudVisible = true
             }
         }
@@ -1780,67 +1766,6 @@ private fun buildSanitizedPlaybackMeta(
         }
         put("is_hevc", isHevc)
         put("resolution", resolutionBucket(selectedVideoFormat?.height ?: 0, lower))
-    }
-}
-
-private fun formatPlaybackError(error: PlaybackException): String {
-    val raw = buildString {
-        append(error.message.orEmpty())
-        val causeMsg = error.cause?.message
-        if (!causeMsg.isNullOrBlank()) {
-            append(' ')
-            append(causeMsg)
-        }
-    }
-    val lower = raw.lowercase(Locale.ROOT)
-    val isHevc = "video/hevc" in lower || "hevc" in lower || "hvc1" in lower || "hev1" in lower
-    val isHevcMain10 = "hvc1.2." in lower || "hev1.2." in lower
-    val isDecoderError = error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
-        error.errorCode == PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED ||
-        error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
-        error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES ||
-        error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ||
-        "no_exceeds_capabilities" in lower ||
-        "no_unsupported_type" in lower ||
-        "decoder_init_failed" in lower ||
-        "decoding_failed" in lower ||
-        "mediacodecvideorenderer" in lower ||
-        "setsurface()" in lower ||
-        "currently at released state" in lower ||
-        "flush() is valid only" in lower
-
-    if (isDecoderError) {
-        val resLabel = when {
-            "3840, 2160" in lower || "3840x2160" in lower || "2160p" in lower -> " 4K"
-            "1920, 1080" in lower || "1920x1080" in lower || "1080p" in lower -> " 1080p"
-            else -> ""
-        }
-        return when {
-            isHevc && isHevcMain10 ->
-                "This device's decoder doesn't support 10-bit HEVC$resLabel — try Open in VLC"
-            isHevc ->
-                "This device's decoder doesn't support this HEVC$resLabel video — try Open in VLC"
-            "no_exceeds_capabilities" in lower ||
-                error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES ->
-                "This video exceeds this device's decoder capabilities — try Open in VLC"
-            "no_unsupported_type" in lower ||
-                error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ->
-                "This video format isn't supported by this device's decoder — try Open in VLC"
-            else ->
-                "Video decoder failed to play this stream — try Open in VLC"
-        }
-    }
-
-    val safeMessage = error.localizedMessage?.takeIf {
-        it.isNotBlank() && "Format(" !in it && "MediaCodec" !in it
-    }
-    return when (error.errorCode) {
-        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
-        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
-            "Network error while streaming — check your connection and try again"
-        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
-            "Stream server returned an error — try again or Open in VLC"
-        else -> safeMessage ?: "Playback failed (${error.errorCodeName})"
     }
 }
 

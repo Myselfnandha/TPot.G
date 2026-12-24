@@ -11,14 +11,8 @@ from app.telegram_client import sender_pool
 from app.services.rate_governor import rate_governor
 from app.services.stream_buffer import stream_buffer, StreamSlidingBuffer
 from app.services.stream_cache import stream_cache_service
-from app.services.rust_bridge import RustStreamCancelledError
 
 logger = logging.getLogger("stream_engine")
-
-try:
-    from app.services.network_monitor import network_monitor
-except Exception:
-    network_monitor = None
 
 FILE_REF_ERRORS = (
     getattr(errors, "FileReferenceExpiredError", Exception),
@@ -197,43 +191,6 @@ class StreamEngine:
         self._rust_media_epochs: Dict[Tuple[str, str, str, int, str], int] = {}
         self._worker_loc_cache: Dict[Tuple[Any, ...], Tuple[Any, float]] = {}
         self._worker_latency_ewma: Dict[int, float] = {}
-        self._file_dc_cache: Dict[Tuple[Any, ...], Tuple[int, float]] = {}
-
-    def _get_cached_dc_id(self, media_key: Tuple[Any, ...], doc_id: Optional[int] = None) -> Optional[int]:
-        now_mono = time.monotonic()
-        for key in (media_key, ("doc", int(doc_id)) if doc_id else None):
-            if key is None:
-                continue
-            entry = self._file_dc_cache.get(key)
-            if entry is not None:
-                cached_dc, expires_at = entry
-                if expires_at > now_mono and isinstance(cached_dc, int) and cached_dc > 0:
-                    return cached_dc
-                self._file_dc_cache.pop(key, None)
-        return None
-
-    def _set_cached_dc_id(
-        self,
-        media_key: Tuple[Any, ...],
-        dc_id: Optional[int],
-        doc_id: Optional[int] = None,
-        ttl: float = 3600.0,
-    ) -> None:
-        if not dc_id:
-            return
-        try:
-            dc_int = int(dc_id)
-        except (TypeError, ValueError):
-            return
-        if dc_int <= 0:
-            return
-        now_mono = time.monotonic()
-        if len(self._file_dc_cache) > 4096:
-            self._file_dc_cache = {k: v for k, v in self._file_dc_cache.items() if v[1] > now_mono}
-        expires_at = now_mono + max(1.0, float(ttl))
-        self._file_dc_cache[media_key] = (dc_int, expires_at)
-        if doc_id:
-            self._file_dc_cache[("doc", int(doc_id))] = (dc_int, expires_at)
 
     def _get_chunk_lock(self) -> asyncio.Lock:
         if self._chunk_lock is None:
@@ -615,14 +572,7 @@ class StreamEngine:
         except Exception:
             file_info = None
         file_loc = getattr(file_info, "location", None)
-        doc_id_hint = getattr(file_loc, "id", None) or getattr(
-            getattr(getattr(message, "media", None), "document", None), "id", None
-        )
-        cached_dc = self._get_cached_dc_id(media_key, doc_id=doc_id_hint)
-        info_dc = getattr(file_info, "dc_id", None)
-        dc_id = cached_dc or info_dc or getattr(getattr(client, "session", None), "dc_id", 5)
-        if info_dc and not cached_dc:
-            self._set_cached_dc_id(media_key, info_dc, doc_id=doc_id_hint)
+        dc_id = getattr(file_info, "dc_id", None) or getattr(getattr(client, "session", None), "dc_id", 5)
 
         active_clients = []
         if t_uid is not None:
@@ -729,23 +679,7 @@ class StreamEngine:
             is_head_chunk: bool = False,
             task_obj: Optional[ChunkTask] = None
         ) -> bytes:
-            nonlocal file_loc, message, active_clients, dc_id
-
-            # RC-010: Network-aware chunk download. When the carrier is down,
-            # wait for NetworkMonitor to restore connectivity instead of failing
-            # immediately (which would create stream gaps / VLC decode errors).
-            if network_monitor is not None and not network_monitor.is_online:
-                wait_deadline = time.monotonic() + 30.0
-                while not network_monitor.is_online and time.monotonic() < wait_deadline:
-                    if stop_event.is_set() or gen_stop_event.is_set():
-                        raise asyncio.CancelledError("Stream aborted during network outage")
-                    await asyncio.sleep(0.5)
-                if not network_monitor.is_online:
-                    logger.warning(
-                        f"STREAM [{clean_name}] Network still down after 30s wait; "
-                        f"proceeding with chunk fetch at {target_offset:,} anyway."
-                    )
-
+            nonlocal file_loc, message, active_clients
             if (stop_event.is_set() or gen_stop_event.is_set()) and not is_head_chunk:
                 is_cand = self.seek_episode_manager.is_candidate_window(norm_cid, message_id, target_offset, target_size, tenant_id=str(tenant_id or "default"))
                 is_retained = stream_buffer.is_chunk_retained(norm_cid, message_id, target_offset, tenant_id=t_uid)
@@ -914,7 +848,7 @@ class StreamEngine:
                                 f"STREAM [{clean_name}] Aborting superseded chunk at {target_offset:,} "
                                 f"(Rust 409 Conflict, gen={seek_generation}): {r_err}"
                             )
-                            raise RustStreamCancelledError(f"Stream chunk superseded by newer seek: {r_err}") from r_err
+                            raise asyncio.CancelledError(f"Stream chunk superseded by newer seek: {r_err}")
                         except Exception as r_err:
                             t_rust_fail_ms = (time.monotonic() - t_wire_start) * 1000.0
                             if task_obj and hasattr(task_obj, "metrics"):
@@ -953,7 +887,7 @@ class StreamEngine:
             req = GetFileRequest(target_loc, offset=target_offset, limit=target_size)
 
             file_ref_attempts = 0
-            for attempt in range(4):
+            for attempt in range(6):
                 if (stop_event.is_set() or gen_stop_event.is_set()) and not is_head_chunk and not stream_buffer.is_chunk_retained(norm_cid, message_id, target_offset, tenant_id=t_uid):
                     raise asyncio.CancelledError("Stream aborted by seek")
                 try:
@@ -1002,17 +936,6 @@ class StreamEngine:
                         f"{len(data):,}B in {c_dt:.2f}s ({c_speed:.1f} MB/s) from DC {dc_id} (Telethon fallback)"
                     )
                     return data
-
-                except getattr(errors, "FileMigrateError", ()) as fm_err:
-                    new_dc = getattr(fm_err, "new_dc", None)
-                    if new_dc and int(new_dc) > 0 and int(new_dc) != int(dc_id or 0):
-                        logger.info(
-                            f"STREAM [{clean_name}] File migrated DC {dc_id} -> DC {int(new_dc)}; caching route."
-                        )
-                        dc_id = int(new_dc)
-                        self._set_cached_dc_id(media_key, dc_id, doc_id=doc_id or doc_id_hint)
-                        continue
-                    raise
 
                 except (getattr(errors, "ChannelPrivateError", Exception),
                         getattr(errors, "ChatAdminRequiredError", Exception),
@@ -1151,8 +1074,8 @@ class StreamEngine:
                             active_clients = [client]
                         continue
                     err_str = f"{type(fe).__name__}: {fe}" if str(fe) else type(fe).__name__
-                    if attempt >= 3:
-                        logger.warning(f"STREAM [{clean_name}] Chunk at {target_offset:,} failed (attempt {attempt+1}/4): {err_str}")
+                    if attempt >= 5:
+                        logger.warning(f"STREAM [{clean_name}] Chunk at {target_offset:,} failed (attempt {attempt+1}): {err_str}")
                         raise
                     else:
                         logger.debug(f"STREAM [{clean_name}] Chunk at {target_offset:,} retry {attempt+1}: {err_str}")
@@ -1160,7 +1083,7 @@ class StreamEngine:
                         raise asyncio.CancelledError("Stream aborted")
                     await asyncio.sleep(0.4)
 
-            raise RuntimeError(f"STREAM [{clean_name}] Chunk at {target_offset:,} failed after 4 attempts")
+            raise RuntimeError(f"STREAM [{clean_name}] Chunk at {target_offset:,} failed after 6 attempts")
 
         async def fetch_one_chunk(c_idx: int, worker_client: Any = None, is_emergency: bool = False):
             nonlocal file_loc, message, active_clients
@@ -1252,11 +1175,6 @@ class StreamEngine:
                                 wire_fut.cancel()
                             else:
                                 wire_fut.set_exception(e)
-                                if isinstance(e, RustStreamCancelledError):
-                                    # Mark retrieved so unawaited/shielded futures never emit
-                                    # "Future exception was never retrieved", while preserving
-                                    # the exception for active subscribers awaiting wire_fut.
-                                    wire_fut.exception()
                     finally:
                         async with lock:
                             if self._chunk_task_registry.get(chunk_key) is task_obj:
@@ -1308,9 +1226,6 @@ class StreamEngine:
                             f"STREAM [{clean_name}] Soft-cancelling reader {request_id} on chunk at {c_offset:,}: "
                             f"Wire task preserved for episode {episode.episode_id}"
                         )
-                raise
-            except RustStreamCancelledError:
-                task_obj.subscribers.discard(request_id)
                 raise
             except Exception as fut_err:
                 if stop_event.is_set() or gen_stop_event.is_set():
@@ -1605,10 +1520,6 @@ class StreamEngine:
                                         wire_speed_mb_s = 0.6 * wire_speed_mb_s + 0.4 * measured_speed
                                         wire_bytes_window = 0
                                         last_wire_calc_time = now_w
-                                except RustStreamCancelledError as r_err:
-                                    stop_event.set()
-                                    await queue.put(ConnectionResetError(str(r_err)))
-                                    break
                                 except asyncio.CancelledError:
                                     if c_idx in buffered or stop_event.is_set():
                                         continue
@@ -1620,10 +1531,6 @@ class StreamEngine:
                                         continue
                                     chunk_retries[c_idx] += 1
                                     if chunk_retries[c_idx] >= 6:
-                                        logger.error(
-                                            f"STREAM [{clean_name}] Chunk {c_idx} permanently failed after {chunk_retries[c_idx]} retries (cancelled). "
-                                            f"Terminating stream to preserve byte offsets."
-                                        )
                                         stop_event.set()
                                         break
                                     await asyncio.sleep(0.1)
@@ -1639,8 +1546,7 @@ class StreamEngine:
                                     chunk_retries[c_idx] += 1
                                     if chunk_retries[c_idx] >= 6:
                                         logger.error(
-                                            f"STREAM [{clean_name}] Chunk {c_idx} permanently failed after {chunk_retries[c_idx]} retries: {e}. "
-                                            f"Terminating stream to preserve byte offsets."
+                                            f"STREAM [{clean_name}] Chunk {c_idx} permanently failed after {chunk_retries[c_idx]} retries: {e}. Terminating stream."
                                         )
                                         stop_event.set()
                                         await queue.put(e)
@@ -1672,13 +1578,7 @@ class StreamEngine:
                 finally:
                     if in_flight:
                         for t in list(in_flight.keys()):
-                            if t.done():
-                                if not t.cancelled():
-                                    try:
-                                        t.exception()
-                                    except Exception:
-                                        pass
-                            else:
+                            if not t.done():
                                 t.cancel()
                     in_flight_clients.clear()
                     client_active_chunks.clear()
@@ -1764,7 +1664,7 @@ class StreamEngine:
                     logger.info(
                         f"STREAM [{clean_name}] Progress: {bytes_sent:,}/{length:,}B ({pct:.1f}%) "
                         f"| Player: {window_player_speed:.2f} MB/s (cum {playback_speed:.2f} MB/s) "
-                        f"| Buffer: ~{buffered_mb:.1f}MB ({q_len} chunks) | Del: {delivered_chunks}/{total_chunks} "
+                        f"| Buffer: ~{buffered_mb:.1f}MB ({q_len} chunks) | Del: {delivered_chunks} "
                         f"| Wire: Rust={wire_telemetry['chunks_served']} ({wire_telemetry['bytes_delivered_mb']}MB, avg {wire_telemetry['avg_latency_ms']}ms) "
                         f"/ PyFallback={wire_telemetry['python_fallback_chunks']}"
                     )
