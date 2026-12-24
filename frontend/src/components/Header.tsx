@@ -92,15 +92,15 @@ export const Header: React.FC = () => {
           ) : null,
       },
       {
-        id: 'settings',
-        label: 'Settings',
-        icon: <Settings className="w-4 h-4" />,
-        shortcut: '3',
-      },
-      {
         id: 'releases',
         label: 'Releases',
         icon: <CalendarClock className="w-4 h-4" />,
+        shortcut: '3',
+      },
+      {
+        id: 'settings',
+        label: 'Settings',
+        icon: <Settings className="w-4 h-4" />,
         shortcut: '4',
       },
     ],

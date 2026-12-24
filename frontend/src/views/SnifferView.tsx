@@ -527,9 +527,9 @@ export const SnifferView: React.FC<{ isDocked?: boolean }> = ({ isDocked = false
   }
 
   return (
-    <div className="w-full px-4 sm:px-6 lg:px-8 xl:px-10 py-4 space-y-4 animate-in fade-in duration-300">
+    <div className="w-full lg:h-full lg:min-h-0 flex flex-col gap-3 px-3 sm:px-4 lg:px-5 py-2.5 lg:overflow-hidden animate-in fade-in duration-300">
       {/* Minimal Collapsible Sniffer Bar */}
-      <div className="rounded-xl border border-border/60 bg-card/85 shadow-xs overflow-hidden">
+      <div className="shrink-0 rounded-xl border border-border/60 bg-card/85 shadow-xs overflow-hidden">
         <button
           type="button"
           onClick={() => setSnifferBarExpanded((v) => !v)}

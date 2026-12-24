@@ -821,7 +821,7 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
 
         return (
           <div
-            className={`px-3 py-1.5 rounded-lg border text-[11px] flex flex-wrap items-center justify-between gap-2 font-mono ${
+            className={`shrink-0 px-3 py-1.5 rounded-lg border text-[11px] flex flex-wrap items-center justify-between gap-2 font-mono ${
               isWarning
                 ? 'bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-300'
                 : 'bg-muted/35 border-border/50 text-muted-foreground'
@@ -854,7 +854,7 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
 
       {/* Playback ≥90% Auto-Watched Undo Banner */}
       {autoWatchedBanner && (
-        <div className="px-3 py-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200 text-xs flex items-center justify-between gap-2">
+        <div className="shrink-0 px-3 py-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200 text-xs flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
             <span className="truncate">
@@ -1075,9 +1075,9 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
   }
 
   return (
-    <div className="p-5 rounded-2xl border border-border/60 bg-card/65 backdrop-blur-md shadow-sm space-y-4">
+    <div className="p-4 sm:p-5 rounded-2xl border border-border/60 bg-card/65 backdrop-blur-md shadow-sm flex flex-col gap-3 lg:flex-1 lg:min-h-0 lg:overflow-hidden">
       {/* Header Row */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+      <div className="shrink-0 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
           <div className="w-10 h-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
             <Tv className="w-5 h-5" />
@@ -1166,7 +1166,7 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
 
         return (
           <div
-            className={`px-3 py-1.5 rounded-lg border text-[11px] flex flex-wrap items-center justify-between gap-2 font-mono ${
+            className={`shrink-0 px-3 py-1.5 rounded-lg border text-[11px] flex flex-wrap items-center justify-between gap-2 font-mono ${
               isWarning
                 ? 'bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-300'
                 : 'bg-muted/35 border-border/50 text-muted-foreground'
@@ -1199,7 +1199,7 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
 
       {/* Playback ≥90% Auto-Watched Undo Banner */}
       {autoWatchedBanner && (
-        <div className="px-3 py-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200 text-xs flex items-center justify-between gap-2">
+        <div className="shrink-0 px-3 py-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200 text-xs flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
             <span className="truncate">
@@ -1231,7 +1231,7 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
       )}
 
       {loadError && (
-        <div className="p-3 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-xs flex items-center justify-between gap-2">
+        <div className="shrink-0 p-3 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-xs flex items-center justify-between gap-2">
           <span className="flex items-center gap-2 min-w-0">
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span className="truncate">{loadError}</span>
@@ -1244,7 +1244,7 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
 
       {/* Add / Edit Rule Form */}
       {showAddForm && (
-        <form onSubmit={handleSaveRule} className="p-4 rounded-xl border border-primary/30 bg-background/70 space-y-3">
+        <form onSubmit={handleSaveRule} className="shrink-0 p-4 rounded-xl border border-primary/30 bg-background/70 space-y-3 lg:max-h-[45%] lg:overflow-y-auto scrollbar-thin">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold text-foreground">
               {editingRuleId ? `Edit Watch Rule: ${title}` : 'Add New Series Watch Rule'}
@@ -1407,10 +1407,12 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
           <span>No shows tracked yet. Click &quot;Track Show&quot; or &quot;Track Next&quot; from Cinema Web Series to watch upcoming episodes automatically.</span>
         </div>
       ) : (
-        <div className="pt-2 border-t border-border/40 flex flex-col lg:h-[calc(100vh-220px)] lg:min-h-[420px]">
+        <div className="pt-2 border-t border-border/40 flex flex-col lg:flex-1 lg:min-h-0 lg:overflow-hidden">
           <MediaSplitPane
             fillHeight
             leftWidthClassName="lg:w-60 xl:w-72 2xl:w-80"
+            leftListClassName="pb-2"
+            rightClassName="pb-6"
             resetScrollKey={activeShow?.id ?? null}
             leftHeader={
               <>
