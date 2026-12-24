@@ -223,7 +223,7 @@ async def execute_detection_action(
     action: str,
     request: Request,
 ) -> Dict[str, Any]:
-    """Run an action (`save_me`, `download`, `watched`) for a detected episode release."""
+    """Run an action (`save_me`, `download`, `watched`, `unwatch`) for a detected episode release."""
     user_id, client = await _resolve_caller_scope(request)
     try:
         updated = await series_tracker.trigger_detection_action(
@@ -240,7 +240,7 @@ async def execute_detection_action(
     if updated is None:
         raise HTTPException(status_code=404, detail="Detected episode release not found.")
     resp: Dict[str, Any] = {"success": True, "detection": updated}
-    if action == "watched" and updated.get("rule_id"):
+    if action in ("watched", "unwatch") and updated.get("rule_id"):
         resp["rule"] = await series_tracker.get_rule(rule_id=updated["rule_id"], user_id=user_id)
     return resp
 

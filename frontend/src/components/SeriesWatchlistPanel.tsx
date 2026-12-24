@@ -3,20 +3,22 @@ import { useApp } from '@/context/AppContext';
 import type {
   ChatItem,
   CinemaVideo,
+  ContinueWatchingItem,
   SeriesTrackerStatus,
   TrackedEpisodeRelease,
   TrackedSeriesRule,
 } from '@/types';
 import { api } from '@/services/api';
 import { socketService } from '@/services/socket';
+import { readStorage } from '@/lib/clipboard';
 import { formatBytes } from '@/lib/formatters';
 import { formatMediaDate } from '@/lib/seriesDraftEngine';
 import { ChatPickerModal } from '@/components/ChatPickerModal';
 import { VideoPlayerModal } from '@/components/VideoPlayerModal';
 import {
+  CinemaMediaCard,
   MediaCardGrid,
   MediaCollectionListItem,
-  MediaGridCard,
   MediaSplitPane,
 } from '@/components/media';
 import { Button } from '@/components/ui/button';
@@ -24,15 +26,24 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import {
   AlertCircle,
   Bell,
   Bookmark,
   Calendar,
   Check,
   CheckCheck,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Download,
+  ExternalLink,
+  MoreVertical,
   Pause,
   Pencil,
   Play,
@@ -40,6 +51,7 @@ import {
   RefreshCw,
   Trash2,
   Tv,
+  Undo2,
   X,
 } from 'lucide-react';
 
@@ -94,6 +106,37 @@ function getDetectionThumbUrl(det: TrackedEpisodeRelease): string {
   return `/stream/${encodeURIComponent(String(det.chat_id))}/${det.message_id}/thumb`;
 }
 
+function formatSnifferSeasonPill(det: TrackedEpisodeRelease): string | null {
+  if (det.season && det.season > 0) {
+    return `S${String(det.season).padStart(2, '0')}`;
+  }
+  return det.episode_label || null;
+}
+
+function formatSnifferEpisodePill(det: TrackedEpisodeRelease): string | null {
+  if (det.episode_start && det.episode_start > 0) {
+    const start = String(det.episode_start).padStart(2, '0');
+    if (det.episode_end && det.episode_end > det.episode_start) {
+      return `EP${start}-${String(det.episode_end).padStart(2, '0')}`;
+    }
+    return `EP${start}`;
+  }
+  if (det.episode_label) {
+    const match = det.episode_label.match(/(?:EP|E)(\d+)(?:\s*[-–]\s*(?:EP|E)?(\d+))?/i);
+    if (match) {
+      const start = String(Number(match[1])).padStart(2, '0');
+      if (match[2] && Number(match[2]) > Number(match[1])) {
+        return `EP${start}-${String(Number(match[2])).padStart(2, '0')}`;
+      }
+      return `EP${start}`;
+    }
+    if (det.season && det.season > 0) {
+      return det.episode_label;
+    }
+  }
+  return null;
+}
+
 export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
   compact = false,
   onPlayVideo,
@@ -117,6 +160,24 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
   const [previewVideo, setPreviewVideo] = useState<CinemaVideo | null>(null);
   const [busyActionId, setBusyActionId] = useState<string | null>(null);
   const [confirmDeleteRuleId, setConfirmDeleteRuleId] = useState<string | null>(null);
+  const [continueWatching, setContinueWatching] = useState<ContinueWatchingItem[]>([]);
+  const [defaultPlayerPref, setDefaultPlayerPref] = useState<'vlc' | 'web'>(() =>
+    readStorage('tg_player_pref', 'vlc') === 'web' ? 'web' : 'vlc'
+  );
+  const [autoWatchedBanner, setAutoWatchedBanner] = useState<{
+    detectionId: string;
+    seriesTitle: string;
+    episodeLabel: string;
+  } | null>(null);
+  const [lastScanNotice, setLastScanNotice] = useState<{
+    scannedChats?: number;
+    globalHits?: number;
+    matched?: number;
+    timestamp: number;
+    reason?: string | null;
+    cooldownRemaining?: number;
+    error?: string | null;
+  } | null>(null);
 
   const mountedRef = useRef(true);
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -169,17 +230,62 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
     setLoading(true);
     setLoadError(null);
     try {
-      const state = await api.getSeriesTrackerState(120);
+      const [state, cwItems] = await Promise.all([
+        api.getSeriesTrackerState(120),
+        api.getContinueWatching().catch(() => [] as ContinueWatchingItem[]),
+      ]);
       if (!mountedRef.current) return;
       setRules(state.rules || []);
       setDetections(state.detections || []);
       setStatus(state.status || null);
+      setContinueWatching(Array.isArray(cwItems) ? cwItems : []);
     } catch (e: any) {
       if (!mountedRef.current) return;
       setLoadError(e?.message || 'Failed to load series tracker state.');
     } finally {
       if (mountedRef.current) setLoading(false);
     }
+  }, []);
+
+  const watchProgressMap = useMemo(() => {
+    const map = new Map<string, ContinueWatchingItem>();
+    continueWatching.forEach((item) => {
+      const rawCid = String(item.chat_id).trim();
+      const normCid = rawCid.replace(/^-100/, '').replace(/^-/, '');
+      map.set(`${rawCid}_${item.message_id}`, item);
+      if (normCid !== rawCid) {
+        map.set(`${normCid}_${item.message_id}`, item);
+        map.set(`-100${normCid}_${item.message_id}`, item);
+      }
+    });
+    return map;
+  }, [continueWatching]);
+
+  const getWatchProgress = useCallback(
+    (chatId: string | number, messageId: number): ContinueWatchingItem | undefined => {
+      const rawCid = String(chatId).trim();
+      const normCid = rawCid.replace(/^-100/, '').replace(/^-/, '');
+      return (
+        watchProgressMap.get(`${rawCid}_${messageId}`) ||
+        watchProgressMap.get(`${normCid}_${messageId}`) ||
+        watchProgressMap.get(`-100${normCid}_${messageId}`)
+      );
+    },
+    [watchProgressMap]
+  );
+
+  useEffect(() => {
+    const syncPlayerPref = () => {
+      setDefaultPlayerPref(readStorage('tg_player_pref', 'vlc') === 'web' ? 'web' : 'vlc');
+    };
+    window.addEventListener('tg_player_pref_changed', syncPlayerPref);
+    window.addEventListener('storage', syncPlayerPref);
+    window.addEventListener('focus', syncPlayerPref);
+    return () => {
+      window.removeEventListener('tg_player_pref_changed', syncPlayerPref);
+      window.removeEventListener('storage', syncPlayerPref);
+      window.removeEventListener('focus', syncPlayerPref);
+    };
   }, []);
 
   const scheduleLoadState = useCallback(() => {
@@ -204,7 +310,20 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
     const unsubEp = socketService.onSeriesEpisode(() => {
       scheduleLoadState();
     });
-    const unsubUpd = socketService.onSeriesTrackerUpdate(() => {
+    const unsubUpd = socketService.onSeriesTrackerUpdate((payload: any) => {
+      if (payload && payload.reason === 'playback_completed') {
+        const detectionId = String(payload.detection_id || payload.id || '');
+        const seriesTitle = String(payload.series_title || payload.title || 'Tracked Episode');
+        const episodeLabel = String(payload.episode_label || '');
+        if (detectionId) {
+          setAutoWatchedBanner({ detectionId, seriesTitle, episodeLabel });
+        }
+        addToast({
+          type: 'success',
+          title: 'Auto-Marked Watched',
+          message: `${seriesTitle}${episodeLabel ? ` ${episodeLabel}` : ''} reached ≥90% playback.`,
+        });
+      }
       scheduleLoadState();
     });
     return () => {
@@ -217,7 +336,7 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
       unsubEp();
       unsubUpd();
     };
-  }, [loadState, scheduleLoadState]);
+  }, [loadState, scheduleLoadState, addToast]);
 
   const handleSaveRule = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -297,6 +416,16 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
     setScanning(true);
     try {
       const res: any = await api.scanSeriesNow(ruleId ? { rule_id: ruleId } : {});
+      const nowSec = Math.floor(Date.now() / 1000);
+      setLastScanNotice({
+        scannedChats: typeof res.scanned_chats === 'number' ? res.scanned_chats : undefined,
+        globalHits: typeof res.global_hits === 'number' ? res.global_hits : undefined,
+        matched: typeof res.matched === 'number' ? res.matched : undefined,
+        timestamp: nowSec,
+        reason: res.reason || null,
+        cooldownRemaining: res.cooldown_remaining,
+        error: res.last_error || null,
+      });
       if (res.reason === 'flood_wait_cooldown') {
         addToast({
           type: 'warning',
@@ -328,6 +457,10 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
       await loadState();
     } catch (err: any) {
       addToast({ type: 'error', title: 'Scan Failed', message: err.message });
+      setLastScanNotice({
+        timestamp: Math.floor(Date.now() / 1000),
+        error: err?.message || 'Scan failed',
+      });
     } finally {
       setScanning(false);
     }
@@ -395,6 +528,24 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
     }
   };
 
+  const handleUndoAutoWatched = async (detectionId: string) => {
+    setBusyActionId(`${detectionId}_unwatch`);
+    try {
+      await api.triggerSeriesDetectionAction(detectionId, 'unwatch' as 'watched');
+      setAutoWatchedBanner(null);
+      addToast({
+        type: 'info',
+        title: 'Restored Episode',
+        message: 'Marked episode as unwatched again.',
+      });
+      await loadState();
+    } catch (err: any) {
+      addToast({ type: 'error', title: 'Undo Failed', message: err.message });
+    } finally {
+      if (mountedRef.current) setBusyActionId(null);
+    }
+  };
+
   const handleDismissDetection = async (det: TrackedEpisodeRelease) => {
     setBusyActionId(`${det.id}_dismiss`);
     try {
@@ -447,12 +598,22 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
     }
   };
 
-  const handlePlay = (det: TrackedEpisodeRelease) => {
+  const handlePlay = (det: TrackedEpisodeRelease, forceBrowser: boolean = false) => {
+    const playerPref = readStorage('tg_player_pref', 'vlc');
+    if (playerPref === 'vlc' && !forceBrowser) {
+      void handleLaunchVlc(det);
+      return;
+    }
+    const prog = getWatchProgress(det.chat_id, det.message_id);
+    const resumeSec = prog ? (prog.playback_seconds || prog.last_position_seconds || 0) : 0;
     const videoObj: CinemaVideo = {
       chat_id: det.chat_id,
       message_id: det.message_id,
       filename: det.filename,
       size: det.file_size || 0,
+      playback_seconds: resumeSec,
+      last_chunk_index: prog?.last_chunk_index,
+      last_byte_offset: prog?.last_byte_offset,
     };
     if (onPlayVideo) {
       onPlayVideo(videoObj);
@@ -633,7 +794,98 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
           </div>
         </div>
 
-        {loadError && (
+        {/* Persistent Last Scan Status Bar */}
+      {(lastScanNotice || status?.last_sweep_at || status?.last_scan_stats?.last_error) && (() => {
+        const stats = lastScanNotice
+          ? {
+              scannedChats: lastScanNotice.scannedChats ?? status?.last_scan_stats?.scanned_chats,
+              globalHits: lastScanNotice.globalHits ?? status?.last_scan_stats?.global_hits,
+              matched: lastScanNotice.matched ?? status?.last_scan_stats?.matched,
+              timestamp: lastScanNotice.timestamp,
+              reason: lastScanNotice.reason,
+              cooldownRemaining: lastScanNotice.cooldownRemaining,
+              error: lastScanNotice.error ?? status?.last_scan_stats?.last_error,
+            }
+          : {
+              scannedChats: status?.last_scan_stats?.scanned_chats,
+              globalHits: status?.last_scan_stats?.global_hits,
+              matched: status?.last_scan_stats?.matched,
+              timestamp: status?.last_sweep_at || 0,
+              reason: null as string | null,
+              cooldownRemaining: undefined as number | undefined,
+              error: status?.last_scan_stats?.last_error || null,
+            };
+
+        const isWarning = stats.reason === 'flood_wait_cooldown' || Boolean(stats.error);
+        const relTime = stats.timestamp ? formatTimeAgo(stats.timestamp) : '';
+
+        return (
+          <div
+            className={`px-3 py-1.5 rounded-lg border text-[11px] flex flex-wrap items-center justify-between gap-2 font-mono ${
+              isWarning
+                ? 'bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-300'
+                : 'bg-muted/35 border-border/50 text-muted-foreground'
+            }`}
+          >
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+              <span className="font-semibold text-foreground/90">Last Scan:</span>
+              {stats.reason === 'flood_wait_cooldown' ? (
+                <span>Cooldown ({stats.cooldownRemaining || 30}s FloodWait)</span>
+              ) : stats.error ? (
+                <span className="truncate">{stats.error}</span>
+              ) : (
+                <>
+                  {typeof stats.scannedChats === 'number' && <span>{stats.scannedChats} chats</span>}
+                  {typeof stats.globalHits === 'number' && stats.globalHits > 0 && (
+                    <span>• {stats.globalHits} search hits</span>
+                  )}
+                  {typeof stats.matched === 'number' && (
+                    <span className={stats.matched > 0 ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : ''}>
+                      • {stats.matched} matched
+                    </span>
+                  )}
+                </>
+              )}
+            </div>
+            {relTime && <span className="shrink-0 opacity-80">{relTime}</span>}
+          </div>
+        );
+      })()}
+
+      {/* Playback ≥90% Auto-Watched Undo Banner */}
+      {autoWatchedBanner && (
+        <div className="px-3 py-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200 text-xs flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span className="truncate">
+              Marked <span className="font-semibold">{autoWatchedBanner.seriesTitle}</span>
+              {autoWatchedBanner.episodeLabel ? ` ${autoWatchedBanner.episodeLabel}` : ''} watched (≥90% playback).
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busyActionId !== null}
+              onClick={() => void handleUndoAutoWatched(autoWatchedBanner.detectionId)}
+              className="h-6 px-2 text-[11px] gap-1 border-emerald-500/40 hover:bg-emerald-500/20 cursor-pointer"
+            >
+              <Undo2 className="w-3 h-3" />
+              <span>Undo</span>
+            </Button>
+            <button
+              type="button"
+              onClick={() => setAutoWatchedBanner(null)}
+              aria-label="Dismiss auto-watched notice"
+              className="p-1 text-emerald-700/70 dark:text-emerald-300/70 hover:text-foreground cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {loadError && (
           <div className="p-2 rounded-lg bg-destructive/10 border border-destructive/20 text-destructive text-[11px] flex items-center justify-between gap-2">
             <span className="truncate">{loadError}</span>
             <Button size="sm" variant="outline" onClick={loadState} className="h-6 px-2 text-[10px] shrink-0 cursor-pointer">
@@ -886,6 +1138,97 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
           </Button>
         </div>
       </div>
+
+      {/* Persistent Last Scan Status Bar */}
+      {(lastScanNotice || status?.last_sweep_at || status?.last_scan_stats?.last_error) && (() => {
+        const stats = lastScanNotice
+          ? {
+              scannedChats: lastScanNotice.scannedChats ?? status?.last_scan_stats?.scanned_chats,
+              globalHits: lastScanNotice.globalHits ?? status?.last_scan_stats?.global_hits,
+              matched: lastScanNotice.matched ?? status?.last_scan_stats?.matched,
+              timestamp: lastScanNotice.timestamp,
+              reason: lastScanNotice.reason,
+              cooldownRemaining: lastScanNotice.cooldownRemaining,
+              error: lastScanNotice.error ?? status?.last_scan_stats?.last_error,
+            }
+          : {
+              scannedChats: status?.last_scan_stats?.scanned_chats,
+              globalHits: status?.last_scan_stats?.global_hits,
+              matched: status?.last_scan_stats?.matched,
+              timestamp: status?.last_sweep_at || 0,
+              reason: null as string | null,
+              cooldownRemaining: undefined as number | undefined,
+              error: status?.last_scan_stats?.last_error || null,
+            };
+
+        const isWarning = stats.reason === 'flood_wait_cooldown' || Boolean(stats.error);
+        const relTime = stats.timestamp ? formatTimeAgo(stats.timestamp) : '';
+
+        return (
+          <div
+            className={`px-3 py-1.5 rounded-lg border text-[11px] flex flex-wrap items-center justify-between gap-2 font-mono ${
+              isWarning
+                ? 'bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-300'
+                : 'bg-muted/35 border-border/50 text-muted-foreground'
+            }`}
+          >
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+              <span className="font-semibold text-foreground/90">Last Scan:</span>
+              {stats.reason === 'flood_wait_cooldown' ? (
+                <span>Cooldown ({stats.cooldownRemaining || 30}s FloodWait)</span>
+              ) : stats.error ? (
+                <span className="truncate">{stats.error}</span>
+              ) : (
+                <>
+                  {typeof stats.scannedChats === 'number' && <span>{stats.scannedChats} chats</span>}
+                  {typeof stats.globalHits === 'number' && stats.globalHits > 0 && (
+                    <span>• {stats.globalHits} search hits</span>
+                  )}
+                  {typeof stats.matched === 'number' && (
+                    <span className={stats.matched > 0 ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : ''}>
+                      • {stats.matched} matched
+                    </span>
+                  )}
+                </>
+              )}
+            </div>
+            {relTime && <span className="shrink-0 opacity-80">{relTime}</span>}
+          </div>
+        );
+      })()}
+
+      {/* Playback ≥90% Auto-Watched Undo Banner */}
+      {autoWatchedBanner && (
+        <div className="px-3 py-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200 text-xs flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span className="truncate">
+              Marked <span className="font-semibold">{autoWatchedBanner.seriesTitle}</span>
+              {autoWatchedBanner.episodeLabel ? ` ${autoWatchedBanner.episodeLabel}` : ''} watched (≥90% playback).
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busyActionId !== null}
+              onClick={() => void handleUndoAutoWatched(autoWatchedBanner.detectionId)}
+              className="h-6 px-2 text-[11px] gap-1 border-emerald-500/40 hover:bg-emerald-500/20 cursor-pointer"
+            >
+              <Undo2 className="w-3 h-3" />
+              <span>Undo</span>
+            </Button>
+            <button
+              type="button"
+              onClick={() => setAutoWatchedBanner(null)}
+              aria-label="Dismiss auto-watched notice"
+              className="p-1 text-emerald-700/70 dark:text-emerald-300/70 hover:text-foreground cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {loadError && (
         <div className="p-3 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-xs flex items-center justify-between gap-2">
@@ -1433,9 +1776,23 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                               ? 'Upgraded'
                               : 'New';
 
+                          const seasonPill = formatSnifferSeasonPill(det);
+                          const episodePill = formatSnifferEpisodePill(det);
+                          const titleAttr = dateFormatted ? `${det.filename} • ${dateFormatted}` : det.filename;
+                          const cardProg = getWatchProgress(det.chat_id, det.message_id);
+                          const cardPct = cardProg
+                            ? (cardProg.percent !== undefined
+                                ? cardProg.percent
+                                : (cardProg.progress_percent !== undefined ? Math.round(cardProg.progress_percent) : 0))
+                            : 0;
+                          const cardProgressTitle = cardPct > 0
+                            ? `Watched: ${cardPct}%${cardProg?.last_chunk_index ? ` • Chunk #${cardProg.last_chunk_index}` : ''}`
+                            : undefined;
+
                           return (
-                            <MediaGridCard
+                            <CinemaMediaCard
                               key={det.id}
+                              density="dense"
                               tone={
                                 det.status === 'watched'
                                   ? 'muted'
@@ -1444,110 +1801,173 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                                   : 'default'
                               }
                               thumbUrl={getDetectionThumbUrl(det)}
+                              thumbAriaLabel={
+                                defaultPlayerPref === 'vlc'
+                                  ? `Play ${det.series_title} ${det.episode_label} in VLC`
+                                  : `Preview ${det.series_title} ${det.episode_label}`
+                              }
+                              onThumbClick={() => handlePlay(det)}
+                              progressPercent={cardPct}
+                              progressTitle={cardProgressTitle}
                               topLeftBadges={
-                                <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase bg-primary text-primary-foreground shadow-xs">
-                                  {det.episode_label}
-                                </span>
+                                <>
+                                  {det.quality_label && (
+                                    <span
+                                      className="bg-emerald-600 text-white text-[10px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded shadow-xs"
+                                      title={
+                                        det.previous_quality_label
+                                          ? `Upgraded from ${det.previous_quality_label}`
+                                          : det.quality_label
+                                      }
+                                    >
+                                      {det.quality_label}
+                                      {det.previous_quality_label ? ' ↑' : ''}
+                                    </span>
+                                  )}
+                                  {seasonPill && (
+                                    <span className="bg-primary text-primary-foreground text-[10px] font-mono font-bold uppercase px-1.5 py-0.5 rounded shadow-xs">
+                                      {seasonPill}
+                                    </span>
+                                  )}
+                                </>
                               }
                               topRightBadges={
-                                <span
-                                  className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-semibold shadow-xs backdrop-blur-md ${
-                                    det.status === 'upgraded'
-                                      ? 'bg-emerald-500/90 text-white'
-                                      : 'bg-black/75 text-white'
-                                  }`}
-                                  title={
-                                    det.previous_quality_label
-                                      ? `Upgraded from ${det.previous_quality_label}`
-                                      : det.quality_label
-                                  }
-                                >
-                                  {det.quality_label}
-                                  {det.previous_quality_label ? ' ↑' : ''}
+                                episodePill ? (
+                                  <span className="shrink-0 bg-primary text-primary-foreground text-[10px] font-mono font-bold uppercase px-1.5 py-0.5 rounded shadow-xs">
+                                    {episodePill}
+                                  </span>
+                                ) : undefined
+                              }
+                              bottomLeftBadge={
+                                <span className="font-mono text-[10px] text-zinc-300 font-medium bg-black/75 px-1.5 py-0.5 rounded border border-white/10">
+                                  {formatBytes(det.file_size)}
                                 </span>
                               }
                               bottomRightBadge={
-                                <span className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-black/75 text-white backdrop-blur-md">
+                                <span className="text-[10px] px-1.5 py-0.5 rounded-md font-mono font-medium bg-black/80 text-white border border-white/10">
                                   {statusLabel}
                                 </span>
                               }
-                              onThumbClick={() => handlePlay(det)}
-                              playLabel={`Stream ${det.series_title} ${det.episode_label}`}
-                              playTitle="Stream Episode"
                               title={det.clean_name || det.filename}
-                              titleAttr={det.filename}
+                              titleAttr={titleAttr}
                               onTitleClick={() => handlePlay(det)}
-                              topRightAction={
-                                <button
-                                  type="button"
-                                  disabled={busyActionId !== null}
-                                  onClick={() => handleDismissDetection(det)}
-                                  title="Dismiss entry"
-                                  aria-label={`Dismiss ${det.series_title} ${det.episode_label}`}
-                                  className="p-0.5 text-muted-foreground/70 hover:text-destructive cursor-pointer shrink-0"
-                                >
-                                  <X className="w-3 h-3" />
-                                </button>
-                              }
-                              metaLeft={formatBytes(det.file_size)}
-                              metaRight={dateFormatted || undefined}
                               actions={
                                 <>
+                                  {defaultPlayerPref === 'vlc' ? (
+                                    <Button
+                                      size="sm"
+                                      variant="secondary"
+                                      onClick={() => handlePlay(det, true)}
+                                      aria-label={`Open ${det.series_title} ${det.episode_label} in Browser Preview`}
+                                      title="Open in Browser Preview"
+                                      className="flex-1 min-w-0 h-7 px-2 text-[11px] font-medium gap-1 cursor-pointer text-primary hover:bg-primary/10"
+                                    >
+                                      <Play className="w-3 h-3 shrink-0" />
+                                      <span className="truncate">Preview</span>
+                                    </Button>
+                                  ) : (
+                                    <Button
+                                      size="sm"
+                                      variant="secondary"
+                                      onClick={() => void handleLaunchVlc(det)}
+                                      aria-label={`Play ${det.series_title} ${det.episode_label} in desktop VLC`}
+                                      title="Play in Desktop VLC"
+                                      className="flex-1 min-w-0 h-7 px-2 text-[11px] font-medium gap-1 cursor-pointer text-orange-700 dark:text-orange-400 hover:bg-orange-500/10"
+                                    >
+                                      <Play className="w-3 h-3 shrink-0" />
+                                      <span className="truncate">VLC</span>
+                                    </Button>
+                                  )}
                                   <Button
                                     size="sm"
-                                    variant="default"
-                                    onClick={() => handlePlay(det)}
-                                    className="h-6 flex-1 text-[10px] px-2 gap-1 cursor-pointer bg-primary text-primary-foreground hover:opacity-90 font-medium"
+                                    variant="secondary"
+                                    disabled={busyActionId === `${det.id}_download`}
+                                    onClick={() => handleDetectionAction(det, 'download')}
+                                    aria-label={`Send ${det.series_title} ${det.episode_label} to FDM Downloader`}
+                                    title="Send to FDM Downloader"
+                                    className="flex-1 min-w-0 h-7 px-2 text-[11px] font-medium gap-1 cursor-pointer text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10"
                                   >
-                                    <Play className="w-2.5 h-2.5 fill-current" />
-                                    <span>Play</span>
+                                    <ExternalLink className="w-3 h-3 shrink-0" />
+                                    <span className="truncate">FDM</span>
                                   </Button>
                                   <Button
                                     size="sm"
                                     variant="secondary"
-                                    onClick={() => handleLaunchVlc(det)}
-                                    className="h-6 px-1.5 text-[10px] font-medium cursor-pointer text-orange-700 dark:text-orange-400 hover:bg-orange-500/10 transition-colors"
-                                    title="Play in VLC"
+                                    asChild
+                                    title="Direct File Download"
+                                    className="flex-1 min-w-0 h-7 px-2 text-[11px] font-medium gap-1 cursor-pointer text-sky-700 dark:text-sky-400 hover:bg-sky-500/10"
                                   >
-                                    VLC
-                                  </Button>
-                                  {!det.saved_to_me && (
-                                    <Button
-                                      size="icon"
-                                      variant="outline"
-                                      disabled={busyActionId === `${det.id}_save_me`}
-                                      onClick={() => handleDetectionAction(det, 'save_me')}
-                                      className="h-6 w-6 cursor-pointer shrink-0"
-                                      title="Save to Saved Messages"
-                                      aria-label={`Save ${det.series_title} ${det.episode_label} to Saved Messages`}
+                                    <a
+                                      href={det.download_url}
+                                      download={det.filename}
+                                      aria-label={`Download ${det.series_title} ${det.episode_label}`}
                                     >
-                                      <Bookmark className="w-3 h-3" />
-                                    </Button>
-                                  )}
-                                  <Button
-                                    size="icon"
-                                    variant="outline"
-                                    disabled={busyActionId === `${det.id}_download`}
-                                    onClick={() => handleDetectionAction(det, 'download')}
-                                    className="h-6 w-6 cursor-pointer shrink-0"
-                                    title="Send to Download Manager (FDM)"
-                                    aria-label={`Download ${det.series_title} ${det.episode_label}`}
-                                  >
-                                    <Download className="w-3 h-3" />
+                                      <Download className="w-3 h-3 shrink-0" />
+                                      <span className="truncate">DL</span>
+                                    </a>
                                   </Button>
                                   {det.status !== 'watched' && (
                                     <Button
                                       size="icon"
-                                      variant="outline"
+                                      variant="secondary"
                                       disabled={busyActionId === `${det.id}_watched`}
                                       onClick={() => handleDetectionAction(det, 'watched')}
-                                      className="h-6 w-6 text-emerald-700 dark:text-emerald-400 cursor-pointer shrink-0"
+                                      className="h-7 w-7 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10 cursor-pointer shrink-0"
                                       title="Mark watched & advance episode cutoff"
                                       aria-label={`Mark ${det.series_title} ${det.episode_label} watched`}
                                     >
-                                      <Check className="w-3 h-3" />
+                                      <Check className="w-3.5 h-3.5" />
                                     </Button>
                                   )}
+                                  <DropdownMenu>
+                                    <DropdownMenuTrigger asChild>
+                                      <Button
+                                        size="icon"
+                                        variant="ghost"
+                                        aria-label={`More options for ${det.series_title} ${det.episode_label}`}
+                                        className="h-7 w-7 shrink-0 text-muted-foreground hover:text-foreground hover:bg-muted/60 cursor-pointer"
+                                      >
+                                        <MoreVertical className="w-3.5 h-3.5" />
+                                      </Button>
+                                    </DropdownMenuTrigger>
+                                    <DropdownMenuContent align="end" className="w-48 bg-card border-border shadow-md">
+                                      {defaultPlayerPref === 'vlc' ? (
+                                        <DropdownMenuItem
+                                          onClick={() => void handleLaunchVlc(det)}
+                                          className="cursor-pointer gap-2 py-2 text-xs"
+                                        >
+                                          <Play className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400 shrink-0" />
+                                          <span>Play in VLC</span>
+                                        </DropdownMenuItem>
+                                      ) : (
+                                        <DropdownMenuItem
+                                          onClick={() => handlePlay(det, true)}
+                                          className="cursor-pointer gap-2 py-2 text-xs"
+                                        >
+                                          <Play className="w-3.5 h-3.5 text-primary shrink-0" />
+                                          <span>Preview in Browser</span>
+                                        </DropdownMenuItem>
+                                      )}
+                                      {!det.saved_to_me && (
+                                        <DropdownMenuItem
+                                          disabled={busyActionId === `${det.id}_save_me`}
+                                          onClick={() => handleDetectionAction(det, 'save_me')}
+                                          className="cursor-pointer gap-2 py-2 text-xs"
+                                        >
+                                          <Bookmark className="w-3.5 h-3.5 text-primary shrink-0" />
+                                          <span>Save to Saved Messages</span>
+                                        </DropdownMenuItem>
+                                      )}
+                                      <DropdownMenuItem
+                                        disabled={busyActionId !== null}
+                                        onClick={() => handleDismissDetection(det)}
+                                        className="cursor-pointer gap-2 py-2 text-xs text-destructive focus:text-destructive"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                                        <span>Dismiss</span>
+                                      </DropdownMenuItem>
+                                    </DropdownMenuContent>
+                                  </DropdownMenu>
                                 </>
                               }
                             />
@@ -1579,20 +1999,41 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                         </Button>
                       </div>
                     ) : (
-                      <div className="p-8 text-center rounded-xl border border-dashed border-border/70 bg-background/40 space-y-2">
-                        <p className="text-xs font-medium text-foreground">
-                          All detected episodes for {activeShow.title} are marked watched.
+                      <div className="p-8 text-center rounded-xl border border-emerald-500/30 bg-emerald-500/5 space-y-2.5">
+                        <div className="w-10 h-10 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 flex items-center justify-center mx-auto">
+                          <CheckCircle2 className="w-5 h-5" />
+                        </div>
+                        <p className="text-xs font-semibold text-foreground">
+                          All caught up on {activeShow.title}
                         </p>
-                        {activeShow.watchedCount > 0 && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => setShowWatchedHistory(true)}
-                            className="h-7 text-xs cursor-pointer"
-                          >
-                            Show Watched ({activeShow.watchedCount})
-                          </Button>
-                        )}
+                        <p className="text-[11px] text-muted-foreground max-w-md mx-auto font-mono">
+                          {activeShow.watchedCount} watched episode{activeShow.watchedCount === 1 ? '' : 's'}
+                          {activeRule ? ` • Cutoff ${formatCutoffBadge(activeRule.last_season, activeRule.last_episode)}` : ''}
+                        </p>
+                        <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5">
+                          {activeShow.watchedCount > 0 && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => setShowWatchedHistory(true)}
+                              className="h-7 px-3 text-xs cursor-pointer"
+                            >
+                              Show Watched ({activeShow.watchedCount})
+                            </Button>
+                          )}
+                          {activeRule?.enabled && (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              disabled={busyActionId !== null}
+                              onClick={() => handleToggleRuleField(activeRule, 'enabled')}
+                              className="h-7 px-3 text-xs gap-1.5 cursor-pointer text-amber-700 dark:text-amber-400 hover:bg-amber-500/10"
+                            >
+                              <Pause className="w-3 h-3" />
+                              <span>Pause Rule</span>
+                            </Button>
+                          )}
+                        </div>
                       </div>
                     )}
                   </div>

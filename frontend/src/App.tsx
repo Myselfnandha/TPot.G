@@ -17,6 +17,7 @@ const ManagementDashboardView = React.lazy(() =>
 );
 const CinemaView = React.lazy(() => import('@/views/CinemaView').then((m) => ({ default: m.CinemaView })));
 const SettingsView = React.lazy(() => import('@/views/SettingsView').then((m) => ({ default: m.SettingsView })));
+const ReleasesView = React.lazy(() => import('@/views/ReleasesView').then((m) => ({ default: m.ReleasesView })));
 
 const ViewLoadingFallback: React.FC = () => (
   <div
@@ -257,6 +258,7 @@ const MainLayout: React.FC = () => {
                     <SettingsView />
                   </div>
                 )}
+                {activeTab === 'releases' && <ReleasesView />}
               </Suspense>
             </ErrorBoundary>
           )}

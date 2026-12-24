@@ -4,6 +4,7 @@ import type { TabType } from '@/types';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
+  CalendarClock,
   Clapperboard,
   Download,
   Flame,
@@ -95,6 +96,12 @@ export const Header: React.FC = () => {
         label: 'Settings',
         icon: <Settings className="w-4 h-4" />,
         shortcut: '3',
+      },
+      {
+        id: 'releases',
+        label: 'Releases',
+        icon: <CalendarClock className="w-4 h-4" />,
+        shortcut: '4',
       },
     ],
     [activeUploadsCount, failedUploadsCount]

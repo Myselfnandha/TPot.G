@@ -1,4 +1,4 @@
-export type TabType = 'cinema' | 'dashboard' | 'settings' | 'uploader' | 'sniffer' | 'history';
+export type TabType = 'cinema' | 'dashboard' | 'settings' | 'releases' | 'uploader' | 'sniffer' | 'history';
 
 export interface ChatItem {
   id: number | string;
@@ -676,6 +676,109 @@ export interface V3PlaybackGrant {
   expires_at: number;
   streaming_url: string;
   download_url: string;
+}
+
+// Release Tracker (Plan A)
+
+export type ReleaseWindow =
+  | 'today'
+  | 'this_week'
+  | 'upcoming'
+  | 'this_month'
+  | 'last_month'
+  | 'last_6_months'
+  | 'last_year';
+
+export type ReleaseMediaType = 'movie' | 'series';
+
+export interface ReleaseCastMember {
+  name: string;
+  character?: string | null;
+  profile_url?: string | null;
+}
+
+export interface ReleaseRatings {
+  imdb?: number | null;
+  imdb_votes?: number | null;
+  rt_critics?: number | null;
+  rt_audience?: number | null;
+  metacritic?: number | null;
+  letterboxd?: number | null;
+  trakt?: number | null;
+  tmdb?: number | null;
+}
+
+export interface OttProvider {
+  name: string;
+  logo_url?: string | null;
+  kind: 'flatrate' | 'free' | 'ads' | 'rent' | 'buy' | string;
+}
+
+export interface ReleaseItem {
+  tmdb_id: number;
+  imdb_id?: string | null;
+  media_type: ReleaseMediaType;
+  title: string;
+  year?: number | null;
+  release_date?: string | null;
+  digital_release_date?: string | null;
+  runtime_mins?: number | null;
+  seasons_count?: number | null;
+  episodes_count?: number | null;
+  cbfc_cert?: string | null;
+  cbfc_descriptors: string[];
+  genres: string[];
+  original_language?: string | null;
+  overview: string;
+  poster_url?: string | null;
+  backdrop_url?: string | null;
+  cast: ReleaseCastMember[];
+  ratings: ReleaseRatings;
+  ott_providers: OttProvider[];
+  is_on_ott: boolean;
+  in_watchlist: boolean;
+  watchlist_id?: number | null;
+}
+
+export interface WatchlistItem {
+  id: number;
+  media_type: ReleaseMediaType;
+  tmdb_id: number;
+  imdb_id?: string | null;
+  title: string;
+  year?: number | null;
+  target_region: string;
+  status: 'watching_ott' | 'released_ott' | 'found_telegram' | string;
+  is_on_ott: boolean;
+  poster_url?: string | null;
+  ott_providers: OttProvider[];
+  auto_notify: boolean;
+  last_checked_at?: string | null;
+  created_at: string;
+}
+
+export interface ReleasesResponse {
+  configured: boolean;
+  message?: string;
+  window: string;
+  region: string;
+  page: number;
+  total_results: number;
+  items: ReleaseItem[];
+  attribution: {
+    tmdb: string;
+    justwatch: string;
+  };
+}
+
+export interface ReleaseWatchlistCreatePayload {
+  media_type: ReleaseMediaType;
+  tmdb_id: number;
+  title: string;
+  year?: number | null;
+  imdb_id?: string | null;
+  target_region?: string;
+  auto_notify?: boolean;
 }
 
 

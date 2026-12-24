@@ -1161,6 +1161,7 @@ class SeriesTrackerService:
         self,
         detection_id: str,
         user_id: str = "default",
+        reason: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Mark release watched, clear covered pack/episodes, and advance rule's baseline cutoff."""
         now = time.time()
@@ -1178,6 +1179,7 @@ class SeriesTrackerService:
             det_start = int(det_row["episode_start"])
             det_end = int(det_row["episode_end"])
             rule_id = det_row["rule_id"]
+            previous_status = det_row["status"]
 
             await db.execute(
                 "UPDATE tracked_episode_releases SET status = 'watched', updated_at = ? WHERE id = ?;",
@@ -1201,8 +1203,10 @@ class SeriesTrackerService:
                 (rule_id, user_id),
             )
             r_row = await rule_cur.fetchone()
-            new_last_s = int(r_row["last_season"]) if r_row else 0
-            new_last_e = int(r_row["last_episode"]) if r_row else 0
+            prev_last_s = int(r_row["last_season"]) if r_row else 0
+            prev_last_e = int(r_row["last_episode"]) if r_row else 0
+            new_last_s = prev_last_s
+            new_last_e = prev_last_e
             if r_row:
                 curr_pos = (new_last_s, new_last_e)
                 new_pos = (det_season, det_end)
@@ -1268,7 +1272,104 @@ class SeriesTrackerService:
             rule_row = await cur_rule.fetchone()
             updated_rule = self._row_to_rule(rule_row) if rule_row else None
 
-        payload: Dict[str, Any] = {"detection": result}
+        payload: Dict[str, Any] = {
+            "detection": result,
+            "detection_id": result["id"],
+            "rule_id": result["rule_id"],
+            "series_title": result["series_title"],
+            "episode_label": result["episode_label"],
+            "previous_status": previous_status,
+            "previous_cutoff": {"season": prev_last_s, "episode": prev_last_e},
+        }
+        if updated_rule is not None:
+            payload["rule"] = updated_rule
+        if reason:
+            payload["reason"] = reason
+        await self._emit_state_update("series_tracker:rules_updated", payload, user_id)
+        return result
+
+    async def mark_detection_unwatched(
+        self,
+        detection_id: str,
+        user_id: str = "default",
+    ) -> Optional[Dict[str, Any]]:
+        """Restore a watched release back to 'detected' and safely roll back cutoff if advanced solely by it."""
+        now = time.time()
+        async with aiosqlite.connect(str(self.db_path), timeout=10.0) as db:
+            db.row_factory = sqlite3.Row
+            cur = await db.execute(
+                "SELECT * FROM tracked_episode_releases WHERE id = ? AND user_id = ? LIMIT 1;",
+                (detection_id, user_id),
+            )
+            det_row = await cur.fetchone()
+            if not det_row:
+                return None
+
+            det_season = int(det_row["season"])
+            det_start = int(det_row["episode_start"])
+            det_end = int(det_row["episode_end"])
+            rule_id = det_row["rule_id"]
+            previous_status = det_row["status"]
+
+            await db.execute(
+                "UPDATE tracked_episode_releases SET status = 'detected', updated_at = ? WHERE id = ?;",
+                (now, detection_id),
+            )
+
+            rule_cur = await db.execute(
+                "SELECT last_season, last_episode FROM tracked_series WHERE id = ? AND user_id = ? LIMIT 1;",
+                (rule_id, user_id),
+            )
+            r_row = await rule_cur.fetchone()
+            if r_row and det_end > 0:
+                curr_last_s = int(r_row["last_season"])
+                curr_last_e = int(r_row["last_episode"])
+                if (curr_last_s, curr_last_e) == (det_season, det_end):
+                    w_cur = await db.execute(
+                        """
+                        SELECT season, episode_end FROM tracked_episode_releases
+                        WHERE rule_id = ? AND user_id = ? AND status = 'watched' AND id != ?
+                        ORDER BY season DESC, episode_end DESC LIMIT 1;
+                        """,
+                        (rule_id, user_id, detection_id),
+                    )
+                    w_row = await w_cur.fetchone()
+                    fallback_pos = (det_season, max(0, det_start - 1)) if det_start > 0 else None
+                    if w_row:
+                        other_pos = (int(w_row["season"]), int(w_row["episode_end"]))
+                        rollback_pos = max(other_pos, fallback_pos) if fallback_pos else other_pos
+                    else:
+                        rollback_pos = fallback_pos
+
+                    if rollback_pos is not None and rollback_pos < (curr_last_s, curr_last_e):
+                        await db.execute(
+                            """
+                            UPDATE tracked_series
+                            SET last_season = ?, last_episode = ?, updated_at = ?
+                            WHERE id = ? AND user_id = ?;
+                            """,
+                            (rollback_pos[0], rollback_pos[1], now, rule_id, user_id),
+                        )
+
+            await db.commit()
+
+            cur2 = await db.execute("SELECT * FROM tracked_episode_releases WHERE id = ?;", (detection_id,))
+            updated = await cur2.fetchone()
+            result = self._row_to_detection(updated)
+
+            cur_rule = await db.execute("SELECT * FROM tracked_series WHERE id = ?;", (rule_id,))
+            rule_row = await cur_rule.fetchone()
+            updated_rule = self._row_to_rule(rule_row) if rule_row else None
+
+        payload: Dict[str, Any] = {
+            "detection": result,
+            "detection_id": result["id"],
+            "rule_id": result["rule_id"],
+            "series_title": result["series_title"],
+            "episode_label": result["episode_label"],
+            "previous_status": previous_status,
+            "reason": "unwatched",
+        }
         if updated_rule is not None:
             payload["rule"] = updated_rule
         await self._emit_state_update("series_tracker:rules_updated", payload, user_id)
@@ -1387,11 +1488,15 @@ class SeriesTrackerService:
                 matches = await cur.fetchall()
 
             for row in matches:
-                res = await self.mark_detection_watched(row["id"], user_id=row["user_id"])
+                res = await self.mark_detection_watched(
+                    row["id"],
+                    user_id=row["user_id"],
+                    reason="playback_completed",
+                )
                 if res is not None:
                     cleared += 1
 
-        advanced_rules: List[Dict[str, Any]] = []
+        advanced_rules: List[Tuple[Dict[str, Any], Tuple[int, int], str]] = []
         if filename or display_title:
             parsed = parse_episode_release(filename or display_title or "", caption=display_title or "")
             if parsed.is_series and parsed.episode_end > 0 and parsed.normalized_title:
@@ -1420,12 +1525,23 @@ class SeriesTrackerService:
                             c2 = await db.execute("SELECT * FROM tracked_series WHERE id = ?;", (rule["id"],))
                             u_row = await c2.fetchone()
                             if u_row:
-                                advanced_rules.append(self._row_to_rule(u_row))
+                                advanced_rules.append((self._row_to_rule(u_row), curr_pos, parsed.episode_label))
                     if advanced_rules:
                         await db.commit()
 
-                for u_rule in advanced_rules:
-                    await self._emit_state_update("series_tracker:rules_updated", {"rule": u_rule}, user_id)
+                for u_rule, prev_pos, ep_label in advanced_rules:
+                    await self._emit_state_update(
+                        "series_tracker:rules_updated",
+                        {
+                            "rule": u_rule,
+                            "rule_id": u_rule["id"],
+                            "series_title": u_rule["title"],
+                            "episode_label": ep_label,
+                            "reason": "playback_completed",
+                            "previous_cutoff": {"season": prev_pos[0], "episode": prev_pos[1]},
+                        },
+                        user_id,
+                    )
 
         return cleared + len(advanced_rules)
 
@@ -2182,7 +2298,7 @@ class SeriesTrackerService:
         user_id: str = "default",
         client: Any = None,
     ) -> Optional[Dict[str, Any]]:
-        """Execute a manual action ('save_me', 'download', 'watched') on an existing detection."""
+        """Execute a manual action ('save_me', 'download', 'watched', 'unwatch') on an existing detection."""
         async with aiosqlite.connect(str(self.db_path), timeout=10.0) as db:
             db.row_factory = sqlite3.Row
             cur = await db.execute(
@@ -2196,6 +2312,8 @@ class SeriesTrackerService:
 
         if action == "watched":
             return await self.mark_detection_watched(detection_id, user_id=user_id)
+        if action == "unwatch":
+            return await self.mark_detection_unwatched(detection_id, user_id=user_id)
 
         active_client = client or self._clients.get(user_id)
         now = time.time()

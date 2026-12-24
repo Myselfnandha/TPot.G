@@ -15,10 +15,16 @@ import type {
   LibraryResponse,
   LibraryShowsResponse,
   LibraryStatus,
+  ReleaseItem,
+  ReleaseMediaType,
+  ReleasesResponse,
+  ReleaseWatchlistCreatePayload,
+  ReleaseWindow,
   SnifferFeedItem,
   SystemNetworkInfo,
   TelemetryStats,
   UploadHistoryItem,
+  WatchlistItem,
 } from '@/types';
 
 export class ApiRequestError extends Error {
@@ -1292,6 +1298,65 @@ class ApiService {
     return this.request(`/api/series-tracker/detections/clear-watched${q}`, {
       method: 'POST',
     });
+  }
+
+  // Release Tracker endpoints
+  async getReleases(
+    params: {
+      window?: ReleaseWindow;
+      type?: 'all' | 'movie' | 'series';
+      lang?: string;
+      region?: string;
+      not_on_ott?: boolean;
+      page?: number;
+    } = {}
+  ): Promise<ReleasesResponse> {
+    const search = new URLSearchParams();
+    search.set('window', params.window ?? 'this_week');
+    search.set('type', params.type ?? 'all');
+    search.set('lang', params.lang ?? 'all');
+    search.set('region', params.region ?? 'IN');
+    search.set('not_on_ott', String(Boolean(params.not_on_ott)));
+    search.set('page', String(params.page ?? 1));
+    return this.request<ReleasesResponse>(`/api/releases?${search.toString()}`);
+  }
+
+  async getReleaseDetail(
+    mediaType: ReleaseMediaType,
+    tmdbId: number,
+    region = 'IN'
+  ): Promise<ReleaseItem> {
+    return this.request<ReleaseItem>(
+      `/api/releases/${encodeURIComponent(mediaType)}/${encodeURIComponent(String(tmdbId))}?region=${encodeURIComponent(region)}`
+    );
+  }
+
+  async getReleaseWatchlist(): Promise<{ items: WatchlistItem[] }> {
+    return this.request<{ items: WatchlistItem[] }>('/api/releases/watchlist');
+  }
+
+  async addReleaseWatchlist(
+    payload: ReleaseWatchlistCreatePayload
+  ): Promise<{ item: WatchlistItem }> {
+    return this.request<{ item: WatchlistItem }>('/api/releases/watchlist', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async removeReleaseWatchlist(itemId: number): Promise<{ ok: boolean }> {
+    return this.request<{ ok: boolean }>(
+      `/api/releases/watchlist/${encodeURIComponent(String(itemId))}`,
+      { method: 'DELETE' }
+    );
+  }
+
+  async refreshReleaseWatchlist(): Promise<{ checked: number; newly_available: WatchlistItem[] }> {
+    return this.request<{ checked: number; newly_available: WatchlistItem[] }>(
+      '/api/releases/watchlist/refresh',
+      { method: 'POST' }
+    );
   }
 }
 

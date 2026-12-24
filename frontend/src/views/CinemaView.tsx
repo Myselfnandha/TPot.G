@@ -13,6 +13,7 @@ import { DockedContinueWatching } from '@/components/DockedContinueWatching';
 import { VideoPlayerModal } from '@/components/VideoPlayerModal';
 import { MobileQrModal } from '@/components/MobileQrModal';
 import {
+  CinemaMediaCard,
   MediaCardGrid,
   MediaCollectionListItem,
   MediaGridCard,
@@ -3758,7 +3759,8 @@ export const CinemaView: React.FC = () => {
                               <div className="p-1.5 grid items-stretch flex-1" style={innerGridStyle}>
                                 {chunkVideos.map((video) => {
                                   const media = visibleMediaInfoMap.get(`${video.chat_id}_${video.message_id}`) || parseMediaInfo(video.filename);
-                                  const cardDensity = CINEMA_CARD_DENSITY_STYLES[viewMode === 'fit' || viewMode === 'large' ? viewMode : 'dense'];
+                                  const densityKey: 'large' | 'dense' | 'fit' = viewMode === 'fit' || viewMode === 'large' ? viewMode : 'dense';
+                                  const cardDensity = CINEMA_CARD_DENSITY_STYLES[densityKey];
                                   const thumbUrl = getCinemaThumbUrl(video, scope);
                                   const isSelected = selectedIds.has(video.message_id);
                                   const fileSize = video.size || video.file_size || 0;
@@ -3774,140 +3776,99 @@ export const CinemaView: React.FC = () => {
                                             ? '720p'
                                             : `${video.height}p`)
                                       : null);
+                                  const cardProg = getWatchProgress(video.chat_id, video.message_id);
+                                  const cardPct = cardProg
+                                    ? (cardProg.percent !== undefined
+                                      ? cardProg.percent
+                                      : (cardProg.progress_percent !== undefined ? Math.round(cardProg.progress_percent) : 0))
+                                    : 0;
+                                  const cardProgressTitle = cardPct > 0
+                                    ? `Watched: ${cardPct}%${cardProg?.last_chunk_index ? ` • Chunk #${cardProg.last_chunk_index}` : ''}`
+                                    : undefined;
 
                                   return (
-                                    <div
+                                    <CinemaMediaCard
                                       key={`${video.chat_id}_${video.message_id}`}
-                                      data-date-group={group.key}
-                                      onClickCapture={handleCardSelectCapture(video.message_id)}
+                                      density={densityKey}
+                                      selected={isSelected}
+                                      selectionMode={isSelectionMode}
+                                      dataDateGroup={group.key}
                                       role={isSelectionMode ? 'checkbox' : undefined}
-                                      aria-checked={isSelectionMode ? isSelected : undefined}
+                                      ariaChecked={isSelectionMode ? isSelected : undefined}
+                                      onClickCapture={handleCardSelectCapture(video.message_id)}
                                       style={{ contain: 'layout style paint' }}
-                                      className={`group relative rounded-2xl border bg-card/95 overflow-hidden shadow-xs transition-colors duration-150 ease-out flex flex-col justify-between cinema-media-card ${isSelectionMode ? 'cursor-pointer select-none' : ''
-                                        } ${isSelected
-                                          ? 'border-primary ring-2 ring-primary/40 bg-primary/10'
-                                          : isSelectionMode
-                                            ? 'border-border/80 hover:border-primary/70 hover:bg-primary/5'
-                                            : 'border-border/70 hover:border-primary/50'
-                                        }`}
-                                    >
-                                      <div
-                                        role="button"
-                                        tabIndex={0}
-                                        aria-label={isSelectionMode ? `Toggle selection for ${media.cleanTitle}` : `Play ${media.cleanTitle}`}
-                                        onKeyDown={(e) => {
-                                          if (e.key === 'Enter' || e.key === ' ') {
-                                            e.preventDefault();
-                                            if (isSelectionMode) {
-                                              toggleSelectVideo(video.message_id);
-                                            } else {
-                                              handleStartPlay(video);
-                                            }
+                                      thumbUrl={thumbUrl}
+                                      fallback={<Clapperboard className="w-8 h-8 text-primary/30" />}
+                                      onThumbClick={() => handleStartPlay(video)}
+                                      thumbAriaLabel={isSelectionMode ? `Toggle selection for ${media.cleanTitle}` : `Play ${media.cleanTitle}`}
+                                      onThumbKeyDown={(e) => {
+                                        if (e.key === 'Enter' || e.key === ' ') {
+                                          e.preventDefault();
+                                          if (isSelectionMode) {
+                                            toggleSelectVideo(video.message_id);
+                                          } else {
+                                            handleStartPlay(video);
                                           }
-                                        }}
-                                        className="relative aspect-video bg-zinc-950/90 overflow-hidden flex items-center justify-center cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                                        onClick={() => handleStartPlay(video)}
-                                      >
-                                        <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-br from-zinc-900 via-zinc-950 to-zinc-900 pointer-events-none z-0">
-                                          <Clapperboard className="w-8 h-8 text-primary/30" />
-                                        </div>
-
-                                        <img
-                                          src={thumbUrl}
-                                          alt=""
-                                          aria-hidden="true"
-                                          loading="lazy"
-                                          decoding="async"
-                                          className="relative z-[1] w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
-                                          onError={(e) => {
-                                            (e.currentTarget as HTMLElement).style.display = 'none';
-                                          }}
-                                        />
-
-                                        <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent pointer-events-none z-10" />
-                                        <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none z-20" />
-
-                                        <div className="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between gap-1.5 z-40">
-                                          <div className="flex items-center gap-1 flex-wrap min-w-0">
-                                            {isSelectionMode && (
-                                              <span
-                                                className={`w-5 h-5 rounded-md border flex items-center justify-center shadow-sm shrink-0 ${isSelected
-                                                    ? 'bg-primary border-primary text-primary-foreground'
-                                                    : 'bg-black/65 border-white/50 text-transparent'
-                                                  }`}
-                                              >
-                                                <Check className="w-3 h-3 stroke-[3]" />
-                                              </span>
-                                            )}
-                                            {resolution && (
-                                              <span className="px-1.5 py-0.5 rounded text-[10px] font-extrabold uppercase bg-emerald-600 text-white shadow-xs tracking-wider">
-                                                {resolution}
-                                              </span>
-                                            )}
-                                            {media.audio && (
-                                              <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase bg-black/75 text-emerald-400 border border-emerald-500/30">
-                                                {media.audio}
-                                              </span>
-                                            )}
-                                            {media.season ? (
-                                              <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold uppercase bg-primary text-primary-foreground shadow-xs">
-                                                {media.season}
-                                              </span>
-                                            ) : !media.episode && media.seasonEpisode ? (
-                                              <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold uppercase bg-primary text-primary-foreground shadow-xs">
-                                                {media.seasonEpisode}
-                                              </span>
-                                            ) : null}
-                                          </div>
-                                          {media.episode && (
-                                            <span className="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-mono font-bold uppercase bg-primary text-primary-foreground shadow-xs">
-                                              {media.episode}
+                                        }
+                                      }}
+                                      topLeftBadges={
+                                        <>
+                                          {isSelectionMode && (
+                                            <span
+                                              className={`w-5 h-5 rounded-md border flex items-center justify-center shadow-sm shrink-0 ${isSelected
+                                                  ? 'bg-primary border-primary text-primary-foreground'
+                                                  : 'bg-black/65 border-white/50 text-transparent'
+                                                }`}
+                                            >
+                                              <Check className="w-3 h-3 stroke-[3]" />
                                             </span>
                                           )}
-                                        </div>
-
-                                        <div className="absolute bottom-2.5 left-2.5 right-2.5 text-[10px] flex items-center justify-between z-20">
-                                          <span className="font-mono text-zinc-300 font-medium bg-black/75 px-1.5 py-0.5 rounded border border-white/10">
-                                            {formatBytes(fileSize)}
+                                          {resolution && (
+                                            <span className="px-1.5 py-0.5 rounded text-[10px] font-extrabold uppercase bg-emerald-600 text-white shadow-xs tracking-wider">
+                                              {resolution}
+                                            </span>
+                                          )}
+                                          {media.audio && (
+                                            <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase bg-black/75 text-emerald-400 border border-emerald-500/30">
+                                              {media.audio}
+                                            </span>
+                                          )}
+                                          {media.season ? (
+                                            <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold uppercase bg-primary text-primary-foreground shadow-xs">
+                                              {media.season}
+                                            </span>
+                                          ) : !media.episode && media.seasonEpisode ? (
+                                            <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold uppercase bg-primary text-primary-foreground shadow-xs">
+                                              {media.seasonEpisode}
+                                            </span>
+                                          ) : null}
+                                        </>
+                                      }
+                                      topRightBadges={
+                                        media.episode ? (
+                                          <span className="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-mono font-bold uppercase bg-primary text-primary-foreground shadow-xs">
+                                            {media.episode}
                                           </span>
-                                          <span className="px-1.5 py-0.5 rounded-md font-mono font-medium bg-black/80 text-white border border-white/10">
-                                            {formatDuration(video.duration)}
-                                          </span>
-                                        </div>
-
-                                        {(() => {
-                                          const cardProg = getWatchProgress(video.chat_id, video.message_id);
-                                          const cardPct = cardProg ? (cardProg.percent !== undefined ? cardProg.percent : (cardProg.progress_percent !== undefined ? Math.round(cardProg.progress_percent) : 0)) : 0;
-                                          if (cardPct <= 0) return null;
-                                          const progressColor = cardPct >= 80 ? 'bg-emerald-400' : cardPct >= 40 ? 'bg-amber-400' : 'bg-sky-400';
-                                          return (
-                                            <div className="absolute bottom-0 left-0 right-0 h-1.5 bg-black/70 z-20 overflow-hidden">
-                                              <div
-                                                className={`${progressColor} h-full rounded-r transition-[width] duration-150 ease-out`}
-                                                style={{ width: `${Math.max(5, cardPct)}%` }}
-                                                title={`Watched: ${cardPct}%${cardProg?.last_chunk_index ? ` • Chunk #${cardProg.last_chunk_index}` : ''}`}
-                                              />
-                                            </div>
-                                          );
-                                        })()}
-                                      </div>
-
-                                      <div className={`${cardDensity.body} flex-1 flex flex-col justify-between`}>
-                                        <div>
-                                          <div className="flex items-center justify-between gap-1.5 min-w-0">
-                                            <button
-                                              type="button"
-                                              className={`text-left ${cardDensity.title} font-semibold text-foreground line-clamp-1 leading-tight hover:text-primary transition-colors cursor-pointer min-w-0 flex-1`}
-                                              title={video.filename}
-                                              onClick={() => handleStartPlay(video)}
-                                            >
-                                              {media.cleanTitle}
-                                            </button>
-                                          </div>
-                                          {renderAllChatsBadges(video, scope)}
-                                        </div>
-
-                                        <div className={`flex items-center ${cardDensity.actionRow} border-t border-border/40`}>
+                                        ) : undefined
+                                      }
+                                      bottomLeftBadge={
+                                        <span className="font-mono text-zinc-300 font-medium bg-black/75 px-1.5 py-0.5 rounded border border-white/10">
+                                          {formatBytes(fileSize)}
+                                        </span>
+                                      }
+                                      bottomRightBadge={
+                                        <span className="px-1.5 py-0.5 rounded-md font-mono font-medium bg-black/80 text-white border border-white/10">
+                                          {formatDuration(video.duration)}
+                                        </span>
+                                      }
+                                      progressPercent={cardPct > 0 ? cardPct : undefined}
+                                      progressTitle={cardProgressTitle}
+                                      title={media.cleanTitle}
+                                      titleAttr={video.filename}
+                                      onTitleClick={() => handleStartPlay(video)}
+                                      extraMeta={renderAllChatsBadges(video, scope)}
+                                      actions={
+                                        <>
                                           {defaultPlayerPref === 'vlc' ? (
                                             <Button
                                               size="sm"
@@ -4008,9 +3969,9 @@ export const CinemaView: React.FC = () => {
                                               </DropdownMenuItem>
                                             </DropdownMenuContent>
                                           </DropdownMenu>
-                                        </div>
-                                      </div>
-                                    </div>
+                                        </>
+                                      }
+                                    />
                                   );
                                 })}
                               </div>

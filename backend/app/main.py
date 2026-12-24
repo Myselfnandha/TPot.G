@@ -37,6 +37,7 @@ from app.routes.playback_grants_v3 import router as playback_grants_v3_router
 from app.routes.turbo_v3 import router as turbo_v3_router
 from app.routes.series_tracker import router as series_tracker_router
 from app.routes.library import router as library_router
+from app.routes.releases import router as releases_router
 from app.services.series_tracker import series_tracker
 from app.services.media_indexer import media_indexer
 from app.telegram.client_manager import multi_tenant_manager
@@ -184,6 +185,30 @@ async def _periodic_maintenance_loop():
         except Exception as e:
             logger.debug(f"Periodic storage maintenance notice: {e}")
 
+async def _release_watchlist_poll_loop():
+    """Periodically checks watchlist items for OTT arrivals when TMDB_API_KEY is configured."""
+    from app.config import RELEASE_POLL_INTERVAL_SECS
+    from app.services.release_catalog import release_catalog_service
+
+    interval = max(300, int(RELEASE_POLL_INTERVAL_SECS or 21600))
+    while True:
+        try:
+            await asyncio.sleep(interval)
+            if not release_catalog_service._tmdb_api_key():
+                continue
+            checked, newly_available = await release_catalog_service.refresh_watchlist()
+            if newly_available:
+                logger.info(
+                    "Release tracker detected %d newly available OTT title(s) (checked %d)",
+                    len(newly_available),
+                    checked,
+                )
+        except asyncio.CancelledError:
+            break
+        except Exception as e:
+            logger.debug(f"Release watchlist poll notice: {e}")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """
@@ -241,6 +266,11 @@ async def lifespan(app: FastAPI):
     # 5. Start Telemetry Broadcast Loop & Storage Maintenance Loop
     telemetry_task = asyncio.create_task(_telemetry_broadcast_loop())
     maintenance_task = asyncio.create_task(_periodic_maintenance_loop())
+    release_poll_task = None
+    if os.environ.get("TG_TEST_MODE") != "1":
+        from app.services.release_catalog import release_catalog_service
+        if release_catalog_service._tmdb_api_key():
+            release_poll_task = asyncio.create_task(_release_watchlist_poll_loop())
 
     try:
         from app.services.folder_watcher import folder_watcher
@@ -319,6 +349,8 @@ async def lifespan(app: FastAPI):
     logger.info("Shutting down TPot.G backend...")
     telemetry_task.cancel()
     maintenance_task.cancel()
+    if release_poll_task is not None:
+        release_poll_task.cancel()
     for bg_t in list(startup_bg_tasks):
         if not bg_t.done():
             bg_t.cancel()
@@ -328,7 +360,10 @@ async def lifespan(app: FastAPI):
     except Exception:
         pass
     try:
-        await asyncio.gather(telemetry_task, maintenance_task, *list(startup_bg_tasks), return_exceptions=True)
+        cancel_tasks = [telemetry_task, maintenance_task, *list(startup_bg_tasks)]
+        if release_poll_task is not None:
+            cancel_tasks.append(release_poll_task)
+        await asyncio.gather(*cancel_tasks, return_exceptions=True)
     except Exception:
         pass
     startup_bg_tasks.clear()
@@ -741,6 +776,7 @@ app.include_router(playback_grants_v3_router)
 app.include_router(turbo_v3_router)
 app.include_router(series_tracker_router)
 app.include_router(library_router)
+app.include_router(releases_router)
 
 # Mount Frontend Static Assets
 if FRONTEND_DIR.exists():

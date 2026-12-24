@@ -516,6 +516,14 @@ ENABLE_NOTIFICATIONS = os.getenv("ENABLE_NOTIFICATIONS", "true").strip().lower()
 NOTIFICATION_MODE = os.getenv("NOTIFICATION_MODE", "downloads_only").strip().lower()
 
 # Application Version & Auto-Update Config
+# Release Tracker (TMDB + TVmaze + OMDb + MDBList + OTT Availability)
+TMDB_API_KEY = os.getenv("TMDB_API_KEY", "").strip()
+MDBLIST_API_KEY = os.getenv("MDBLIST_API_KEY", "").strip()
+OMDB_API_KEY = os.getenv("OMDB_API_KEY", "").strip()
+RELEASE_DEFAULT_REGION = os.getenv("RELEASE_DEFAULT_REGION", "IN").strip().upper() or "IN"
+RELEASE_DEFAULT_LANGS = os.getenv("RELEASE_DEFAULT_LANGS", "ta,en,hi,te,ml").strip()
+RELEASE_POLL_INTERVAL_SECS = int(os.getenv("RELEASE_POLL_INTERVAL_SECS", "21600"))
+
 def _read_version_file() -> str:
     try:
         ver_path = ROOT_DIR / "VERSION"
