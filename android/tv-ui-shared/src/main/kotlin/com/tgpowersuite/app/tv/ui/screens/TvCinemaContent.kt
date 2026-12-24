@@ -1719,12 +1719,18 @@ private fun Modifier.dpadTextFieldNav(
     if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
     when (ev.key) {
         Key.DirectionDown -> {
+            keyboard?.hide()
             focusManager.moveFocus(FocusDirection.Down)
             true
         }
         Key.DirectionUp -> {
+            keyboard?.hide()
             focusManager.moveFocus(FocusDirection.Up)
             true
+        }
+        Key.Back, Key.Escape -> {
+            keyboard?.hide()
+            false
         }
         Key.DirectionCenter, Key.Enter -> {
             keyboard?.show()

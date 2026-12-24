@@ -82,9 +82,11 @@ fun TvTopicSelectorPane(
     val latestDateSec = remember(topics) { topics.maxOfOrNull { it.lastDateSec } ?: 0L }
     val fallbackFocusRequester = remember { FocusRequester() }
     val targetFocusRequester = initialFocusRequester ?: fallbackFocusRequester
+    var didRequestInitialFocus by remember { mutableStateOf(false) }
 
-    LaunchedEffect(loading, topics.isNotEmpty(), selectedTopic?.id) {
-        if (!loading || topics.isNotEmpty()) {
+    LaunchedEffect(loading, topics.isNotEmpty()) {
+        if (!didRequestInitialFocus && (!loading || topics.isNotEmpty())) {
+            didRequestInitialFocus = true
             runCatching { targetFocusRequester.requestFocus() }
         }
     }

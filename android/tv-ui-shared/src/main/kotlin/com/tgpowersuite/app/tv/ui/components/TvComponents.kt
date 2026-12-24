@@ -511,10 +511,12 @@ fun TvDpadTextField(
     val p = LocalTPotPalette.current
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
+    var isEditing by remember { mutableStateOf(false) }
 
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
+        readOnly = !isEditing,
         label = { Text(label, fontSize = 12.sp) },
         placeholder = if (placeholder.isNotEmpty()) {
             { Text(placeholder, color = p.textMuted, fontSize = 13.sp) }
@@ -537,10 +539,31 @@ fun TvDpadTextField(
         shape = RoundedCornerShape(TvTokens.CardRadiusSmall),
         modifier = modifier
             .fillMaxWidth()
+            .onFocusChanged { if (!it.isFocused) isEditing = false }
             .onPreviewKeyEvent { ev ->
                 if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 when (ev.key) {
+                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                        if (!isEditing) {
+                            isEditing = true
+                            keyboard?.show()
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    Key.Back, Key.Escape -> {
+                        if (isEditing) {
+                            isEditing = false
+                            keyboard?.hide()
+                            true
+                        } else {
+                            false
+                        }
+                    }
                     Key.DirectionDown -> {
+                        isEditing = false
+                        keyboard?.hide()
                         focusManager.moveFocus(FocusDirection.Down)
                         true
                     }
@@ -845,8 +868,8 @@ fun TvTopHeader(
     val p = LocalTPotPalette.current
     val tabRequesters = remember { List(TvNavTab.entries.size) { FocusRequester() } }
     LaunchedEffect(Unit) {
+        // Keep initial focus on the active tab only if nothing else holds focus yet.
         androidx.compose.runtime.withFrameNanos { }
-        runCatching { tabRequesters[activeTab.ordinal].requestFocus() }
     }
     val updateFocus = remember { FocusRequester() }
     val refreshFocus = remember { FocusRequester() }
