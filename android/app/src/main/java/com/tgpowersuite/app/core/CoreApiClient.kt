@@ -93,6 +93,7 @@ data class CoreDialog(
     val kind: String,
     val unreadCount: Int,
     val isForum: Boolean = false,
+    val photoId: String? = null,
 )
 
 data class CoreForumTopic(
@@ -355,6 +356,7 @@ class CoreApiClient(
                     kind = obj.optSafeString("kind", "chat"),
                     unreadCount = obj.optSafeInt("unread_count", 0),
                     isForum = obj.optBoolean("is_forum", false),
+                    photoId = obj.optNullableString("photo_id"),
                 )
             }
         }
@@ -439,9 +441,14 @@ class CoreApiClient(
         }
 
     /** Returns chat profile photo JPEG bytes or null if unavailable (404). */
-    suspend fun fetchChatPhotoBytes(chatId: Long): ByteArray? =
+    suspend fun fetchChatPhotoBytes(
+        chatId: Long,
+        photoId: String? = null,
+        refresh: Boolean = false,
+    ): ByteArray? =
         withContext(Dispatchers.IO) {
-            val conn = openConnection("GET", "/v1/chat_photo/$chatId", readTimeoutMs = 15_000)
+            val path = buildChatPhotoPath(chatId = chatId, photoId = photoId, refresh = refresh)
+            val conn = openConnection("GET", path, readTimeoutMs = 15_000)
             try {
                 val code = conn.responseCode
                 if (code == HttpURLConnection.HTTP_NOT_FOUND) return@withContext null
@@ -694,6 +701,26 @@ class CoreApiClient(
         if (!has(key) || isNull(key)) fallback else optDouble(key, fallback)
 
     companion object {
+        internal fun buildChatPhotoPath(
+            chatId: Long,
+            photoId: String? = null,
+            refresh: Boolean = false,
+        ): String {
+            val params = mutableListOf<String>()
+            val cleanPhotoId = photoId?.trim().orEmpty()
+            if (cleanPhotoId.isNotEmpty()) {
+                params.add("v=${URLEncoder.encode(cleanPhotoId, StandardCharsets.UTF_8.name())}")
+            }
+            if (refresh) {
+                params.add("refresh=true")
+            }
+            return if (params.isEmpty()) {
+                "/v1/chat_photo/$chatId"
+            } else {
+                "/v1/chat_photo/$chatId?${params.joinToString("&")}"
+            }
+        }
+
         internal fun normalizeLanBaseUrl(rawUrl: String): String {
             val trimmed = rawUrl.trim().trimEnd('/')
             if (trimmed.isEmpty()) return ""

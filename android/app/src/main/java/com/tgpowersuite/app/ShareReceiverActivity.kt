@@ -12,6 +12,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
 import androidx.lifecycle.lifecycleScope
 import com.tgpowersuite.app.core.CoreDialog
+import com.tgpowersuite.app.core.CoreForumTopic
 import com.tgpowersuite.app.databinding.ActivityShareReceiverBinding
 import com.tgpowersuite.app.service.StreamingForegroundService
 import com.tgpowersuite.app.ui.AuthDialogs
@@ -29,6 +30,7 @@ class ShareReceiverActivity : AppCompatActivity() {
     private var sharedPlainText: String = ""
     private var dialogs: List<CoreDialog> = emptyList()
     private var selectedDialog: CoreDialog? = null
+    private var selectedTopic: CoreForumTopic? = null
     private var stagingInProgress = false
     private var coreAuthorized = false
     private var uploadDispatched = false
@@ -65,8 +67,20 @@ class ShareReceiverActivity : AppCompatActivity() {
                 context = this,
                 dialogs = dialogs,
                 title = "Upload Destination",
+                selectedChatId = selectedDialog?.chatId,
+                selectedTopicId = selectedTopic?.id,
+                onTopicSelected = { chosen, topic ->
+                    selectedDialog = chosen
+                    selectedTopic = topic
+                    binding.btnSharePickChat.text = if (topic != null) {
+                        "${chosen.title} / #${topic.title} ▾"
+                    } else {
+                        "${chosen.title} ▾"
+                    }
+                },
             ) { chosen ->
                 selectedDialog = chosen
+                selectedTopic = null
                 binding.btnSharePickChat.text = "${chosen.title} ▾"
             }
         }
@@ -262,10 +276,11 @@ class ShareReceiverActivity : AppCompatActivity() {
             return
         }
         binding.btnShareUpload.isEnabled = false
+        val targetTopicId = selectedTopic?.id?.toLong()
         lifecycleScope.launch {
             val sendRes = runCatching {
                 val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrThrow()
-                api.sendMessage(target.chatId, textToSend)
+                api.sendMessage(target.chatId, textToSend, replyTo = targetTopicId)
             }
             sendRes.onSuccess {
                 uploadDispatched = true

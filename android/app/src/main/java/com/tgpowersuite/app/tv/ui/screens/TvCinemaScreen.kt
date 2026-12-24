@@ -46,10 +46,37 @@ private object AndroidTvThumbCache {
 }
 
 private object AndroidTvChatPhotoCache {
-    private val cache = object : LruCache<Long, ImageBitmap>(128) {}
-    fun get(chatId: Long): ImageBitmap? = cache.get(chatId)
-    fun put(chatId: Long, bmp: ImageBitmap) {
-        cache.put(chatId, bmp)
+    private data class Entry(val photoId: String?, val bitmap: ImageBitmap)
+
+    private val cache = object : LruCache<Long, Entry>(128) {}
+    private val pendingRefresh = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
+
+    fun get(chatId: Long, photoId: String?): ImageBitmap? {
+        val entry = cache.get(chatId) ?: return null
+        if (!photoId.isNullOrBlank() && entry.photoId != photoId) {
+            cache.remove(chatId)
+            return null
+        }
+        return entry.bitmap
+    }
+
+    fun put(chatId: Long, photoId: String?, bmp: ImageBitmap) {
+        cache.put(chatId, Entry(photoId, bmp))
+    }
+
+    fun consumeRefreshFlag(chatId: Long): Boolean = pendingRefresh.remove(chatId)
+
+    fun invalidateAllForRefresh(chatIds: Collection<Long>) {
+        cache.evictAll()
+        pendingRefresh.addAll(chatIds)
+    }
+
+    fun invalidateIfChanged(oldPhotoIds: Map<Long, String?>, newPhotoIds: Map<Long, String?>) {
+        for ((chatId, newId) in newPhotoIds) {
+            if (!newId.isNullOrBlank() && oldPhotoIds[chatId] != newId) {
+                cache.remove(chatId)
+            }
+        }
     }
 }
 
@@ -65,6 +92,8 @@ fun TvCinemaScreen(
 
     var rawMessages by remember { mutableStateOf<List<CoreMessage>>(emptyList()) }
     var dialogs by remember { mutableStateOf<List<TvDialogItem>>(emptyList()) }
+    var dialogPhotoIds by remember { mutableStateOf<Map<Long, String?>>(emptyMap()) }
+    var photoRefreshEpoch by remember { mutableStateOf(0) }
     var topics by remember { mutableStateOf<List<TvForumTopicItem>>(emptyList()) }
     var selectedTopic by remember { mutableStateOf<TvForumTopicItem?>(null) }
     var showTopicPicker by remember { mutableStateOf(false) }
@@ -160,13 +189,21 @@ fun TvCinemaScreen(
                 val db = TgPowerApp.instance.localDb
                 val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = forceRefresh).getOrNull()
                 if (api != null && (dialogs.isEmpty() || forceRefresh)) {
-                    val fetchedDialogs = withContext(Dispatchers.IO) {
-                        runCatching { api.getDialogs(limit = 500) }.getOrNull()?.map {
-                            TvDialogItem(it.chatId, it.title, it.username, it.kind, it.unreadCount, isForum = it.isForum)
-                        }
+                    val fetchedCoreDialogs = withContext(Dispatchers.IO) {
+                        runCatching { api.getDialogs(limit = 500) }.getOrNull()
                     }
-                    if (!fetchedDialogs.isNullOrEmpty()) {
-                        dialogs = fetchedDialogs.distinctBy { it.chatId }
+                    if (!fetchedCoreDialogs.isNullOrEmpty()) {
+                        val newPhotoIds = fetchedCoreDialogs.associate { it.chatId to it.photoId }
+                        if (forceRefresh) {
+                            AndroidTvChatPhotoCache.invalidateAllForRefresh(newPhotoIds.keys)
+                            photoRefreshEpoch++
+                        } else {
+                            AndroidTvChatPhotoCache.invalidateIfChanged(dialogPhotoIds, newPhotoIds)
+                        }
+                        dialogPhotoIds = newPhotoIds
+                        dialogs = fetchedCoreDialogs.map {
+                            TvDialogItem(it.chatId, it.title, it.username, it.kind, it.unreadCount, isForum = it.isForum)
+                        }.distinctBy { it.chatId }
                     }
                 }
                 var selfUserId = TgPowerApp.instance.credentialStore.getAccountMetadata(0)?.userId?.takeIf { it > 0L }
@@ -507,18 +544,26 @@ fun TvCinemaScreen(
             bmp
         },
         chatPhotoProvider = { chatId ->
-            var bmp by remember(chatId) { mutableStateOf(AndroidTvChatPhotoCache.get(chatId)) }
-            LaunchedEffect(chatId, isVisible) {
+            val photoId = dialogPhotoIds[chatId]
+            var bmp by remember(chatId, photoId, photoRefreshEpoch) {
+                mutableStateOf(AndroidTvChatPhotoCache.get(chatId, photoId))
+            }
+            LaunchedEffect(chatId, photoId, photoRefreshEpoch, isVisible) {
                 if (!isVisible || bmp != null || chatId == 0L) return@LaunchedEffect
+                val shouldRefresh = AndroidTvChatPhotoCache.consumeRefreshFlag(chatId)
                 val loaded = withContext(Dispatchers.IO) {
                     runCatching {
                         val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrNull() ?: return@runCatching null
-                        val bytes = api.fetchChatPhotoBytes(chatId = chatId) ?: return@runCatching null
+                        val bytes = api.fetchChatPhotoBytes(
+                            chatId = chatId,
+                            photoId = photoId,
+                            refresh = shouldRefresh,
+                        ) ?: return@runCatching null
                         BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
                     }.getOrNull()
                 }
                 if (loaded != null) {
-                    AndroidTvChatPhotoCache.put(chatId, loaded)
+                    AndroidTvChatPhotoCache.put(chatId, photoId, loaded)
                     bmp = loaded
                 }
             }

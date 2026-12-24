@@ -60,6 +60,8 @@ import {
 
 interface DockedTelegramChatProps {
   chat: ChatItem;
+  topicId?: number | null;
+  topicTitle?: string;
   allChats?: ChatItem[];
   onBackToChats: () => void;
   onClose?: () => void;
@@ -118,6 +120,8 @@ const formatMsgTime = (isoDate?: string | null): string => {
 
 export const DockedTelegramChat: React.FC<DockedTelegramChatProps> = ({
   chat,
+  topicId = null,
+  topicTitle,
   allChats = [],
   onBackToChats,
   onClose,
@@ -236,7 +240,8 @@ export const DockedTelegramChat: React.FC<DockedTelegramChatProps> = ({
     [chat.username, effectiveChatId, addToast]
   );
 
-  const isFilteredView = Boolean(serverSearchQuery.trim() || mediaFilter !== 'all');
+  const hasTopicFilter = typeof topicId === 'number' && topicId > 0;
+  const isFilteredView = Boolean(serverSearchQuery.trim() || mediaFilter !== 'all' || hasTopicFilter);
   const messages = useMemo(
     () => (isFilteredView ? filteredMessages : thread.orderedMessages),
     [isFilteredView, filteredMessages, thread.orderedMessages]
@@ -272,7 +277,7 @@ export const DockedTelegramChat: React.FC<DockedTelegramChatProps> = ({
         aliases: chat.aliases,
       }).scopeKey;
       const mfParam = filterType !== 'all' ? filterType : undefined;
-      const hasFilter = Boolean((searchTerm || '').trim() || mfParam);
+      const hasFilter = Boolean((searchTerm || '').trim() || mfParam || hasTopicFilter);
 
       if (!silent) {
         if (hasFilter) setFilteredLoading(true);
@@ -282,7 +287,15 @@ export const DockedTelegramChat: React.FC<DockedTelegramChatProps> = ({
 
       try {
         if (hasFilter) {
-          const res = await api.getChatMessages(chatId, PAGE_SIZE, 0, searchTerm || undefined, mfParam);
+          const res = await api.getChatMessages(
+            chatId,
+            PAGE_SIZE,
+            0,
+            searchTerm || undefined,
+            mfParam,
+            undefined,
+            hasTopicFilter ? topicId : undefined
+          );
           if (String(activeChatIdRef.current) !== String(chatId)) return;
           const chronological = [...(res.messages || [])].reverse();
           setFilteredMessages(chronological);
@@ -326,7 +339,7 @@ export const DockedTelegramChat: React.FC<DockedTelegramChatProps> = ({
         }
       }
     },
-    [serverSearchQuery, mediaFilter, chat.name, chat.type, chat.canonical_peer_id, chat.account_id, chat.aliases]
+    [serverSearchQuery, mediaFilter, hasTopicFilter, topicId, chat.name, chat.type, chat.canonical_peer_id, chat.account_id, chat.aliases]
   );
 
   const loadInfo = useCallback(async (chatId: string | number) => {
@@ -399,26 +412,26 @@ export const DockedTelegramChat: React.FC<DockedTelegramChatProps> = ({
       setFilteredMessages([]);
       setErrorInfo(null);
 
-      const existingThread = chatSyncStore.getThread(targetScope);
-      if (existingThread.initialLoaded) {
-        // Instantly show preserved thread scrollback while healing any missed forward delta / edits
-        void chatSyncStore.reconcileThread(targetScope, 'chat_switch_back');
-        setTimeout(() => {
-          if (!cancelled && !showScrollBottomRef.current && !hasPendingJumpForCurrentChat()) {
-            scrollContainerToBottom(containerRef.current, 'auto');
-          }
-        }, 40);
-      } else {
-        setLocalLoading(true);
+      if (hasTopicFilter) {
+        setFilteredLoading(true);
         try {
-          const res = await api.getChatMessages(effectiveChatId, PAGE_SIZE, 0);
+          const res = await api.getChatMessages(
+            effectiveChatId,
+            PAGE_SIZE,
+            0,
+            undefined,
+            undefined,
+            undefined,
+            topicId
+          );
           if (cancelled) return;
-          chatSyncStore.applyMessagesResponse(targetScope, res);
+          const chronological = [...(res.messages || [])].reverse();
+          setFilteredMessages(chronological);
+          setFilteredHasMore((res.messages || []).length >= PAGE_SIZE);
           setTimeout(() => {
             if (!cancelled && !hasPendingJumpForCurrentChat()) {
               scrollContainerToBottom(containerRef.current, 'auto');
               setShowScrollBottom(false);
-              chatSyncStore.clearNewJumpCounter(targetScope);
             }
           }, 60);
         } catch (err: any) {
@@ -427,7 +440,40 @@ export const DockedTelegramChat: React.FC<DockedTelegramChatProps> = ({
           }
         } finally {
           if (!cancelled) {
-            setLocalLoading(false);
+            setFilteredLoading(false);
+          }
+        }
+      } else {
+        const existingThread = chatSyncStore.getThread(targetScope);
+        if (existingThread.initialLoaded) {
+          // Instantly show preserved thread scrollback while healing any missed forward delta / edits
+          void chatSyncStore.reconcileThread(targetScope, 'chat_switch_back');
+          setTimeout(() => {
+            if (!cancelled && !showScrollBottomRef.current && !hasPendingJumpForCurrentChat()) {
+              scrollContainerToBottom(containerRef.current, 'auto');
+            }
+          }, 40);
+        } else {
+          setLocalLoading(true);
+          try {
+            const res = await api.getChatMessages(effectiveChatId, PAGE_SIZE, 0);
+            if (cancelled) return;
+            chatSyncStore.applyMessagesResponse(targetScope, res);
+            setTimeout(() => {
+              if (!cancelled && !hasPendingJumpForCurrentChat()) {
+                scrollContainerToBottom(containerRef.current, 'auto');
+                setShowScrollBottom(false);
+                chatSyncStore.clearNewJumpCounter(targetScope);
+              }
+            }, 60);
+          } catch (err: any) {
+            if (!cancelled) {
+              setErrorInfo(toContextualError(err, `Chat Messages (${chatIdentityName})`, 'Unable to load Telegram messages.'));
+            }
+          } finally {
+            if (!cancelled) {
+              setLocalLoading(false);
+            }
           }
         }
       }
@@ -458,6 +504,8 @@ export const DockedTelegramChat: React.FC<DockedTelegramChatProps> = ({
     chatIdentityType,
     chatIdentityName,
     effectiveChatId,
+    hasTopicFilter,
+    topicId,
     scopeKey,
     loadInfo,
     hasPendingJumpForCurrentChat,
@@ -501,7 +549,15 @@ export const DockedTelegramChat: React.FC<DockedTelegramChatProps> = ({
     setLoadingOlder(true);
     try {
       const mfParam = mediaFilter !== 'all' ? mediaFilter : undefined;
-      const res = await api.getChatMessages(effectiveChatId, PAGE_SIZE, oldestId, serverSearchQuery || undefined, mfParam);
+      const res = await api.getChatMessages(
+        effectiveChatId,
+        PAGE_SIZE,
+        oldestId,
+        serverSearchQuery || undefined,
+        mfParam,
+        undefined,
+        hasTopicFilter ? topicId : undefined
+      );
       if (String(activeChatIdRef.current) !== String(chat.id)) return;
       const olderChronological = [...(res.messages || [])].reverse();
       if (isFilteredView) {
@@ -933,6 +989,7 @@ export const DockedTelegramChat: React.FC<DockedTelegramChatProps> = ({
               {getChatIcon(chat.type)}
               {chat.photo_url && (
                 <img
+                  key={chat.photo_url}
                   src={chat.photo_url}
                   alt=""
                   className="absolute inset-0 w-full h-full object-cover"
@@ -945,6 +1002,12 @@ export const DockedTelegramChat: React.FC<DockedTelegramChatProps> = ({
             <div className="min-w-0">
               <div className="text-xs font-semibold text-foreground truncate leading-tight flex items-center gap-1.5">
                 <span className="truncate">{chat.name}</span>
+                {hasTopicFilter && topicTitle && (
+                  <span className="inline-flex items-center gap-0.5 text-[10px] font-medium px-1.5 py-0 rounded-full bg-primary/15 text-primary truncate max-w-[110px] shrink-0">
+                    <Hash className="w-2.5 h-2.5 shrink-0" />
+                    <span className="truncate">{topicTitle}</span>
+                  </span>
+                )}
                 <span
                   data-testid="sync-health-dot"
                   data-sync-health={thread.reconciling ? 'reconciling' : syncHealth}

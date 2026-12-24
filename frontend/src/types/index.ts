@@ -1,5 +1,13 @@
 export type TabType = 'cinema' | 'dashboard' | 'settings' | 'releases' | 'uploader' | 'sniffer' | 'history';
 
+export interface ForumTopicItem {
+  id: number;
+  title: string;
+  unread_count?: number;
+  icon_color?: number | null;
+  last_date?: string | number | null;
+}
+
 export interface ChatItem {
   id: number | string;
   name: string;
@@ -8,7 +16,9 @@ export interface ChatItem {
   unread_count?: number;
   pinned?: boolean;
   photo_url?: string | null;
+  photo_id?: string | null;
   has_avatar?: boolean;
+  is_forum?: boolean;
   last_message_date?: number | null;
   is_contact?: boolean;
   canonical_peer_id?: string | null;

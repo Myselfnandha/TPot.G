@@ -8,6 +8,7 @@ import type {
   ChatItem,
   ChatMessagesResponse,
   ChatReconcileResponse,
+  ForumTopicItem,
   HydrateMessagesResponse,
   CinemaVideo,
   ContinueWatchingItem,
@@ -431,6 +432,15 @@ class ApiService {
     return this.request<ChatItem[]>(`/api/chats${forceRefresh ? '?force_refresh=true' : ''}`);
   }
 
+  async getChatTopics(chatId: string | number): Promise<ForumTopicItem[]> {
+    const res = await this.request<ForumTopicItem[] | { topics?: ForumTopicItem[] }>(
+      `/api/chats/${encodeURIComponent(chatId)}/topics`
+    );
+    if (Array.isArray(res)) return res;
+    if (res && Array.isArray(res.topics)) return res.topics;
+    return [];
+  }
+
   async getChatMessages(
     chatId: string | number,
     limit = 35,
@@ -443,7 +453,8 @@ class ApiService {
       direction?: 'backward' | 'forward';
       fetchAll?: boolean;
       reconcileRecent?: number;
-    }
+    },
+    topicId?: number | null
   ): Promise<ChatMessagesResponse> {
     const params = new URLSearchParams({
       limit: String(limit),
@@ -457,6 +468,9 @@ class ApiService {
     if (syncOptions?.fetchAll) params.set('fetch_all', 'true');
     if (syncOptions?.reconcileRecent && syncOptions.reconcileRecent > 0) {
       params.set('reconcile_recent', String(syncOptions.reconcileRecent));
+    }
+    if (typeof topicId === 'number' && topicId > 0) {
+      params.set('topic_id', String(topicId));
     }
     return this.request<ChatMessagesResponse>(
       `/api/chats/${encodeURIComponent(chatId)}/messages?${params.toString()}`

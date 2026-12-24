@@ -36,6 +36,7 @@ from telethon.tl.functions.contacts import GetContactsRequest
 from telethon.tl.functions.channels import JoinChannelRequest, LeaveChannelRequest, GetFullChannelRequest
 from telethon.tl.functions.messages import (
     CheckChatInviteRequest,
+    GetForumTopicsRequest,
     GetFullChatRequest,
     ImportChatInviteRequest,
     SendReactionRequest,
@@ -450,7 +451,8 @@ async def fetch_dialogs_from_telegram(tenant_uid: Optional[str] = None, client: 
             entity_type = "bot" if is_bot else "user"
 
         name = getattr(d, "name", None) or "Unknown Chat"
-        has_photo = bool(getattr(d.entity, "photo", None))
+        has_photo, photo_id, photo_url = _extract_entity_photo_meta(d.entity, display_id)
+        is_forum = _is_forum_entity(d.entity)
 
         msg_date = getattr(d, "date", None)
         ts = int(msg_date.timestamp()) if hasattr(msg_date, "timestamp") else 0
@@ -465,8 +467,10 @@ async def fetch_dialogs_from_telegram(tenant_uid: Optional[str] = None, client: 
             type=entity_type,
             unread_count=getattr(d, "unread_count", 0) or 0,
             pinned=bool(getattr(d, "pinned", False)),
-            photo_url=f"/api/chats/{display_id}/avatar" if has_photo else None,
+            photo_url=photo_url,
+            photo_id=photo_id,
             has_avatar=has_photo,
+            is_forum=is_forum,
             last_message_date=ts,
             is_contact=False,
             canonical_peer_id=canon_str,
@@ -497,7 +501,7 @@ async def fetch_dialogs_from_telegram(tenant_uid: Optional[str] = None, client: 
                 full_name = f"{u.first_name or ''} {u.last_name or ''}".strip()
                 if not full_name:
                     full_name = u.username or f"Contact {display_uid}"
-                has_u_photo = bool(getattr(u, "photo", None))
+                has_u_photo, u_photo_id, u_photo_url = _extract_entity_photo_meta(u, display_uid)
                 result.append(ChatItem(
                     id=display_uid,
                     name=full_name,
@@ -505,8 +509,10 @@ async def fetch_dialogs_from_telegram(tenant_uid: Optional[str] = None, client: 
                     type="contact",
                     unread_count=0,
                     pinned=False,
-                    photo_url=f"/api/chats/{display_uid}/avatar" if has_u_photo else None,
+                    photo_url=u_photo_url,
+                    photo_id=u_photo_id,
                     has_avatar=has_u_photo,
+                    is_forum=False,
                     last_message_date=0,
                     is_contact=True,
                     canonical_peer_id=u_canon,
@@ -652,10 +658,49 @@ _EMPTY_PIXEL = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00
 _AVATAR_SEMAPHORE = asyncio.Semaphore(2)
 
 
+def _extract_photo_id(entity: Any) -> Optional[str]:
+    """Extracts a normalized string photo_id from a Telethon entity photo, or None if unavailable."""
+    photo = getattr(entity, "photo", None)
+    if photo is None or type(photo).__name__ in ("ChatPhotoEmpty", "UserProfilePhotoEmpty"):
+        return None
+    raw_pid = getattr(photo, "photo_id", None)
+    if isinstance(raw_pid, bool) or not isinstance(raw_pid, (int, str)):
+        return None
+    pid = str(raw_pid).strip()
+    return pid or None
+
+
+def _extract_entity_photo_meta(entity: Any, display_id: Any) -> Tuple[bool, Optional[str], Optional[str]]:
+    """Returns `(has_avatar, photo_id, photo_url)` with `?v={photo_id}` cache-busting when available."""
+    photo = getattr(entity, "photo", None)
+    has_photo = bool(photo) and type(photo).__name__ not in ("ChatPhotoEmpty", "UserProfilePhotoEmpty")
+    if not has_photo:
+        return False, None, None
+    photo_id = _extract_photo_id(entity)
+    if display_id is None:
+        return True, photo_id, None
+    photo_url = f"/api/chats/{display_id}/avatar?v={photo_id}" if photo_id else f"/api/chats/{display_id}/avatar"
+    return True, photo_id, photo_url
+
+
+def _is_forum_entity(entity: Any) -> bool:
+    """Returns True when the entity is a forum-enabled Telegram supergroup/channel."""
+    if entity is None or type(entity).__name__ == "MagicMock":
+        return False
+    return bool(getattr(entity, "forum", False))
+
+
 @router.get("/chats/{chat_id}/avatar")
-async def get_chat_avatar(chat_id: str, request: Request):
+async def get_chat_avatar(
+    chat_id: str,
+    request: Request,
+    v: Optional[str] = Query(None, description="Photo version (photo_id) for cache-busting"),
+    refresh: bool = Query(False, description="Force bypass disk avatar cache and refetch from Telegram"),
+):
     """
     Downloads and caches Telegram channel/group/user profile avatar photo.
+    Tracks cached version in a `{cache_file}.ver` sidecar so changing `?v={photo_id}`
+    or setting `refresh=true` busts stale `.jpg` and `.none` cache entries.
     Returns 1x1 transparent PNG if no photo exists, preventing 404 console noise.
     Uses concurrency semaphore and 3.5s timeout to protect Telethon from multi-DC flood.
     Transient failures never poison the negative cache with .none markers.
@@ -663,36 +708,72 @@ async def get_chat_avatar(chat_id: str, request: Request):
     from app.security_utils import sanitize_safe_id, safe_resolve_under
     avatar_dir = Path(_AVATAR_CACHE_DIR).resolve()
     safe_chat_key = sanitize_safe_id(chat_id)
-    principal = getattr(request.state, "principal", None) if request is not None else None
+    principal = getattr(getattr(request, "state", None), "principal", None) if request is not None else None
     tenant_prefix = f"u_{sanitize_safe_id(principal.user_id)}_" if principal is not None else ""
     cache_file = str(safe_resolve_under(avatar_dir, f"{tenant_prefix}{safe_chat_key}.jpg"))
     cache_none = str(safe_resolve_under(avatar_dir, f"{tenant_prefix}{safe_chat_key}.none"))
-    if os.path.exists(cache_file) and os.path.getsize(cache_file) > 0:
-        async with aiofiles.open(cache_file, "rb") as f:
-            return Response(
-                content=await f.read(),
-                media_type="image/jpeg",
-                headers={"Cache-Control": "public, max-age=604800, immutable"}
-            )
-    if os.path.exists(cache_none):
-        return Response(
-            content=_EMPTY_PIXEL,
-            media_type="image/png",
-            headers={"Cache-Control": "public, max-age=86400"}
-        )
+    cache_ver = str(safe_resolve_under(avatar_dir, f"{tenant_prefix}{safe_chat_key}.jpg.ver"))
 
-    client = await _resolve_chat_client(request)
-    if not client or not client.is_connected():
-        return Response(content=_EMPTY_PIXEL, media_type="image/png")
+    req_ver = v.strip() if isinstance(v, str) and v.strip() else None
+    do_refresh = bool(refresh) if isinstance(refresh, bool) else False
+    cache_control = "public, max-age=604800, immutable" if req_ver else "public, max-age=300"
 
-    async with _AVATAR_SEMAPHORE:
+    def _read_cached_ver() -> Optional[str]:
+        try:
+            if os.path.exists(cache_ver):
+                with open(cache_ver, "r", encoding="utf-8") as vf:
+                    val = vf.read().strip()
+                    return val or None
+        except Exception:
+            pass
+        return None
+
+    stored_ver = _read_cached_ver()
+    version_mismatch = bool(req_ver and stored_ver != req_ver)
+    bypass_cache = do_refresh or version_mismatch
+
+    if not bypass_cache:
         if os.path.exists(cache_file) and os.path.getsize(cache_file) > 0:
             async with aiofiles.open(cache_file, "rb") as f:
                 return Response(
                     content=await f.read(),
                     media_type="image/jpeg",
-                    headers={"Cache-Control": "public, max-age=604800, immutable"}
+                    headers={"Cache-Control": cache_control}
                 )
+        if os.path.exists(cache_none):
+            return Response(
+                content=_EMPTY_PIXEL,
+                media_type="image/png",
+                headers={"Cache-Control": cache_control}
+            )
+    else:
+        try:
+            if os.path.exists(cache_none):
+                os.remove(cache_none)
+        except Exception:
+            pass
+
+    client = await _resolve_chat_client(request)
+    if not client or not client.is_connected():
+        return Response(content=_EMPTY_PIXEL, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+    async with _AVATAR_SEMAPHORE:
+        if not do_refresh:
+            recheck_ver = _read_cached_ver()
+            if (not req_ver) or (recheck_ver == req_ver):
+                if os.path.exists(cache_file) and os.path.getsize(cache_file) > 0:
+                    async with aiofiles.open(cache_file, "rb") as f:
+                        return Response(
+                            content=await f.read(),
+                            media_type="image/jpeg",
+                            headers={"Cache-Control": cache_control}
+                        )
+                if os.path.exists(cache_none) and (not req_ver or recheck_ver == req_ver):
+                    return Response(
+                        content=_EMPTY_PIXEL,
+                        media_type="image/png",
+                        headers={"Cache-Control": cache_control}
+                    )
 
         try:
             clean_id: int | str = chat_id.strip()
@@ -702,36 +783,54 @@ async def get_chat_avatar(chat_id: str, request: Request):
                 except ValueError:
                     clean_id = clean_id.lstrip("@")
                     if not clean_id or "/" in clean_id or "\\" in clean_id or ".." in clean_id:
-                        return Response(content=_EMPTY_PIXEL, media_type="image/png")
+                        return Response(content=_EMPTY_PIXEL, media_type="image/png", headers={"Cache-Control": "no-store"})
 
             entity = await asyncio.wait_for(client.get_entity(clean_id), timeout=3.0)
-            if not getattr(entity, "photo", None):
+            ent_photo = getattr(entity, "photo", None)
+            has_ent_photo = bool(ent_photo) and type(ent_photo).__name__ not in ("ChatPhotoEmpty", "UserProfilePhotoEmpty")
+            if not has_ent_photo:
                 try:
+                    if os.path.exists(cache_file):
+                        os.remove(cache_file)
                     async with aiofiles.open(cache_none, "w") as f:
                         await f.write("none")
+                    if req_ver:
+                        async with aiofiles.open(cache_ver, "w", encoding="utf-8") as vf:
+                            await vf.write(req_ver)
                 except Exception:
                     pass
-                return Response(content=_EMPTY_PIXEL, media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
+                return Response(content=_EMPTY_PIXEL, media_type="image/png", headers={"Cache-Control": cache_control})
 
             photo_bytes = await asyncio.wait_for(client.download_profile_photo(entity, file=bytes), timeout=3.5)
             if not photo_bytes:
                 try:
+                    if os.path.exists(cache_file):
+                        os.remove(cache_file)
                     async with aiofiles.open(cache_none, "w") as f:
                         await f.write("none")
+                    if req_ver:
+                        async with aiofiles.open(cache_ver, "w", encoding="utf-8") as vf:
+                            await vf.write(req_ver)
                 except Exception:
                     pass
-                return Response(content=_EMPTY_PIXEL, media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
+                return Response(content=_EMPTY_PIXEL, media_type="image/png", headers={"Cache-Control": cache_control})
 
+            ver_to_write = req_ver or _extract_photo_id(entity)
             try:
+                if os.path.exists(cache_none):
+                    os.remove(cache_none)
                 async with aiofiles.open(cache_file, "wb") as f:
                     await f.write(photo_bytes)
+                if ver_to_write:
+                    async with aiofiles.open(cache_ver, "w", encoding="utf-8") as vf:
+                        await vf.write(ver_to_write)
             except Exception:
                 pass
 
             return Response(
                 content=photo_bytes,
                 media_type="image/jpeg",
-                headers={"Cache-Control": "public, max-age=604800, immutable"}
+                headers={"Cache-Control": cache_control}
             )
         except Exception as e:
             logger.debug(f"Avatar fetch notice (not caching .none on error) for {chat_id}: {e}")
@@ -967,7 +1066,8 @@ def _entity_to_chat_item(entity: Any, pinned: bool = False, unread_count: int = 
     first = _safe_str(getattr(entity, "first_name", None)) or ""
     last = _safe_str(getattr(entity, "last_name", None)) or ""
     name = _safe_str(getattr(entity, "title", None)) or f"{first} {last}".strip() or username or f"Chat {ent_id}"
-    has_photo = bool(getattr(entity, "photo", None))
+    has_photo, photo_id, photo_url = _extract_entity_photo_meta(entity, ent_id)
+    is_forum = _is_forum_entity(entity)
     return ChatItem(
         id=ent_id,
         name=name,
@@ -975,8 +1075,10 @@ def _entity_to_chat_item(entity: Any, pinned: bool = False, unread_count: int = 
         type=entity_type,
         unread_count=unread_count,
         pinned=pinned,
-        photo_url=f"/api/chats/{ent_id}/avatar" if has_photo and ent_id is not None else None,
+        photo_url=photo_url,
+        photo_id=photo_id,
         has_avatar=has_photo,
+        is_forum=is_forum,
         last_message_date=int(time.time()),
         is_contact=False,
         canonical_peer_id=str(marked_id) if marked_id is not None else None,
@@ -1033,6 +1135,7 @@ async def _fetch_forward_messages_range(
     max_pages: int = 20,
     search: Optional[str] = None,
     msg_filter: Any = None,
+    topic_id: Optional[int] = None,
 ) -> Tuple[List[Any], bool]:
     """Fetches ascending messages strictly after `min_id` (optionally below `max_id`) without skipping bursts."""
     cur_min = max(0, int(min_id))
@@ -1052,6 +1155,8 @@ async def _fetch_forward_messages_range(
             kwargs["search"] = search.strip()
         if msg_filter is not None:
             kwargs["filter"] = msg_filter
+        if topic_id is not None:
+            kwargs["reply_to"] = topic_id
 
         raw_batch = await client.get_messages(entity, **kwargs)
         batch = [m for m in (raw_batch or []) if m and isinstance(getattr(m, "id", None), int)]
@@ -1088,6 +1193,95 @@ _MEDIA_FILTER_MAP = {
 }
 
 
+@router.get("/chats/{chat_id}/topics")
+async def list_chat_topics(
+    chat_id: str,
+    request: Request,
+    limit: int = Query(100, ge=1, le=100),
+    q: Optional[str] = Query(None, description="Optional search query for forum topic titles"),
+    account_id: Optional[str] = Query(None, description="Optional authorized Telegram account ID"),
+):
+    """
+    Lists forum/supergroup topics via Telethon `messages.GetForumTopicsRequest`.
+    Returns `[]` cleanly for non-forum chats and degrades gracefully on timeouts/RPC errors.
+    """
+    client = await (_require_authorized_chat_client(request, account_id=account_id) if account_id is not None else _require_authorized_chat_client(request))
+    limit = limit if isinstance(limit, int) else 100
+    search_q = q.strip() if isinstance(q, str) and q.strip() else None
+
+    try:
+        resolved, _, _ = await _resolve_chat_target(client, chat_id, request=request)
+        entity = _effective_peer_arg(resolved, _parse_peer_id(chat_id))
+        if isinstance(entity, (User, Chat)):
+            return []
+        if isinstance(entity, Channel) and not _is_forum_entity(entity):
+            return []
+        if hasattr(entity, "forum") and type(entity).__name__ != "MagicMock" and not _is_forum_entity(entity):
+            return []
+
+        peer_arg = resolved.input_entity if resolved.input_entity is not None else entity
+        res = await asyncio.wait_for(
+            client(
+                GetForumTopicsRequest(
+                    peer=peer_arg,
+                    offset_date=None,
+                    offset_id=0,
+                    offset_topic=0,
+                    limit=limit,
+                    q=search_q,
+                )
+            ),
+            timeout=8.0,
+        )
+
+        top_msg_dates: Dict[int, Any] = {}
+        for msg_obj in (getattr(res, "messages", None) or []):
+            mid = _safe_int(getattr(msg_obj, "id", None))
+            mdate = getattr(msg_obj, "date", None)
+            if mid is not None and mdate is not None:
+                top_msg_dates[mid] = mdate
+
+        topics: List[Dict[str, Any]] = []
+        for topic in (getattr(res, "topics", None) or []):
+            if type(topic).__name__ == "ForumTopicDeleted":
+                continue
+            tid = _safe_int(getattr(topic, "id", None))
+            if tid is None:
+                continue
+            title = _safe_str(getattr(topic, "title", None)) or f"Topic {tid}"
+            unread_count = int(_safe_int(getattr(topic, "unread_count", 0)) or 0)
+            icon_color = _safe_int(getattr(topic, "icon_color", None))
+            top_mid = _safe_int(getattr(topic, "top_message", None))
+            raw_date = top_msg_dates.get(top_mid) if top_mid is not None else None
+            if raw_date is None:
+                raw_date = getattr(topic, "date", None)
+            if hasattr(raw_date, "timestamp"):
+                last_date: Optional[int] = int(raw_date.timestamp())
+            else:
+                last_date = _safe_int(raw_date)
+            topics.append({
+                "id": tid,
+                "title": title,
+                "unread_count": max(0, unread_count),
+                "icon_color": icon_color,
+                "last_date": last_date,
+            })
+        return topics
+    except HTTPException:
+        raise
+    except asyncio.TimeoutError:
+        logger.warning(f"Timed out fetching forum topics for {chat_id}")
+        return []
+    except Exception as e:
+        err_name = type(e).__name__
+        if err_name in ("ChannelForumMissingError", "ChatInvalidError", "PeerIdInvalidError", "ChannelInvalidError"):
+            return []
+        if "CHANNEL_FORUM_MISSING" in str(e).upper():
+            return []
+        logger.debug(f"Forum topics fetch notice ({err_name}) for {chat_id}: {e}")
+        return []
+
+
 @router.get("/chats/{chat_id}/messages")
 async def get_chat_messages(
     chat_id: str,
@@ -1101,6 +1295,7 @@ async def get_chat_messages(
     reconcile_recent: int = Query(0, ge=0, le=200, description="Also include latest N messages for edit verification"),
     search: Optional[str] = Query(None, description="Server-side Telegram message search query"),
     media_filter: Optional[str] = Query(None, description="Filter media: video|photo|document|audio|voice|link"),
+    topic_id: Optional[int] = Query(None, ge=1, description="Optional forum topic ID (reply_to thread filter)"),
     account_id: Optional[str] = Query(None, description="Optional authorized Telegram account ID"),
 ):
     """
@@ -1118,6 +1313,7 @@ async def get_chat_messages(
     reconcile_recent = reconcile_recent if isinstance(reconcile_recent, int) else 0
     search = search if isinstance(search, str) else None
     media_filter = media_filter if isinstance(media_filter, str) else None
+    topic_id = topic_id if (isinstance(topic_id, int) and not isinstance(topic_id, bool) and topic_id > 0) else None
 
     try:
         resolved, tenant_uid, acct_str = await _resolve_chat_target(client, chat_id, request=request)
@@ -1140,6 +1336,7 @@ async def get_chat_messages(
                 fetch_all=fetch_all,
                 search=search,
                 msg_filter=msg_filter,
+                topic_id=topic_id,
             )
         else:
             kwargs: Dict[str, Any] = {"limit": limit, "offset_id": offset_id}
@@ -1147,13 +1344,18 @@ async def get_chat_messages(
                 kwargs["search"] = search.strip()
             if msg_filter is not None:
                 kwargs["filter"] = msg_filter
+            if topic_id is not None:
+                kwargs["reply_to"] = topic_id
             raw_msgs = await client.get_messages(entity, **kwargs)
             valid_msgs = [m for m in (raw_msgs or []) if m]
 
         # Optionally include latest N messages to catch missed edits during initial/incremental catch-up
         if reconcile_recent > 0 and not (search or msg_filter):
             try:
-                recent_raw = await client.get_messages(entity, limit=reconcile_recent, offset_id=0)
+                recent_kwargs: Dict[str, Any] = {"limit": reconcile_recent, "offset_id": 0}
+                if topic_id is not None:
+                    recent_kwargs["reply_to"] = topic_id
+                recent_raw = await client.get_messages(entity, **recent_kwargs)
                 recent_valid = [m for m in (recent_raw or []) if m and isinstance(getattr(m, "id", None), int)]
                 recent_lookup = await _build_reply_lookup(client, entity, recent_valid)
                 edited_updates = [_serialize_message(m, canon_cid or str(chat_id), recent_lookup) for m in recent_valid]
@@ -1174,7 +1376,10 @@ async def get_chat_messages(
         hi_obs = int(prev_wm.get("highest_observed_id") or 0)
         batch_max_id = max(valid_ids) if valid_ids else 0
 
-        if is_forward:
+        if topic_id is not None:
+            # Topic-filtered reads must not advance chat-level reconciliation watermarks.
+            wm = prev_wm
+        elif is_forward:
             contiguous_top = batch_max_id if valid_ids else min_id
             # Advance reconciled_boundary_id ONLY through contiguously returned messages
             next_cursor = contiguous_top

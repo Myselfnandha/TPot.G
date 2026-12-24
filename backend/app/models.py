@@ -27,7 +27,9 @@ class ChatItem(BaseModel):
     unread_count: int = 0
     pinned: bool = False
     photo_url: Optional[str] = None
+    photo_id: Optional[str] = None
     has_avatar: bool = False
+    is_forum: bool = False
     last_message_date: Optional[int] = None
     is_contact: bool = False
     canonical_peer_id: Optional[str] = None
