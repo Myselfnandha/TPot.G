@@ -39,12 +39,15 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -72,10 +75,19 @@ fun TvTopicSelectorPane(
     onSelectTopic: (TvForumTopicItem?) -> Unit,
     modifier: Modifier = Modifier,
     headerSubtitle: String = "Select Topic",
+    initialFocusRequester: FocusRequester? = null,
 ) {
     val p = LocalTPotPalette.current
     val totalUnread = remember(topics) { topics.sumOf { it.unreadCount.coerceAtLeast(0).toLong() } }
     val latestDateSec = remember(topics) { topics.maxOfOrNull { it.lastDateSec } ?: 0L }
+    val fallbackFocusRequester = remember { FocusRequester() }
+    val targetFocusRequester = initialFocusRequester ?: fallbackFocusRequester
+
+    LaunchedEffect(loading, topics.isNotEmpty(), selectedTopic?.id) {
+        if (!loading || topics.isNotEmpty()) {
+            runCatching { targetFocusRequester.requestFocus() }
+        }
+    }
 
     Column(
         modifier = modifier
@@ -139,17 +151,19 @@ fun TvTopicSelectorPane(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 item(key = "all_topics") {
+                    val isSelected = selectedTopic == null
                     TvTopicCard(
                         title = "All Topics",
                         metaText = if (topics.isEmpty()) "All messages & media" else "${topics.size} topics",
                         dateText = formatTopicDate(latestDateSec),
                         unreadCount = totalUnread,
-                        selected = selectedTopic == null,
+                        selected = isSelected,
                         icon = Icons.Rounded.Forum,
                         iconBgColor = p.accentDim,
                         iconTint = p.accentBright,
                         pinned = false,
                         closed = false,
+                        modifier = if (isSelected || topics.isEmpty()) Modifier.focusRequester(targetFocusRequester) else Modifier,
                         onClick = { onSelectTopic(null) },
                     )
                 }
@@ -189,17 +203,19 @@ fun TvTopicSelectorPane(
                                 append("Topic #${topic.id}")
                             }
                         }
+                        val isSelected = selectedTopic?.id == topic.id
                         TvTopicCard(
                             title = topic.title,
                             metaText = meta,
                             dateText = formatTopicDate(topic.lastDateSec),
                             unreadCount = topic.unreadCount.toLong(),
-                            selected = selectedTopic?.id == topic.id,
+                            selected = isSelected,
                             icon = if (topic.closed) Icons.Rounded.Lock else Icons.Rounded.Tag,
                             iconBgColor = resolvedColor.copy(alpha = 0.20f),
                             iconTint = resolvedColor,
                             pinned = topic.pinned,
                             closed = topic.closed,
+                            modifier = if (isSelected) Modifier.focusRequester(targetFocusRequester) else Modifier,
                             onClick = { onSelectTopic(topic) },
                         )
                     }
@@ -319,6 +335,7 @@ private fun TvTopicCard(
     pinned: Boolean,
     closed: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val p = LocalTPotPalette.current
     val interactionSource = remember { MutableInteractionSource() }
@@ -359,7 +376,7 @@ private fun TvTopicCard(
     }
 
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .zIndex(if (focused) 1f else 0f)
             .scale(scale)

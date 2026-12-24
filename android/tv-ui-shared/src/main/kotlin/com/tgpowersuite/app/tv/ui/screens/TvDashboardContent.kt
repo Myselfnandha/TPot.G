@@ -2,6 +2,7 @@ package com.tgpowersuite.app.tv.ui.screens
 
 import com.tgpowersuite.app.tv.ui.components.TvSidePanel
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -67,7 +68,8 @@ fun TvDashboardContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(p.bgSurface.copy(alpha = 0.85f))
-                .padding(horizontal = TvTokens.ScreenPadding, vertical = 10.dp),
+                .padding(horizontal = TvTokens.ScreenPadding, vertical = 10.dp)
+                .focusGroup(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -96,7 +98,7 @@ private fun SnifferTabContent(
     var keywordInput by remember { mutableStateOf("") }
     var showTrackDialog by remember { mutableStateOf(false) }
 
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.fillMaxSize()) {
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.fillMaxSize().focusGroup()) {
         item {
             TvSurfaceCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {

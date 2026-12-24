@@ -1061,6 +1061,7 @@ fun TvUpdatePromptDialog(
     val downloadFocus = remember { FocusRequester() }
     LaunchedEffect(downloadPercent) {
         if (downloadPercent == null) {
+            androidx.compose.runtime.withFrameNanos { }
             runCatching { downloadFocus.requestFocus() }
         }
     }
@@ -1068,6 +1069,7 @@ fun TvUpdatePromptDialog(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.68f))
+            .focusProperties { canFocus = false }
             .clickable(enabled = downloadPercent == null, onClick = onDismiss),
         contentAlignment = Alignment.Center,
     ) {
@@ -1078,7 +1080,7 @@ fun TvUpdatePromptDialog(
                 .clip(RoundedCornerShape(12.dp))
                 .background(p.bgSurface)
                 .border(1.dp, p.accent.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
-                .clickable(enabled = false) {}
+                .focusGroup()
                 .padding(22.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {

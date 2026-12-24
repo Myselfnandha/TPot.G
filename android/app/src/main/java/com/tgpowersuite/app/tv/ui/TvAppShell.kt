@@ -196,7 +196,12 @@ fun TvAppShell(
                                     TvNavTab.SETTINGS -> "TV preferences"
                                 }
 
-                                Column(modifier = Modifier.fillMaxSize().background(p.bgRoot)) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(p.bgRoot)
+                                        .focusProperties { canFocus = activePlayer == null && !showUpdatePrompt },
+                                ) {
                                     TvTopHeader(
                                         activeTab = activeTab,
                                         onSelectTab = {

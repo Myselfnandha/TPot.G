@@ -280,6 +280,8 @@ fun TvCinemaContent(
     val selectedChatFocus = remember { FocusRequester() }
     val firstVisibleChatFocus = remember { FocusRequester() }
     val firstChipFocus = remember { FocusRequester() }
+    val topicFirstFocus = remember { FocusRequester() }
+    var didRequestInitialFocus by remember { mutableStateOf(false) }
 
     val filteredVideos = remember(videos, filter, sort, searchQuery) {
         val q = searchQuery.trim().lowercase(Locale.US)
@@ -311,11 +313,27 @@ fun TvCinemaContent(
         val focusMediaArea: () -> Boolean = {
             restoreMediaFocus.tryTvFocus() || firstMediaPlayFocus.tryTvFocus() || mediaAreaFocus.tryTvFocus()
         }
-                val focusDownFromFilterBar: () -> Boolean = {
-            if (!isCompact && (filter == TvCinemaFilter.MOVIES || filter == TvCinemaFilter.SERIES)) {
-                sidebarFirstFocus.tryTvFocus() || focusMediaArea()
-            } else {
-                focusMediaArea()
+        val focusDownFromFilterBar: () -> Boolean = {
+            when {
+                showTopicPicker -> topicFirstFocus.tryTvFocus()
+                !isCompact && (filter == TvCinemaFilter.MOVIES || filter == TvCinemaFilter.SERIES) ->
+                    sidebarFirstFocus.tryTvFocus() || focusMediaArea()
+                else -> focusMediaArea()
+            }
+        }
+        LaunchedEffect(isVisible, showTopicPicker, showChatDock) {
+            if (isVisible && !didRequestInitialFocus) {
+                didRequestInitialFocus = true
+                withFrameNanos { }
+                val focused = when {
+                    showTopicPicker -> topicFirstFocus.tryTvFocus()
+                    !loading && filteredVideos.isNotEmpty() -> focusMediaArea()
+                    showChatDock -> selectedChatFocus.tryTvFocus() || firstVisibleChatFocus.tryTvFocus()
+                    else -> focusMediaArea()
+                }
+                if (!focused) {
+                    didRequestInitialFocus = false
+                }
             }
         }
         val filterBarDownModifier = Modifier.onPreviewKeyEvent { ev ->
@@ -365,6 +383,7 @@ fun TvCinemaContent(
 
             Column(
                 modifier = panelModifier
+                    .focusGroup()
                     .background(p.bgSurface.copy(alpha = if (isCompact) 0.99f else 0.96f))
                     .padding(horizontal = 12.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -589,7 +608,7 @@ fun TvCinemaContent(
                                         shape = RoundedCornerShape(10.dp),
                                     )
                                     .onPreviewKeyEvent { ev ->
-                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight && !loading && filteredVideos.isNotEmpty()) {
+                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight && (showTopicPicker || (!loading && filteredVideos.isNotEmpty()))) {
                                             focusDownFromFilterBar()
                                         } else {
                                             false
@@ -672,7 +691,7 @@ fun TvCinemaContent(
                                         shape = RoundedCornerShape(10.dp),
                                     )
                                     .onPreviewKeyEvent { ev ->
-                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight && !loading && filteredVideos.isNotEmpty()) {
+                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight && (showTopicPicker || (!loading && filteredVideos.isNotEmpty()))) {
                                             focusDownFromFilterBar()
                                         } else {
                                             false
@@ -793,7 +812,7 @@ fun TvCinemaContent(
                                     shape = RoundedCornerShape(10.dp),
                                 )
                                 .onPreviewKeyEvent { ev ->
-                                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight && !loading && filteredVideos.isNotEmpty()) {
+                                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight && (showTopicPicker || (!loading && filteredVideos.isNotEmpty()))) {
                                         focusDownFromFilterBar()
                                     } else {
                                         false
@@ -1124,6 +1143,7 @@ fun TvCinemaContent(
                             selectedTopic = selectedTopic,
                             loading = loadingTopics,
                             onSelectTopic = onSelectTopic,
+                            initialFocusRequester = topicFirstFocus,
                             modifier = Modifier.fillMaxSize(),
                         )
                     } else {
@@ -1422,6 +1442,7 @@ fun TvCinemaContent(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
+                            .focusGroup()
                             .background(p.bgRoot)
                             .padding(horizontal = 20.dp, vertical = 16.dp),
                     ) {
@@ -1763,6 +1784,7 @@ private fun CinemaViewSwitcher(
     val p = LocalTPotPalette.current
     Row(
         modifier = modifier
+            .focusGroup()
             .clip(RoundedCornerShape(TvTokens.ButtonRadiusSmall))
             .background(p.bgRoot.copy(alpha = 0.92f))
             .border(1.dp, p.borderSubtle, RoundedCornerShape(TvTokens.ButtonRadiusSmall))
