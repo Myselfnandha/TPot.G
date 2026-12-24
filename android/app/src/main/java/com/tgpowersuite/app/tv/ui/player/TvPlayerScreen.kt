@@ -64,6 +64,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -300,6 +301,7 @@ fun TvPlayerScreen(
     }
 
     var isPlaying by remember { mutableStateOf(false) }
+    var isBuffering by remember { mutableStateOf(true) }
     var currentPosMs by remember { mutableLongStateOf(request.resumePositionMs) }
     var bufferedPosMs by remember { mutableLongStateOf(0L) }
     var totalDurationMs by remember { mutableLongStateOf((request.durationSec * 1000L).coerceAtLeast(0L)) }
@@ -374,25 +376,41 @@ fun TvPlayerScreen(
         persistProgress(pos, dur)
     }
 
+    fun retryPlayback() {
+        playbackError = null
+        isBuffering = true
+        val resumeAt = currentPosMs.coerceAtLeast(player.currentPosition.coerceAtLeast(0L))
+        if (resumeAt > 0L) {
+            player.seekTo(resumeAt)
+        }
+        player.prepare()
+        player.play()
+        hudInteractionTick++
+    }
+
     DisposableEffect(player) {
         var streamReadyReported = false
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY && !streamReadyReported) {
-                    streamReadyReported = true
-                    val ttfbMs = (SystemClock.elapsedRealtime() - playbackStartElapsedMs).coerceAtLeast(0L)
-                    TelemetryClient.track(
-                        context = context,
-                        event = "stream_ready",
-                        player = "media3",
-                        durationMs = ttfbMs,
-                        meta = buildSanitizedPlaybackMeta(
-                            tracks = tracksSnapshot,
-                            fallbackMime = request.mimeType,
-                            error = null,
-                            decoderFallbackEnabled = true,
-                        ),
-                    )
+                isBuffering = playbackState == Player.STATE_BUFFERING
+                if (playbackState == Player.STATE_READY) {
+                    playbackError = null
+                    if (!streamReadyReported) {
+                        streamReadyReported = true
+                        val ttfbMs = (SystemClock.elapsedRealtime() - playbackStartElapsedMs).coerceAtLeast(0L)
+                        TelemetryClient.track(
+                            context = context,
+                            event = "stream_ready",
+                            player = "media3",
+                            durationMs = ttfbMs,
+                            meta = buildSanitizedPlaybackMeta(
+                                tracks = tracksSnapshot,
+                                fallbackMime = request.mimeType,
+                                error = null,
+                                decoderFallbackEnabled = true,
+                            ),
+                        )
+                    }
                 }
             }
 
@@ -405,6 +423,7 @@ fun TvPlayerScreen(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                isBuffering = false
                 val elapsedMs = (SystemClock.elapsedRealtime() - playbackStartElapsedMs).coerceAtLeast(0L)
                 TelemetryClient.track(
                     context = context,
@@ -419,7 +438,7 @@ fun TvPlayerScreen(
                         decoderFallbackEnabled = true,
                     ),
                 )
-                playbackError = error.localizedMessage ?: "Playback failed (${error.errorCodeName})"
+                playbackError = formatPlaybackError(error)
                 hudVisible = true
             }
         }
@@ -468,8 +487,8 @@ fun TvPlayerScreen(
     }
 
     // Auto-hide HUD after 5s when playing
-    LaunchedEffect(hudVisible, isPlaying, showAudioDialog, showSubtitleDialog, showSpeed, showQuality, hudInteractionTick, isScrubbing) {
-        if (hudVisible && isPlaying && !showAudioDialog && !showSubtitleDialog && !showSpeed && !showQuality && !isScrubbing) {
+    LaunchedEffect(hudVisible, isPlaying, playbackError, showAudioDialog, showSubtitleDialog, showSpeed, showQuality, hudInteractionTick, isScrubbing) {
+        if (hudVisible && isPlaying && playbackError == null && !showAudioDialog && !showSubtitleDialog && !showSpeed && !showQuality && !isScrubbing) {
             delay(5_000L)
             hudVisible = false
         }
@@ -512,7 +531,7 @@ fun TvPlayerScreen(
             .focusGroup()
             .focusRequester(rootFocus)
             .focusProperties {
-                canFocus = !hudVisible && !showAudioDialog && !showSubtitleDialog
+                canFocus = !hudVisible && !showAudioDialog && !showSubtitleDialog && !showSpeed && !showQuality
             }
             .focusable()
             .onPreviewKeyEvent { ev ->
@@ -568,7 +587,6 @@ fun TvPlayerScreen(
                     else -> false
                 }
             }
-            .focusable()
             .pointerInput(hudVisible) {
                 detectTapGestures(
                     onTap = {
@@ -606,22 +624,60 @@ fun TvPlayerScreen(
             modifier = Modifier.fillMaxSize(),
         )
 
-        if (playbackError != null) {
+        if (isBuffering && playbackError == null) {
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)
+                    .size(56.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.55f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(
+                    color = playerPalette.accentBright,
+                    strokeWidth = 3.dp,
+                    modifier = Modifier.size(30.dp),
+                )
+            }
+        }
+
+        if (playbackError != null) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
                     .padding(32.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color.Black.copy(alpha = 0.85f))
-                    .border(1.dp, p.danger.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                    .widthIn(max = 520.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color.Black.copy(alpha = 0.88f))
+                    .border(1.dp, p.danger.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 24.dp, vertical = 18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
                     text = playbackError!!,
                     color = Color.White,
-                    fontSize = 13.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.Center,
                 )
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TvPrimaryButton(
+                        label = "Retry",
+                        onClick = { retryPlayback() },
+                    )
+                    TvSecondaryButton(
+                        label = "Open in VLC",
+                        icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                        onClick = {
+                            saveProgressNow()
+                            val posMs = player.currentPosition.coerceAtLeast(0L)
+                            player.pause()
+                            onOpenExternalVlc(posMs)
+                        },
+                        compact = true,
+                    )
+                }
             }
         }
 
@@ -1766,6 +1822,27 @@ private fun buildSanitizedPlaybackMeta(
         }
         put("is_hevc", isHevc)
         put("resolution", resolutionBucket(selectedVideoFormat?.height ?: 0, lower))
+    }
+}
+
+private fun formatPlaybackError(error: PlaybackException): String {
+    return when (error.errorCode) {
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
+            "Network error while loading the video. Check your connection and try again."
+        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
+            "The stream server returned an error. Try retrying or opening in VLC."
+        PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ->
+            "Video stream not found."
+        PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE ->
+            "Seek position out of range. Try retrying from the current position."
+        PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+        PlaybackException.ERROR_CODE_DECODING_FAILED,
+        PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+        PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES ->
+            "This device cannot decode the video format. Try opening in VLC."
+        else -> error.localizedMessage?.takeIf { it.isNotBlank() }
+            ?: "Playback failed (${error.errorCodeName})"
     }
 }
 

@@ -191,6 +191,43 @@ class StreamEngine:
         self._rust_media_epochs: Dict[Tuple[str, str, str, int, str], int] = {}
         self._worker_loc_cache: Dict[Tuple[Any, ...], Tuple[Any, float]] = {}
         self._worker_latency_ewma: Dict[int, float] = {}
+        self._file_dc_cache: Dict[Tuple[Any, ...], Tuple[int, float]] = {}
+
+    def _get_cached_dc_id(self, media_key: Tuple[Any, ...], doc_id: Optional[int] = None) -> Optional[int]:
+        now_mono = time.monotonic()
+        for key in (media_key, ("doc", int(doc_id)) if doc_id else None):
+            if key is None:
+                continue
+            entry = self._file_dc_cache.get(key)
+            if entry is not None:
+                cached_dc, expires_at = entry
+                if expires_at > now_mono and isinstance(cached_dc, int) and cached_dc > 0:
+                    return cached_dc
+                self._file_dc_cache.pop(key, None)
+        return None
+
+    def _set_cached_dc_id(
+        self,
+        media_key: Tuple[Any, ...],
+        dc_id: Optional[int],
+        doc_id: Optional[int] = None,
+        ttl: float = 3600.0,
+    ) -> None:
+        if not dc_id:
+            return
+        try:
+            dc_int = int(dc_id)
+        except (TypeError, ValueError):
+            return
+        if dc_int <= 0:
+            return
+        now_mono = time.monotonic()
+        if len(self._file_dc_cache) > 4096:
+            self._file_dc_cache = {k: v for k, v in self._file_dc_cache.items() if v[1] > now_mono}
+        expires_at = now_mono + max(1.0, float(ttl))
+        self._file_dc_cache[media_key] = (dc_int, expires_at)
+        if doc_id:
+            self._file_dc_cache[("doc", int(doc_id))] = (dc_int, expires_at)
 
     def _get_chunk_lock(self) -> asyncio.Lock:
         if self._chunk_lock is None:

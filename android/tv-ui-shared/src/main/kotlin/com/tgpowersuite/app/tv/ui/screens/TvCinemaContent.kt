@@ -14,6 +14,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.ui.focus.onFocusChanged
@@ -323,13 +324,13 @@ fun TvCinemaContent(
                 else -> focusMediaArea()
             }
         }
-        LaunchedEffect(isVisible, showTopicPicker, showChatDock) {
+        LaunchedEffect(isVisible, showTopicPicker, showChatDock, loading, filteredVideos.isNotEmpty()) {
             val returningToCinema = isVisible && !wasCinemaVisible
             wasCinemaVisible = isVisible
             if (isVisible && (!didRequestInitialFocus || returningToCinema)) {
                 didRequestInitialFocus = true
                 withFrameNanos { }
-                if (!returningToCinema || !cinemaHasFocus) {
+                if (!cinemaHasFocus) {
                     val focused = when {
                         showTopicPicker -> topicFirstFocus.tryTvFocus()
                         !loading && filteredVideos.isNotEmpty() -> focusMediaArea()
@@ -1497,6 +1498,7 @@ private fun dateShelves(videos: List<TvMediaItem>, now: Calendar): List<Shelf> {
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun CinemaCardsArea(
     videos: List<TvMediaItem>,
@@ -1533,6 +1535,7 @@ private fun CinemaCardsArea(
     var anchor by remember(source) { mutableStateOf<String?>(null) }
     var detail by remember(source) { mutableStateOf<String?>(null) }
     var wasVisible by remember { mutableStateOf(visible) }
+    var wasDetailOpen by remember { mutableStateOf(false) }
     var restoreAfterPlay by remember(source) { mutableStateOf(false) }
     val first = shelves.firstOrNull()?.media?.firstOrNull()?.mediaKey
     LaunchedEffect(source, entryRequest) { if (entryRequest > 0) grid.scrollToItem(0) }
@@ -1541,6 +1544,14 @@ private fun CinemaCardsArea(
         wasVisible = visible
         if (returning && restoreAfterPlay && anchor != null) {
             restoreAfterPlay = false
+            withFrameNanos { }
+            if (!restoreFocusRequester.tryTvFocus()) firstPlayFocusRequester.tryTvFocus()
+        }
+    }
+    LaunchedEffect(detail) {
+        val closed = wasDetailOpen && detail == null
+        wasDetailOpen = detail != null
+        if (closed && visible && !restoreAfterPlay && anchor != null) {
             withFrameNanos { }
             if (!restoreFocusRequester.tryTvFocus()) firstPlayFocusRequester.tryTvFocus()
         }
@@ -1609,10 +1620,23 @@ private fun CinemaCardsArea(
                             } else false
                         }
                         .clip(RoundedCornerShape(10.dp))
-                        .clickable(interactionSource = cardInteraction, indication = null) {
-                            anchor = video.mediaKey
-                            detail = video.mediaKey
-                        },
+                        .combinedClickable(
+                            interactionSource = cardInteraction,
+                            indication = null,
+                            onLongClickLabel = "Quick play",
+                            onLongClick = {
+                                anchor = video.mediaKey
+                                val resumeMs = watch?.let {
+                                    if (it.durationMs <= 0 || it.positionMs < it.durationMs) it.positionMs.coerceAtLeast(0L) else 0L
+                                } ?: 0L
+                                restoreAfterPlay = true
+                                onPlay(video, resumeMs)
+                            },
+                            onClick = {
+                                anchor = video.mediaKey
+                                detail = video.mediaKey
+                            },
+                        ),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Box(
