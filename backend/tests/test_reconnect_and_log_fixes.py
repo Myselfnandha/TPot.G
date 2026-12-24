@@ -152,3 +152,141 @@ async def test_secondary_connect_timeout_logs_exception_type(caplog):
 
     assert result is None
     assert "Secondary MTProto connect error: TimeoutError" in caplog.text
+
+
+def test_extract_invalid_buffer_code_handles_http_429_and_8byte_neg_429():
+    import struct
+    from telethon.errors import InvalidBufferError
+    from app.telegram_client import _extract_invalid_buffer_code
+
+    err_429 = InvalidBufferError(struct.pack("<i", -429))
+    assert err_429.code == 429
+    assert _extract_invalid_buffer_code(err_429) == 429
+
+    err_neg_429_8b = InvalidBufferError(b"S\xfe\xff\xffd\x00\x00\x00")
+    assert err_neg_429_8b.code is None
+    assert _extract_invalid_buffer_code(err_neg_429_8b) == 429
+
+    err_404 = InvalidBufferError(struct.pack("<i", -404))
+    assert _extract_invalid_buffer_code(err_404) == 404
+
+    err_other = InvalidBufferError(b"\x01\x02\x03\x04\x05\x06\x07\x08")
+    assert _extract_invalid_buffer_code(err_other) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"S\xfe\xff\xff",  # 4-byte HTTP 429
+        b"S\xfe\xff\xffd\x00\x00\x00",  # 8-byte -429 frame from tcpfull.py:44
+    ],
+)
+async def test_safe_conn_recv_loop_disconnects_and_backs_off_on_429(payload):
+    from telethon.errors import InvalidBufferError
+    from app.telegram_client import _safe_conn_recv_loop, _TRANSPORT_429_BACKOFF_SECONDS
+
+    conn = MagicMock()
+    conn._connected = True
+    conn._log = MagicMock()
+    conn._recv_queue = asyncio.Queue()
+    conn._recv = AsyncMock(side_effect=InvalidBufferError(payload))
+
+    async def _disc():
+        conn._connected = False
+
+    conn.disconnect = AsyncMock(side_effect=_disc)
+
+    with patch("app.telegram_client.asyncio.sleep", new=AsyncMock()) as mock_sleep:
+        await _safe_conn_recv_loop(conn)
+
+    item, err = conn._recv_queue.get_nowait()
+    assert item is None
+    assert isinstance(err, InvalidBufferError)
+    assert err.code == 429
+    assert conn.disconnect.await_count == 1
+    mock_sleep.assert_awaited_once_with(_TRANSPORT_429_BACKOFF_SECONDS)
+
+
+@pytest.mark.asyncio
+async def test_safe_conn_recv_loop_disconnects_without_backoff_on_non_429_invalid_buffer():
+    import struct
+    from telethon.errors import InvalidBufferError
+    from app.telegram_client import _safe_conn_recv_loop
+
+    conn = MagicMock()
+    conn._connected = True
+    conn._log = MagicMock()
+    conn._recv_queue = asyncio.Queue()
+    conn._recv = AsyncMock(side_effect=InvalidBufferError(struct.pack("<i", -404)))
+
+    async def _disc():
+        conn._connected = False
+
+    conn.disconnect = AsyncMock(side_effect=_disc)
+
+    with patch("app.telegram_client.asyncio.sleep", new=AsyncMock()) as mock_sleep:
+        await _safe_conn_recv_loop(conn)
+
+    item, err = conn._recv_queue.get_nowait()
+    assert item is None
+    assert isinstance(err, InvalidBufferError)
+    assert err.code == 404
+    assert conn.disconnect.await_count == 1
+    mock_sleep.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_safe_sender_connect_guards_none_connection():
+    from app.telegram_client import _safe_sender_connect
+
+    sender = MagicMock()
+    sender._log = MagicMock()
+    sender._connection = None
+
+    with patch("app.telegram_client._orig_sender_connect", new=AsyncMock()) as mock_orig:
+        res = await _safe_sender_connect(sender, None)
+        assert res is False
+        mock_orig.assert_not_awaited()
+
+        res_kw = await _safe_sender_connect(sender, connection=None)
+        assert res_kw is False
+        mock_orig.assert_not_awaited()
+
+        fake_conn = object()
+        res_post = await _safe_sender_connect(sender, fake_conn)
+        assert res_post is False
+        mock_orig.assert_awaited_once_with(sender, fake_conn)
+
+
+@pytest.mark.asyncio
+async def test_sync_journal_connect_sets_busy_timeout_first_and_handles_pragma_io_error(tmp_path, caplog):
+    import sqlite3
+    from app.services.sync_journal import SyncJournal
+
+    executed = []
+
+    class FakeDB:
+        row_factory = None
+
+        async def execute(self, sql):
+            executed.append(sql)
+            if "synchronous=NORMAL" in sql:
+                raise sqlite3.OperationalError("disk I/O error")
+
+    class FakeCtx:
+        async def __aenter__(self):
+            return FakeDB()
+
+        async def __aexit__(self, *exc):
+            return False
+
+    journal = SyncJournal()
+    with patch("app.services.sync_journal.aiosqlite.connect", return_value=FakeCtx()), \
+         caplog.at_level(logging.WARNING, logger="sync_journal"):
+        async with journal._connect() as db:
+            assert db is not None
+
+    assert executed == ["PRAGMA busy_timeout=10000;", "PRAGMA synchronous=NORMAL;"]
+    assert "PRAGMA synchronous=NORMAL failed" in caplog.text
+    assert "disk I/O error" in caplog.text

@@ -1,4 +1,5 @@
 import os
+import sys
 import logging
 import asyncio
 import time
@@ -48,15 +49,21 @@ from app.telegram_client import TelegramClientManager
 from logging.handlers import RotatingFileHandler
 from app.config import DATA_DIR
 
-DATA_DIR.mkdir(parents=True, exist_ok=True)
+def _is_running_under_pytest() -> bool:
+    return "PYTEST_CURRENT_TEST" in os.environ or "pytest" in sys.modules
+
+
 log_file_path = DATA_DIR / "tg_power_suite.log"
-file_handler = RotatingFileHandler(
-    str(log_file_path),
-    maxBytes=10 * 1024 * 1024,
-    backupCount=3,
-    encoding="utf-8"
-)
-file_handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] [%(name)s] %(message)s"))
+file_handler = None
+if not _is_running_under_pytest():
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    file_handler = RotatingFileHandler(
+        str(log_file_path),
+        maxBytes=10 * 1024 * 1024,
+        backupCount=3,
+        encoding="utf-8"
+    )
+    file_handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] [%(name)s] %(message)s"))
 stream_handler = logging.StreamHandler()
 stream_handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] [%(name)s] %(message)s"))
 
@@ -118,7 +125,8 @@ class EndpointFilter(logging.Filter):
         return not any(path in msg for path in self.SILENT_PATHS)
 
 sensitive_filter = SensitiveDataFilter()
-file_handler.addFilter(sensitive_filter)
+if file_handler is not None:
+    file_handler.addFilter(sensitive_filter)
 stream_handler.addFilter(sensitive_filter)
 
 root_logger = logging.getLogger()
@@ -126,9 +134,9 @@ root_logger.setLevel(logging.INFO)
 has_file_handler = any(isinstance(h, RotatingFileHandler) for h in root_logger.handlers)
 has_stream_handler = any(isinstance(h, logging.StreamHandler) and not isinstance(h, RotatingFileHandler) for h in root_logger.handlers)
 
-if not has_file_handler:
+if file_handler is not None and not has_file_handler:
     root_logger.addHandler(file_handler)
-else:
+elif has_file_handler:
     for h in root_logger.handlers:
         if isinstance(h, RotatingFileHandler):
             h.addFilter(sensitive_filter)
@@ -143,6 +151,8 @@ else:
 uvicorn_access = logging.getLogger("uvicorn.access")
 uvicorn_access.addFilter(EndpointFilter())
 uvicorn_access.addFilter(sensitive_filter)
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 logger = logging.getLogger("main")
 
 def cleanup_stale_temp_files():

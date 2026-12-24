@@ -409,3 +409,152 @@ async def test_rust_409_does_not_fallback_to_telethon_python():
     assert rust_bridge.python_fallback_chunks == prev_fb
     assert len(rust_calls) >= 1
     assert all(s.startswith("sess_409:") and ":6161427514:9933" in s for s in rust_calls)
+
+
+@pytest.mark.asyncio
+async def test_rust_409_no_unretrieved_future_exception():
+    import gc
+    from app.services.rust_bridge import RustStreamCancelledError
+
+    loop = asyncio.get_running_loop()
+    prev_handler = loop.get_exception_handler()
+    loop_errors = []
+
+    def _capture_handler(_loop, context):
+        loop_errors.append(context)
+
+    loop.set_exception_handler(_capture_handler)
+    try:
+        fake_doc = Document(
+            id=9934,
+            access_hash=445567,
+            file_reference=b"ref_409_gc",
+            date=None,
+            mime_type="video/mp4",
+            size=2 * 1024 * 1024,
+            dc_id=4,
+            thumbs=None,
+            video_thumbs=None,
+            attributes=[],
+        )
+        fake_msg = MagicMock(
+            media=fake_doc,
+            file=MagicMock(size=2 * 1024 * 1024, name="test409_gc.mp4", mime_type="video/mp4"),
+            date=None,
+        )
+        mock_client = MagicMock(loop=loop)
+        mock_client.session = MagicMock(dc_id=4)
+
+        async def fake_stream_chunk(**kwargs):
+            await asyncio.sleep(0.01)
+            raise RustStreamCancelledError("Stream request superseded")
+
+        engine = StreamEngine()
+        with patch("app.services.rust_bridge.rust_bridge.is_healthy", AsyncMock(return_value=True)), \
+             patch("app.services.rust_bridge.rust_bridge.is_dc_authed", return_value=True), \
+             patch("app.services.rust_bridge.rust_bridge.stream_chunk", side_effect=fake_stream_chunk), \
+             patch("app.services.rust_bridge.rust_bridge.cancel_session", AsyncMock(return_value=True)), \
+             patch("app.services.stream_engine.sender_pool.borrow") as mock_borrow, \
+             patch("app.telegram.turbo_pool.turbo_pool_manager.get_pool", AsyncMock(return_value=MagicMock(workers={}))), \
+             patch("app.telegram_client.TelegramClientManager.get_active_streaming_clients", AsyncMock(return_value=[mock_client])):
+            mock_borrow.return_value.__aenter__ = AsyncMock(return_value=MagicMock())
+            mock_borrow.return_value.__aexit__ = AsyncMock(return_value=None)
+
+            with pytest.raises((asyncio.CancelledError, ConnectionResetError)):
+                async for _ in engine.stream_media(
+                    client=mock_client,
+                    chat_id="6161427514",
+                    message_id=9934,
+                    start=0,
+                    length=1024 * 1024,
+                    file_size=2 * 1024 * 1024,
+                    is_media_player=True,
+                    clean_name="test409_gc.mp4",
+                    message=fake_msg,
+                    session_id="sess_409_gc",
+                ):
+                    pass
+
+        await asyncio.sleep(0.05)
+        gc.collect()
+        await asyncio.sleep(0)
+
+        unretrieved = [
+            ctx for ctx in loop_errors
+            if "never retrieved" in str(ctx.get("message", ""))
+            or isinstance(ctx.get("exception"), RustStreamCancelledError)
+        ]
+        assert unretrieved == [], f"Unexpected unretrieved loop errors: {unretrieved}"
+    finally:
+        loop.set_exception_handler(prev_handler)
+
+
+@pytest.mark.asyncio
+async def test_permanent_chunk_failure_aborts_instead_of_emitting_empty_gap():
+    chunk_size = 512 * 1024
+    file_size = 3 * chunk_size
+    fake_doc = Document(
+        id=9935,
+        access_hash=445568,
+        file_reference=b"ref_gap",
+        date=None,
+        mime_type="video/x-matroska",
+        size=file_size,
+        dc_id=4,
+        thumbs=None,
+        video_thumbs=None,
+        attributes=[],
+    )
+    fake_msg = MagicMock(
+        media=fake_doc,
+        file=MagicMock(size=file_size, name="test_gap.mkv", mime_type="video/x-matroska"),
+        date=None,
+    )
+    mock_client = MagicMock(loop=asyncio.get_running_loop())
+    mock_client.session = MagicMock(dc_id=4)
+
+    async def mock_call(s, req, flood_sleep_threshold=0):
+        offset = getattr(req, "offset", 0)
+        limit = getattr(req, "limit", chunk_size)
+        if offset == chunk_size:
+            raise RuntimeError("Simulated permanent chunk failure")
+        res = MagicMock()
+        marker = b"A" if offset < chunk_size else b"C"
+        res.bytes = marker * limit
+        return res
+
+    mock_client._call = mock_call
+
+    engine = StreamEngine()
+    received = bytearray()
+
+    _orig_sleep = asyncio.sleep
+
+    async def _fast_sleep(_delay):
+        await _orig_sleep(0)
+
+    with patch("app.services.rust_bridge.rust_bridge.is_healthy", AsyncMock(return_value=False)), \
+         patch("app.services.stream_engine.sender_pool.borrow") as mock_borrow, \
+         patch("app.telegram.turbo_pool.turbo_pool_manager.get_pool", AsyncMock(return_value=MagicMock(workers={}))), \
+         patch("app.telegram_client.TelegramClientManager.get_active_streaming_clients", AsyncMock(return_value=[mock_client])), \
+         patch("app.services.stream_engine.asyncio.sleep", side_effect=_fast_sleep):
+        mock_borrow.return_value.__aenter__ = AsyncMock(return_value=MagicMock())
+        mock_borrow.return_value.__aexit__ = AsyncMock(return_value=None)
+
+        with pytest.raises((RuntimeError, ConnectionResetError)):
+            async for chunk in engine.stream_media(
+                client=mock_client,
+                chat_id="6161427514",
+                message_id=9935,
+                start=0,
+                length=file_size,
+                file_size=file_size,
+                is_media_player=True,
+                clean_name="test_gap.mkv",
+                message=fake_msg,
+                session_id="sess_gap",
+            ):
+                received.extend(chunk)
+
+    assert b"C" not in received, "Chunk 2 bytes must never be shifted into chunk 1's offset after chunk 1 fails"
+    assert len(received) < file_size

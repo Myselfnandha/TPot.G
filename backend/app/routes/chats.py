@@ -119,12 +119,35 @@ def _match_tg_errors(*names: str) -> tuple:
     return tuple(c for c in (getattr(tg_errors, name, None) for name in names) if isinstance(c, type))
 
 
+_RECONCILE_AUTH_ERRORS = _match_tg_errors(
+    "AuthKeyUnregisteredError",
+    "SessionRevokedError",
+    "UserDeactivatedError",
+    "UserDeactivatedBanError",
+    "UnauthorizedError",
+)
+
+
 def _raise_chat_telegram_error(exc: Exception, action: str, chat_ref: str = "", fallback_status: int = 500) -> NoReturn:
     """Maps Telethon RPC/network exceptions to contextual HTTPException responses."""
     if isinstance(exc, HTTPException):
         raise exc
     wait_err_types = _match_tg_errors("FloodWaitError", "SlowModeWaitError")
     target = f" for chat {chat_ref}" if chat_ref else ""
+    if _RECONCILE_AUTH_ERRORS and isinstance(exc, _RECONCILE_AUTH_ERRORS):
+        logger.warning(
+            f"Telegram session revoked/unauthorized while {action}{target} ({type(exc).__name__}); relogin_required"
+        )
+        raise HTTPException(
+            status_code=401,
+            detail=f"Telegram session is revoked or unauthorized while {action} ({type(exc).__name__}); relogin_required.",
+        )
+    if isinstance(exc, ConnectionError) or "Cannot send requests while disconnected" in str(exc):
+        logger.warning(f"Telegram client disconnected while {action}{target} ({type(exc).__name__})")
+        raise HTTPException(
+            status_code=503,
+            detail=f"Telegram client is disconnected while {action}; please reconnect and retry.",
+        )
     if wait_err_types and isinstance(exc, wait_err_types):
         secs = max(1, int(getattr(exc, "seconds", 5) or 5))
         is_slowmode = type(exc).__name__ == "SlowModeWaitError"
@@ -1268,15 +1291,6 @@ def _reconcile_skip_payload(chat_id: str, reason: str, account_id: Optional[str]
             "revision": 0,
         },
     }
-
-
-_RECONCILE_AUTH_ERRORS = _match_tg_errors(
-    "AuthKeyUnregisteredError",
-    "SessionRevokedError",
-    "UserDeactivatedError",
-    "UserDeactivatedBanError",
-    "UnauthorizedError",
-)
 
 
 def _is_reconcile_skip_error(exc: Exception) -> bool:

@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 import json
 import logging
 import os
+import sqlite3
 import time
 import uuid
 from typing import Any, AsyncIterator, Dict, Iterable, List, Optional, Set, Tuple
@@ -81,8 +82,11 @@ class SyncJournal:
     async def _connect(self) -> AsyncIterator[aiosqlite.Connection]:
         async with aiosqlite.connect(self._db_path(), timeout=10.0) as db:
             db.row_factory = aiosqlite.Row
-            await db.execute("PRAGMA synchronous=NORMAL;")
             await db.execute("PRAGMA busy_timeout=10000;")
+            try:
+                await db.execute("PRAGMA synchronous=NORMAL;")
+            except sqlite3.OperationalError as exc:
+                logger.warning("SQLite PRAGMA synchronous=NORMAL failed; continuing with default mode: %s", exc)
             yield db
 
     async def ensure_initialized(self) -> None:

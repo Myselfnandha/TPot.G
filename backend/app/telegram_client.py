@@ -6,6 +6,7 @@ import time
 import asyncio
 import logging
 import os
+import struct
 from typing import Optional, Dict, Any, Set, Tuple, Union
 from pathlib import Path
 from telethon import TelegramClient
@@ -190,10 +191,30 @@ td._DirectDownloadIter._init = _custom_direct_init
 from telethon.network.connection.connection import Connection
 from telethon.errors import InvalidChecksumError, InvalidBufferError
 
+_TRANSPORT_429_BACKOFF_SECONDS = 1.0
+
+
+def _extract_invalid_buffer_code(err: InvalidBufferError) -> Optional[int]:
+    """Return the HTTP-equivalent code for InvalidBufferError, including 8-byte -429 frames."""
+    code = getattr(err, "code", None)
+    if code is not None:
+        return code
+    payload = getattr(err, "payload", None)
+    if isinstance(payload, (bytes, bytearray)) and len(payload) >= 4:
+        try:
+            raw_code = struct.unpack("<i", payload[:4])[0]
+            if raw_code == -429:
+                return 429
+        except struct.error:
+            pass
+    return None
+
+
 async def _safe_conn_recv_loop(self):
     """
     Patched _recv_loop that cleanly catches GeneratorExit under Python 3.12-3.14
-    preventing 'RuntimeError: coroutine ignored GeneratorExit' and unclosed tasks on cancellation/GC.
+    preventing 'RuntimeError: coroutine ignored GeneratorExit' and unclosed tasks on cancellation/GC,
+    and disconnects cleanly (with backoff on HTTP 429 / -429) on InvalidBufferError.
     """
     try:
         while self._connected:
@@ -209,8 +230,28 @@ async def _safe_conn_recv_loop(self):
                 self._log.warning('Server response had invalid checksum: %s', e)
                 await self._recv_queue.put((None, e))
             except InvalidBufferError as e:
+                code = _extract_invalid_buffer_code(e)
+                if code == 429:
+                    if getattr(e, "code", None) is None:
+                        e.code = 429
+                    backoff = _TRANSPORT_429_BACKOFF_SECONDS
+                    self._log.warning(
+                        'Server response had rate-limit buffer (HTTP 429): %s; disconnecting and backing off %.2fs',
+                        e,
+                        backoff,
+                    )
+                    await self._recv_queue.put((None, e))
+                    await self.disconnect()
+                    if backoff > 0:
+                        try:
+                            await asyncio.sleep(backoff)
+                        except asyncio.CancelledError:
+                            break
+                    break
                 self._log.warning('Server response had invalid buffer: %s', e)
                 await self._recv_queue.put((None, e))
+                await self.disconnect()
+                break
             except Exception as e:
                 self._log.exception('Unexpected exception in the receive loop')
                 await self._recv_queue.put((None, e))
@@ -303,7 +344,16 @@ Connection.connect = _safe_conn_connect
 _orig_sender_connect = MTProtoSender.connect
 
 async def _safe_sender_connect(self, *args, **kwargs):
+    connection = args[0] if args else kwargs.get("connection")
+    if connection is None:
+        self._log.warning("Skipping MTProtoSender.connect because connection is None")
+        return False
     ret = await _orig_sender_connect(self, *args, **kwargs)
+    if getattr(self, "_connection", None) is None:
+        self._log.warning(
+            "MTProtoSender.connect completed with self._connection=None; skipping task registration"
+        )
+        return False
     for attr in ("_send_loop_handle", "_recv_loop_handle"):
         task = getattr(self, attr, None)
         if task and isinstance(task, asyncio.Task):

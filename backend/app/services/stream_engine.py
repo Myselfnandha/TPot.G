@@ -1252,6 +1252,11 @@ class StreamEngine:
                                 wire_fut.cancel()
                             else:
                                 wire_fut.set_exception(e)
+                                if isinstance(e, RustStreamCancelledError):
+                                    # Mark retrieved so unawaited/shielded futures never emit
+                                    # "Future exception was never retrieved", while preserving
+                                    # the exception for active subscribers awaiting wire_fut.
+                                    wire_fut.exception()
                     finally:
                         async with lock:
                             if self._chunk_task_registry.get(chunk_key) is task_obj:
@@ -1338,6 +1343,7 @@ class StreamEngine:
         last_progress_log = time.time()
         last_interval_time = last_progress_log
         last_interval_bytes = 0
+        delivered_chunks = 0
         shared_stream_stats = {"player_mb_s": 0.5}
 
         if file_size > 6 * 1024 * 1024 and remaining_length > 0 and start == 0:
@@ -1614,15 +1620,12 @@ class StreamEngine:
                                         continue
                                     chunk_retries[c_idx] += 1
                                     if chunk_retries[c_idx] >= 6:
-                                        # RC-009: Never kill the whole stream on a single chunk failure.
-                                        # Skip the failed chunk (gap) so VLC/players keep receiving a valid stream
-                                        # instead of a truncated file that causes H.264 decode errors.
                                         logger.error(
-                                            f"STREAM [{clean_name}] Chunk {c_idx} permanently failed after {chunk_retries[c_idx]} retries. "
-                                            f"Skipping chunk (stream gap), continuing delivery."
+                                            f"STREAM [{clean_name}] Chunk {c_idx} permanently failed after {chunk_retries[c_idx]} retries (cancelled). "
+                                            f"Terminating stream to preserve byte offsets."
                                         )
-                                        buffered[c_idx] = (b"", ChunkTimingMetrics(t_admission=t_admission, source="failed"))
-                                        continue
+                                        stop_event.set()
+                                        break
                                     await asyncio.sleep(0.1)
                                     healthy_clients = [c for c in active_clients if not rate_governor.is_client_cooling_down(c)]
                                     retry_client = min(healthy_clients, key=lambda c: client_active_chunks[id(c)]) if healthy_clients else client
@@ -1637,10 +1640,11 @@ class StreamEngine:
                                     if chunk_retries[c_idx] >= 6:
                                         logger.error(
                                             f"STREAM [{clean_name}] Chunk {c_idx} permanently failed after {chunk_retries[c_idx]} retries: {e}. "
-                                            f"Skipping chunk (stream gap), continuing delivery."
+                                            f"Terminating stream to preserve byte offsets."
                                         )
-                                        buffered[c_idx] = (b"", ChunkTimingMetrics(t_admission=t_admission, source="failed"))
-                                        continue
+                                        stop_event.set()
+                                        await queue.put(e)
+                                        break
                                     logger.warning(f"STREAM [{clean_name}] Chunk {c_idx} failed (attempt {chunk_retries[c_idx]}/6): {type(e).__name__} ({e or 'timeout'}). Retrying...")
                                     if not stop_event.is_set():
                                         await asyncio.sleep(0.1)
@@ -1668,7 +1672,13 @@ class StreamEngine:
                 finally:
                     if in_flight:
                         for t in list(in_flight.keys()):
-                            if not t.done():
+                            if t.done():
+                                if not t.cancelled():
+                                    try:
+                                        t.exception()
+                                    except Exception:
+                                        pass
+                            else:
                                 t.cancel()
                     in_flight_clients.clear()
                     client_active_chunks.clear()
@@ -1688,16 +1698,16 @@ class StreamEngine:
 
         try:
             feed_pos = aligned_offset
-            chunks_delivered = 0
-            while chunks_delivered < total_chunks:
+            while bytes_sent < length:
                 if (stop_event.is_set() or gen_stop_event.is_set()) and queue.empty():
-                    raise ConnectionResetError(f"Stream aborted by stop event: delivered {chunks_delivered}/{total_chunks} chunks")
+                    raise ConnectionResetError(f"Stream aborted by stop event: sent {bytes_sent}/{length} bytes")
                 queue_item = await queue.get()
                 if isinstance(queue_item, Exception):
                     raise queue_item
                 if queue_item is None:
-                    # Producer signals end; break gracefully even if we couldn't fetch all chunks
-                    logger.debug(f"STREAM [{clean_name}] Producer ended: delivered {chunks_delivered}/{total_chunks} chunks, {bytes_sent:,} bytes")
+                    if bytes_sent < length:
+                        logger.debug(f"STREAM [{clean_name}] Pipeline stopped early: sent {bytes_sent:,}/{length:,} bytes")
+                        raise ConnectionResetError(f"Stream aborted before full length: sent {bytes_sent}/{length} bytes")
                     break
 
                 if isinstance(queue_item, tuple) and len(queue_item) == 2:
@@ -1722,7 +1732,6 @@ class StreamEngine:
                 if discard_front > 0:
                     if len(chunk) <= discard_front:
                         discard_front -= len(chunk)
-                        chunks_delivered += 1
                         continue
                     chunk = chunk[discard_front:]
                     discard_front = 0
@@ -1733,7 +1742,7 @@ class StreamEngine:
 
                 yield chunk
                 bytes_sent += len(chunk)
-                chunks_delivered += 1
+                delivered_chunks += 1
 
                 # Periodic throughput progress logging every 5 seconds
                 now = time.time()
@@ -1755,7 +1764,7 @@ class StreamEngine:
                     logger.info(
                         f"STREAM [{clean_name}] Progress: {bytes_sent:,}/{length:,}B ({pct:.1f}%) "
                         f"| Player: {window_player_speed:.2f} MB/s (cum {playback_speed:.2f} MB/s) "
-                        f"| Buffer: ~{buffered_mb:.1f}MB ({q_len} chunks) | Del: {chunks_delivered}/{total_chunks} "
+                        f"| Buffer: ~{buffered_mb:.1f}MB ({q_len} chunks) | Del: {delivered_chunks}/{total_chunks} "
                         f"| Wire: Rust={wire_telemetry['chunks_served']} ({wire_telemetry['bytes_delivered_mb']}MB, avg {wire_telemetry['avg_latency_ms']}ms) "
                         f"/ PyFallback={wire_telemetry['python_fallback_chunks']}"
                     )

@@ -28,7 +28,21 @@ logger = logging.getLogger("cinema_catalog")
 _THUMB_CACHE_DIR = os.path.expanduser("~/.cache/tg_power_suite/thumbs")
 os.makedirs(_THUMB_CACHE_DIR, exist_ok=True)
 
-from telethon import utils
+from telethon import errors as tg_errors, utils
+
+_AUTH_REVOKED_ERRORS = tuple(
+    c for c in (
+        getattr(tg_errors, name, None)
+        for name in (
+            "AuthKeyUnregisteredError",
+            "SessionRevokedError",
+            "UserDeactivatedError",
+            "UserDeactivatedBanError",
+            "UnauthorizedError",
+        )
+    )
+    if isinstance(c, type)
+)
 
 VIDEO_EXTENSIONS = (
     ".mp4", ".mkv", ".avi", ".mov", ".webm", ".ts",
@@ -856,10 +870,28 @@ class CinemaCatalog:
 
         except HTTPException:
             raise
+        except _AUTH_REVOKED_ERRORS as e:
+            logger.warning(f"Skipping cinema video query for {chat_id}: session revoked/unauthorized ({type(e).__name__}); relogin_required")
+            raise HTTPException(
+                status_code=401,
+                detail=f"Telegram session is revoked or unauthorized ({type(e).__name__}); relogin_required.",
+            )
+        except ConnectionError as e:
+            logger.warning(f"Skipping cinema video query for {chat_id}: client disconnected ({type(e).__name__})")
+            raise HTTPException(
+                status_code=503,
+                detail="Telegram client is disconnected; please reconnect and retry.",
+            )
         except ValueError as e:
             logger.warning(f"Invalid chat target {chat_id}: {e}")
             raise HTTPException(status_code=400, detail=str(e))
         except Exception as e:
+            if "Cannot send requests while disconnected" in str(e):
+                logger.warning(f"Skipping cinema video query for {chat_id}: client disconnected ({type(e).__name__})")
+                raise HTTPException(
+                    status_code=503,
+                    detail="Telegram client is disconnected; please reconnect and retry.",
+                )
             logger.error(f"Error querying videos for {chat_id}: {e}", exc_info=True)
             raise HTTPException(status_code=500, detail=f"Failed to query videos: {str(e)}")
 
