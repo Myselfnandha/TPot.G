@@ -470,17 +470,15 @@ fun TvCinemaContent(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        BasicTextField(
+                        TvGatedSearchField(
                             value = dockSearch,
                             onValueChange = {
                                 dockSearch = it
                                 onDockSearchChange(it)
                                 dockSearchExpanded = it.isNotBlank()
                             },
-                            singleLine = true,
                             textStyle = TextStyle(color = p.textPrimary, fontSize = 12.sp),
-                            cursorBrush = SolidColor(p.accent),
-                            modifier = Modifier.fillMaxWidth().dpadTextFieldNav(focusManager, keyboard),
+                            cursorColor = p.accent,
                         )
                     }
                     if (dockSearch.isNotEmpty()) {
@@ -995,17 +993,15 @@ fun TvCinemaContent(
                                         maxLines = 1,
                                     )
                                 }
-                                BasicTextField(
+                                TvGatedSearchField(
                                     value = searchQuery,
                                     onValueChange = {
                                         searchQuery = it
                                         onSearchQueryChange(it)
                                         searchExpanded = it.isNotBlank()
                                     },
-                                    singleLine = true,
                                     textStyle = TextStyle(color = p.textPrimary, fontSize = 13.sp),
-                                    cursorBrush = SolidColor(p.accent),
-                                    modifier = Modifier.fillMaxWidth().dpadTextFieldNav(focusManager, keyboard),
+                                    cursorColor = p.accent,
                                 )
                             }
                             if (searchQuery.isNotEmpty()) {
@@ -1710,6 +1706,67 @@ private fun CinemaCardsArea(
                 Text("Hold OK on a card for quick play", color = p.textMuted, fontSize = 13.sp)
         }
     }
+}
+
+@Composable
+private fun TvGatedSearchField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    textStyle: TextStyle,
+    cursorColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    var isEditing by remember { mutableStateOf(false) }
+
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        readOnly = !isEditing,
+        singleLine = true,
+        textStyle = textStyle,
+        cursorBrush = SolidColor(cursorColor),
+        modifier = modifier
+            .fillMaxWidth()
+            .onFocusChanged { if (!it.isFocused) isEditing = false }
+            .onPreviewKeyEvent { ev ->
+                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (ev.key) {
+                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                        if (!isEditing) {
+                            isEditing = true
+                            keyboard?.show()
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    Key.Back, Key.Escape -> {
+                        if (isEditing) {
+                            isEditing = false
+                            keyboard?.hide()
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    Key.DirectionDown -> {
+                        isEditing = false
+                        keyboard?.hide()
+                        focusManager.moveFocus(FocusDirection.Down)
+                        true
+                    }
+                    Key.DirectionUp -> {
+                        isEditing = false
+                        keyboard?.hide()
+                        focusManager.moveFocus(FocusDirection.Up)
+                        true
+                    }
+                    else -> false
+                }
+            },
+    )
 }
 
 private fun Modifier.dpadTextFieldNav(
