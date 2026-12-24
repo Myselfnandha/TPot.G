@@ -701,16 +701,6 @@ fun TvSettingsContent(
                                         onCheckedChange = onToggleMinorUpdates,
                                     )
                                 }
-                                SettingsDivider()
-                                SettingsRow(
-                                    title = "Beta-testing updates",
-                                    description = "Include pre-release and beta builds.",
-                                ) {
-                                    TvFocusSwitch(
-                                        checked = betaUpdatesEnabled,
-                                        onCheckedChange = onToggleBetaUpdates,
-                                    )
-                                }
                                 if (availableUpdateTag != null) {
                                     SettingsDivider()
                                     Column(

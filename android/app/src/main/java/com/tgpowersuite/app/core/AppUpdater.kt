@@ -80,15 +80,12 @@ object AppUpdater {
             .apply()
     }
 
-    fun isBetaUpdatesEnabled(context: Context): Boolean {
-        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getBoolean(KEY_INCLUDE_BETA, false)
-    }
+    fun isBetaUpdatesEnabled(context: Context): Boolean = false
 
     fun setBetaUpdatesEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putBoolean(KEY_INCLUDE_BETA, enabled)
+            .putBoolean(KEY_INCLUDE_BETA, false)
             .apply()
     }
 
@@ -104,9 +101,9 @@ object AppUpdater {
         val isTv = isTvDevice(context)
         val expectedToken = if (isTv) "-android-tv-" else "-android-phone-"
         val includeMinor = isMinorUpdatesEnabled(context)
-        val includeBeta = isBetaUpdatesEnabled(context)
+        val includeBeta = false
         val localVersion = normalizeVersion(BuildConfig.VERSION_NAME)
-        val apiUrl = if (includeBeta) RELEASES_LIST_URL else RELEASES_LATEST_URL
+        val apiUrl = RELEASES_LATEST_URL
 
         runCatching {
             val conn = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
