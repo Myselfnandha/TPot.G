@@ -371,7 +371,7 @@ fun TvSettingsContent(
                                     title = "Multi-account downloads",
                                     description = "Distributes media chunk downloads across connected MTProto sessions to reduce throttling.",
                                     badgeText = if (multiAccountEnabled) "Enabled" else "Off",
-                                    badgeBg = if (p.isDark) Color(0xFF2B1C06) else p.accentAmber.copy(alpha = 0.14f),
+                                    badgeBg = p.accentAmber.copy(alpha = if (p.isDark) 0.18f else 0.14f),
                                     badgeFg = p.accentAmber,
                                 ) {
                                     TvFocusSwitch(
@@ -577,6 +577,7 @@ fun TvSettingsContent(
                                                     TPotThemeMode.CYBER_EMERALD -> Icons.Rounded.Bolt
                                                     TPotThemeMode.CRIMSON_NEON -> Icons.Rounded.LocalFireDepartment
                                                     TPotThemeMode.DARK -> Icons.Rounded.DarkMode
+                                                    TPotThemeMode.PURE_BLACK -> Icons.Rounded.DarkMode
                                                     TPotThemeMode.LIGHT -> Icons.Rounded.WbSunny
                                                     TPotThemeMode.TEAL_LIBRARY -> Icons.Rounded.Palette
                                                 }
@@ -850,7 +851,7 @@ private fun TvFocusSwitch(
             .clip(RoundedCornerShape(999.dp))
             .border(
                 width = if (focused) 2.5.dp else 0.dp,
-                color = if (focused) (if (p.isDark) Color.White else p.textPrimary) else Color.Transparent,
+                color = if (focused) p.accentBright else Color.Transparent,
                 shape = RoundedCornerShape(999.dp),
             )
             .clickable(interactionSource = interactionSource, indication = null) {
