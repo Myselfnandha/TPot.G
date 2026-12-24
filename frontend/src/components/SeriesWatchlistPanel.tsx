@@ -49,6 +49,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   Trash2,
   Tv,
   Undo2,
@@ -169,6 +170,9 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
     seriesTitle: string;
     episodeLabel: string;
   } | null>(null);
+  const [recentlyAutoWatched, setRecentlyAutoWatched] = useState<
+    Record<string, { label: string; timestamp: number }>
+  >({});
   const [lastScanNotice, setLastScanNotice] = useState<{
     scannedChats?: number;
     globalHits?: number;
@@ -317,6 +321,13 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
         const episodeLabel = String(payload.episode_label || '');
         if (detectionId) {
           setAutoWatchedBanner({ detectionId, seriesTitle, episodeLabel });
+          setRecentlyAutoWatched((prev) => ({
+            ...prev,
+            [detectionId]: {
+              label: `${seriesTitle}${episodeLabel ? ` ${episodeLabel}` : ''}`,
+              timestamp: Date.now(),
+            },
+          }));
         }
         addToast({
           type: 'success',
@@ -528,11 +539,21 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
     }
   };
 
+  const dismissRecentlyAutoWatched = useCallback((detectionId: string) => {
+    setRecentlyAutoWatched((prev) => {
+      if (!(detectionId in prev)) return prev;
+      const next = { ...prev };
+      delete next[detectionId];
+      return next;
+    });
+    setAutoWatchedBanner((prev) => (prev?.detectionId === detectionId ? null : prev));
+  }, []);
+
   const handleUndoAutoWatched = async (detectionId: string) => {
     setBusyActionId(`${detectionId}_unwatch`);
     try {
       await api.triggerSeriesDetectionAction(detectionId, 'unwatch' as 'watched');
-      setAutoWatchedBanner(null);
+      dismissRecentlyAutoWatched(detectionId);
       addToast({
         type: 'info',
         title: 'Restored Episode',
@@ -655,10 +676,10 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
       const watchedCount = allDets.length - activeCount;
 
       const visibleDets = allDets
-        .filter((d) => showWatchedHistory || d.status !== 'watched')
+        .filter((d) => showWatchedHistory || d.status !== 'watched' || Boolean(recentlyAutoWatched[d.id]))
         .sort((a, b) => {
-          const aWatched = a.status === 'watched' ? 1 : 0;
-          const bWatched = b.status === 'watched' ? 1 : 0;
+          const aWatched = a.status === 'watched' && !recentlyAutoWatched[a.id] ? 1 : 0;
+          const bWatched = b.status === 'watched' && !recentlyAutoWatched[b.id] ? 1 : 0;
           if (aWatched !== bWatched) return aWatched - bWatched;
           if (aWatched === 0) {
             return a.season - b.season || a.episode_start - b.episode_start || b.updated_at - a.updated_at;
@@ -726,13 +747,21 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
       }
       return a.title.localeCompare(b.title);
     });
-  }, [detections, rules, showWatchedHistory]);
+  }, [detections, rules, showWatchedHistory, recentlyAutoWatched]);
 
   const activeShow = useMemo(() => {
     if (showGroups.length === 0) return null;
     const targetId = selectedRuleFilter || selectedShowId;
     return (targetId ? showGroups.find((g) => g.id === targetId) : null) || showGroups[0];
   }, [showGroups, selectedRuleFilter, selectedShowId]);
+
+  const isBannerVisibleInActiveGrid = useMemo(() => {
+    if (!autoWatchedBanner || !activeShow) return false;
+    const currentSeasonNum = activeSeasons[activeShow.id] ?? activeShow.seasons[0]?.seasonNumber ?? 1;
+    const currentSeason =
+      activeShow.seasons.find((s) => s.seasonNumber === currentSeasonNum) || activeShow.seasons[0] || null;
+    return Boolean(currentSeason?.episodes.some((d) => d.id === autoWatchedBanner.detectionId));
+  }, [autoWatchedBanner, activeShow, activeSeasons]);
 
   const handlePickChat = (chat: ChatItem) => {
     const ch = chat.username ? `@${chat.username}` : String(chat.id);
@@ -852,8 +881,8 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
         );
       })()}
 
-      {/* Playback ≥90% Auto-Watched Undo Banner */}
-      {autoWatchedBanner && (
+      {/* Playback ≥90% Auto-Watched Undo Banner (hidden when card overlay is already visible in active grid) */}
+      {autoWatchedBanner && !isBannerVisibleInActiveGrid && (
         <div className="shrink-0 px-3 py-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200 text-xs flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
@@ -1197,8 +1226,8 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
         );
       })()}
 
-      {/* Playback ≥90% Auto-Watched Undo Banner */}
-      {autoWatchedBanner && (
+      {/* Playback ≥90% Auto-Watched Undo Banner (hidden when card overlay is already visible in active grid) */}
+      {autoWatchedBanner && !isBannerVisibleInActiveGrid && (
         <div className="shrink-0 px-3 py-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200 text-xs flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
@@ -1791,16 +1820,25 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                             ? `Watched: ${cardPct}%${cardProg?.last_chunk_index ? ` • Chunk #${cardProg.last_chunk_index}` : ''}`
                             : undefined;
 
+                          const isAutoWatched = Boolean(recentlyAutoWatched[det.id]);
+
                           return (
                             <CinemaMediaCard
                               key={det.id}
                               density="dense"
                               tone={
-                                det.status === 'watched'
+                                isAutoWatched
+                                  ? 'default'
+                                  : det.status === 'watched'
                                   ? 'muted'
                                   : det.status === 'upgraded'
                                   ? 'upgraded'
                                   : 'default'
+                              }
+                              className={
+                                isAutoWatched
+                                  ? 'border-emerald-500/70 ring-1 ring-emerald-500/40'
+                                  : undefined
                               }
                               thumbUrl={getDetectionThumbUrl(det)}
                               thumbAriaLabel={
@@ -1809,8 +1847,53 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                                   : `Preview ${det.series_title} ${det.episode_label}`
                               }
                               onThumbClick={() => handlePlay(det)}
-                              progressPercent={cardPct}
-                              progressTitle={cardProgressTitle}
+                              progressPercent={isAutoWatched ? 100 : cardPct}
+                              progressTitle={isAutoWatched ? 'Watched ≥90% (auto-marked)' : cardProgressTitle}
+                              hoverOverlay={
+                                isAutoWatched ? (
+                                  <div
+                                    className="absolute inset-0 z-30 bg-emerald-950/60 backdrop-blur-[2px] flex flex-col items-center justify-center gap-2 p-2"
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-600/90 text-white text-[11px] font-semibold shadow-[0_0_16px_rgba(16,185,129,0.55)]">
+                                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                      <span>Watched · ≥90%</span>
+                                    </div>
+                                    <div className="flex items-center gap-1.5">
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="secondary"
+                                        disabled={busyActionId !== null}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          void handleUndoAutoWatched(det.id);
+                                        }}
+                                        className="h-6 px-2 text-[10px] font-semibold gap-1 bg-white/95 text-zinc-900 hover:bg-white cursor-pointer shadow-xs"
+                                        title="Undo auto-mark watched"
+                                        aria-label={`Undo watched for ${det.series_title} ${det.episode_label}`}
+                                      >
+                                        <RotateCcw className="w-3 h-3" />
+                                        <span>Undo</span>
+                                      </Button>
+                                      <Button
+                                        type="button"
+                                        size="icon"
+                                        variant="secondary"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          dismissRecentlyAutoWatched(det.id);
+                                        }}
+                                        className="h-6 w-6 bg-black/60 text-white hover:bg-black/80 border border-white/20 cursor-pointer"
+                                        title="Move to Watched history"
+                                        aria-label={`Dismiss watched overlay for ${det.series_title} ${det.episode_label}`}
+                                      >
+                                        <X className="w-3 h-3" />
+                                      </Button>
+                                    </div>
+                                  </div>
+                                ) : undefined
+                              }
                               topLeftBadges={
                                 <>
                                   {det.quality_label && (
@@ -1846,7 +1929,13 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                                 </span>
                               }
                               bottomRightBadge={
-                                <span className="text-[10px] px-1.5 py-0.5 rounded-md font-mono font-medium bg-black/80 text-white border border-white/10">
+                                <span
+                                  className={`text-[10px] px-1.5 py-0.5 rounded-md font-mono font-medium border ${
+                                    isAutoWatched
+                                      ? 'bg-emerald-600 text-white border-emerald-400/50'
+                                      : 'bg-black/80 text-white border-white/10'
+                                  }`}
+                                >
                                   {statusLabel}
                                 </span>
                               }
