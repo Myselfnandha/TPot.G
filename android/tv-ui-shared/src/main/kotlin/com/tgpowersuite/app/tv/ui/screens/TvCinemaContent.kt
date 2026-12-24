@@ -301,7 +301,9 @@ fun TvCinemaContent(
         }
     }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(p.bgRoot)) {
+    var cinemaHasFocus by remember { mutableStateOf(false) }
+    var wasCinemaVisible by remember { mutableStateOf(isVisible) }
+    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(p.bgRoot).onFocusChanged { cinemaHasFocus = it.hasFocus }) {
         val isCompact = maxWidth < 700.dp
         val isWideDesktop = maxWidth >= 1200.dp
         var showChatDock by remember(isCompact) { mutableStateOf(if (isCompact) false else initialShowChatDock) }
@@ -322,17 +324,21 @@ fun TvCinemaContent(
             }
         }
         LaunchedEffect(isVisible, showTopicPicker, showChatDock) {
-            if (isVisible && !didRequestInitialFocus) {
+            val returningToCinema = isVisible && !wasCinemaVisible
+            wasCinemaVisible = isVisible
+            if (isVisible && (!didRequestInitialFocus || returningToCinema)) {
                 didRequestInitialFocus = true
                 withFrameNanos { }
-                val focused = when {
-                    showTopicPicker -> topicFirstFocus.tryTvFocus()
-                    !loading && filteredVideos.isNotEmpty() -> focusMediaArea()
-                    showChatDock -> selectedChatFocus.tryTvFocus() || firstVisibleChatFocus.tryTvFocus()
-                    else -> focusMediaArea()
-                }
-                if (!focused) {
-                    didRequestInitialFocus = false
+                if (!returningToCinema || !cinemaHasFocus) {
+                    val focused = when {
+                        showTopicPicker -> topicFirstFocus.tryTvFocus()
+                        !loading && filteredVideos.isNotEmpty() -> focusMediaArea()
+                        showChatDock -> selectedChatFocus.tryTvFocus() || firstVisibleChatFocus.tryTvFocus()
+                        else -> focusMediaArea()
+                    }
+                    if (!focused) {
+                        didRequestInitialFocus = false
+                    }
                 }
             }
         }
@@ -443,13 +449,18 @@ fun TvCinemaContent(
                 }
 
                 // Clean always-visible search input
+                var dockSearchFocused by remember { mutableStateOf(false) }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(36.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(p.bgRoot.copy(alpha = if (p.isDark) 0.75f else 0.92f))
-                        .border(1.dp, p.borderSubtle, RoundedCornerShape(10.dp))
+                        .border(
+                            width = if (dockSearchFocused) 2.dp else 1.dp,
+                            color = if (dockSearchFocused) p.accentBright else p.borderSubtle,
+                            shape = RoundedCornerShape(10.dp),
+                        )
                         .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -457,7 +468,7 @@ fun TvCinemaContent(
                     Icon(
                         imageVector = Icons.Rounded.Search,
                         contentDescription = null,
-                        tint = p.textMuted,
+                        tint = if (dockSearchFocused) p.accentBright else p.textMuted,
                         modifier = Modifier.size(15.dp),
                     )
                     Box(modifier = Modifier.weight(1f)) {
@@ -479,6 +490,7 @@ fun TvCinemaContent(
                             },
                             textStyle = TextStyle(color = p.textPrimary, fontSize = 12.sp),
                             cursorColor = p.accent,
+                            onFocusStateChange = { dockSearchFocused = it },
                         )
                     }
                     if (dockSearch.isNotEmpty()) {
@@ -967,13 +979,18 @@ fun TvCinemaContent(
                             }
                         }
 
+                        var libSearchFocused by remember { mutableStateOf(false) }
                         Row(
                             modifier = Modifier
                                 .widthIn(min = if (isCompact) 140.dp else 220.dp, max = if (isCompact) 180.dp else 300.dp)
                                 .height(38.dp)
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(p.bgSurface)
-                                .border(1.dp, p.borderSubtle, RoundedCornerShape(999.dp))
+                                .border(
+                                    width = if (libSearchFocused) 2.dp else 1.dp,
+                                    color = if (libSearchFocused) p.accentBright else p.borderSubtle,
+                                    shape = RoundedCornerShape(999.dp),
+                                )
                                 .padding(horizontal = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -981,7 +998,7 @@ fun TvCinemaContent(
                             Icon(
                                 imageVector = Icons.Rounded.Search,
                                 contentDescription = null,
-                                tint = p.textMuted,
+                                tint = if (libSearchFocused) p.accentBright else p.textMuted,
                                 modifier = Modifier.size(16.dp),
                             )
                             Box(modifier = Modifier.weight(1f)) {
@@ -1002,6 +1019,7 @@ fun TvCinemaContent(
                                     },
                                     textStyle = TextStyle(color = p.textPrimary, fontSize = 13.sp),
                                     cursorColor = p.accent,
+                                    onFocusStateChange = { libSearchFocused = it },
                                 )
                             }
                             if (searchQuery.isNotEmpty()) {
@@ -1211,6 +1229,7 @@ fun TvCinemaContent(
                                                 restoreFocusRequester = restoreMediaFocus,
                                                 mediaAreaFocusRequester = mediaAreaFocus,
                                                 leftDockFocusRequester = if (showChatDock && (isCompact || filter == TvCinemaFilter.ALL)) selectedChatFocus else null,
+                                                leftDockFallbackFocusRequester = if (showChatDock && (isCompact || filter == TvCinemaFilter.ALL)) firstVisibleChatFocus else null,
                                             )
                                         }
                                     }
@@ -1272,6 +1291,7 @@ fun TvCinemaContent(
                                                     restoreFocusRequester = restoreMediaFocus,
                                                     mediaAreaFocusRequester = mediaAreaFocus,
                                                     leftDockFocusRequester = if (showChatDock && (isCompact || filter == TvCinemaFilter.ALL)) selectedChatFocus else null,
+                                                leftDockFallbackFocusRequester = if (showChatDock && (isCompact || filter == TvCinemaFilter.ALL)) firstVisibleChatFocus else null,
                                                 )
                                             }
                                         }
@@ -1310,6 +1330,7 @@ fun TvCinemaContent(
                                                 restoreFocusRequester = restoreMediaFocus,
                                                 mediaAreaFocusRequester = mediaAreaFocus,
                                                 leftDockFocusRequester = if (showChatDock && (isCompact || filter == TvCinemaFilter.ALL)) selectedChatFocus else null,
+                                                leftDockFallbackFocusRequester = if (showChatDock && (isCompact || filter == TvCinemaFilter.ALL)) firstVisibleChatFocus else null,
                                             )
                                         }
                                     }
@@ -1357,6 +1378,7 @@ fun TvCinemaContent(
                                                     restoreFocusRequester = restoreMediaFocus,
                                                     mediaAreaFocusRequester = mediaAreaFocus,
                                                     leftDockFocusRequester = if (showChatDock && (isCompact || filter == TvCinemaFilter.ALL)) selectedChatFocus else null,
+                                                leftDockFallbackFocusRequester = if (showChatDock && (isCompact || filter == TvCinemaFilter.ALL)) firstVisibleChatFocus else null,
                                                 )
                                             }
                                         }
@@ -1378,6 +1400,7 @@ fun TvCinemaContent(
                                 restoreFocusRequester = restoreMediaFocus,
                                 mediaAreaFocusRequester = mediaAreaFocus,
                                 leftDockFocusRequester = if (showChatDock && (isCompact || filter == TvCinemaFilter.ALL)) selectedChatFocus else null,
+                                                leftDockFallbackFocusRequester = if (showChatDock && (isCompact || filter == TvCinemaFilter.ALL)) firstVisibleChatFocus else null,
                             )
                         }
                     }
@@ -1487,6 +1510,7 @@ private fun CinemaCardsArea(
     restoreFocusRequester: FocusRequester,
     mediaAreaFocusRequester: FocusRequester,
     leftDockFocusRequester: FocusRequester?,
+    leftDockFallbackFocusRequester: FocusRequester? = null,
     visible: Boolean,
     grouped: Boolean = false,
 ) {
@@ -1580,7 +1604,8 @@ private fun CinemaCardsArea(
                         .onPreviewKeyEvent { event ->
                             if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionLeft &&
                                 index % columns == 0 && leftDockFocusRequester != null) {
-                                leftDockFocusRequester.tryTvFocus()
+                                leftDockFocusRequester.tryTvFocus() ||
+                                    (leftDockFallbackFocusRequester?.tryTvFocus() == true)
                             } else false
                         }
                         .clip(RoundedCornerShape(10.dp))
@@ -1715,6 +1740,7 @@ private fun TvGatedSearchField(
     textStyle: TextStyle,
     cursorColor: Color,
     modifier: Modifier = Modifier,
+    onFocusStateChange: (Boolean) -> Unit = {},
 ) {
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -1729,7 +1755,10 @@ private fun TvGatedSearchField(
         cursorBrush = SolidColor(cursorColor),
         modifier = modifier
             .fillMaxWidth()
-            .onFocusChanged { if (!it.isFocused) isEditing = false }
+            .onFocusChanged {
+                onFocusStateChange(it.isFocused)
+                if (!it.isFocused) isEditing = false
+            }
             .onPreviewKeyEvent { ev ->
                 if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 when (ev.key) {
@@ -1762,6 +1791,22 @@ private fun TvGatedSearchField(
                         keyboard?.hide()
                         focusManager.moveFocus(FocusDirection.Up)
                         true
+                    }
+                    Key.DirectionLeft -> {
+                        if (!isEditing) {
+                            focusManager.moveFocus(FocusDirection.Left)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    Key.DirectionRight -> {
+                        if (!isEditing) {
+                            focusManager.moveFocus(FocusDirection.Right)
+                            true
+                        } else {
+                            false
+                        }
                     }
                     else -> false
                 }

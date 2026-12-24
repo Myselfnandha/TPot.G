@@ -148,6 +148,10 @@ fun TvSettingsContent(
     val p = LocalTPotPalette.current
     var category by remember { mutableStateOf(TvSettingsCategory.PLAYBACK) }
     val categoryRequesters = remember { List(TvSettingsCategory.entries.size) { FocusRequester() } }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        androidx.compose.runtime.withFrameNanos { }
+        runCatching { categoryRequesters[category.ordinal].requestFocus() }
+    }
     var audioLang by remember(initialAudioLang) { mutableStateOf(initialAudioLang) }
     var subtitleLang by remember(initialSubtitleLang) { mutableStateOf(initialSubtitleLang) }
     var multiAccountEnabled by remember(initialMultiAccount) { mutableStateOf(initialMultiAccount) }

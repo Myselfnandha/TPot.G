@@ -21,11 +21,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.tgpowersuite.app.TgPowerApp
@@ -196,10 +205,44 @@ fun TvAppShell(
                                     TvNavTab.SETTINGS -> "TV preferences"
                                 }
 
+                                val activeHeaderFocus = remember { FocusRequester() }
+                                var rootHasFocus by remember { mutableStateOf(false) }
+                                val isWindowFocused = LocalWindowInfo.current.isWindowFocused
+
+                                val recoverFocus: () -> Unit = {
+                                    runCatching { activeHeaderFocus.requestFocus() }
+                                }
+
+                                // Golden TV invariant: never leave 0 focused nodes after returning
+                                // from an external Activity (PackageInstaller/VLC), closing a modal,
+                                // or switching tabs — without ever stealing focus if something already has it.
+                                LaunchedEffect(activeTab, activePlayer == null, showUpdatePrompt, isWindowFocused, rootHasFocus) {
+                                    if (activePlayer == null && !showUpdatePrompt && isWindowFocused && !rootHasFocus) {
+                                        withFrameNanos { }
+                                        delay(90L)
+                                        if (!rootHasFocus) {
+                                            recoverFocus()
+                                        }
+                                    }
+                                }
+
                                 Column(
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .background(p.bgRoot)
+                                        .onFocusChanged { rootHasFocus = it.hasFocus }
+                                        .onPreviewKeyEvent { ev ->
+                                            if (ev.type == KeyEventType.KeyDown && !rootHasFocus &&
+                                                activePlayer == null && !showUpdatePrompt &&
+                                                (ev.key == Key.DirectionUp || ev.key == Key.DirectionDown ||
+                                                    ev.key == Key.DirectionLeft || ev.key == Key.DirectionRight)
+                                            ) {
+                                                recoverFocus()
+                                                true
+                                            } else {
+                                                false
+                                            }
+                                        }
                                         .focusProperties { canFocus = activePlayer == null && !showUpdatePrompt },
                                 ) {
                                     TvTopHeader(
@@ -210,6 +253,7 @@ fun TvAppShell(
                                         },
                                         userLabel = userLabel,
                                         userStatus = userStatus,
+                                        activeTabFocusRequester = activeHeaderFocus,
                                         updateBadgeLabel = when {
                                             updateDownloadPct != null -> "${updateDownloadPct}%"
                                             availableRelease != null -> "Update ${availableRelease!!.tagName}"

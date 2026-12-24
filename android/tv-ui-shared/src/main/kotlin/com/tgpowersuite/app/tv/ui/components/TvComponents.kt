@@ -571,12 +571,26 @@ fun TvDpadTextField(
                         true
                     }
                     Key.DirectionUp -> {
+                        isEditing = false
+                        keyboard?.hide()
                         focusManager.moveFocus(FocusDirection.Up)
                         true
                     }
-                    Key.DirectionCenter, Key.Enter -> {
-                        keyboard?.show()
-                        false
+                    Key.DirectionLeft -> {
+                        if (!isEditing) {
+                            focusManager.moveFocus(FocusDirection.Left)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    Key.DirectionRight -> {
+                        if (!isEditing) {
+                            focusManager.moveFocus(FocusDirection.Right)
+                            true
+                        } else {
+                            false
+                        }
                     }
                     else -> false
                 }
@@ -867,11 +881,13 @@ fun TvTopHeader(
     updateBadgeLabel: String? = null,
     onClickUpdateBadge: (() -> Unit)? = null,
     onRefresh: (() -> Unit)? = null,
+    activeTabFocusRequester: FocusRequester? = null,
 ) {
     val p = LocalTPotPalette.current
     val tabRequesters = remember { List(TvNavTab.entries.size) { FocusRequester() } }
     LaunchedEffect(Unit) {
-        // Keep initial focus on the active tab only if nothing else holds focus yet.
+        // Keep initial focus passive so content screens claim focus first;
+        // TvAppShell invokes activeTabFocusRequester only if focus is lost.
         androidx.compose.runtime.withFrameNanos { }
     }
     val updateFocus = remember { FocusRequester() }
@@ -948,6 +964,13 @@ fun TvTopHeader(
                             modifier = Modifier
                                 .weight(1f)
                                 .focusRequester(tabRequesters[idx])
+                                .then(
+                                    if (activeTab == tab && activeTabFocusRequester != null) {
+                                        Modifier.focusRequester(activeTabFocusRequester)
+                                    } else {
+                                        Modifier
+                                    },
+                                )
                                 .focusProperties {
                                     left = if (idx > 0) tabRequesters[idx - 1] else FocusRequester.Cancel
                                     right = if (idx < TvNavTab.entries.lastIndex) tabRequesters[idx + 1] else FocusRequester.Cancel
@@ -987,6 +1010,13 @@ fun TvTopHeader(
                                 onClick = { onSelectTab(tab) },
                                 modifier = Modifier
                                     .focusRequester(tabRequesters[idx])
+                                    .then(
+                                        if (activeTab == tab && activeTabFocusRequester != null) {
+                                            Modifier.focusRequester(activeTabFocusRequester)
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
                                     .focusProperties {
                                         left = if (idx > 0) tabRequesters[idx - 1] else FocusRequester.Cancel
                                         right = when {
@@ -1298,7 +1328,7 @@ fun TvSidePanel(title: String, dismiss: () -> Unit, showBack: Boolean = true, ac
         val slide = remember { androidx.compose.animation.core.Animatable(1f) }
         LaunchedEffect(Unit) {
             androidx.compose.runtime.withFrameNanos { }
-            first.requestFocus()
+            runCatching { first.requestFocus() }
             slide.animateTo(0f, androidx.compose.animation.core.tween(200))
         }
         BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.28f))) {
@@ -1318,8 +1348,16 @@ fun TvSidePanel(title: String, dismiss: () -> Unit, showBack: Boolean = true, ac
 @Composable
 fun TvChoice(title: String, current: String, choices: List<String>, select: (String) -> Unit) {
     val panelOpen = remember { androidx.compose.runtime.mutableStateOf(false) }
+    val wasOpen = remember { androidx.compose.runtime.mutableStateOf(false) }
     val origin = remember { FocusRequester() }
     val close = { panelOpen.value = false }
+    LaunchedEffect(panelOpen.value) {
+        if (wasOpen.value && !panelOpen.value) {
+            androidx.compose.runtime.withFrameNanos { }
+            runCatching { origin.requestFocus() }
+        }
+        wasOpen.value = panelOpen.value
+    }
     TvSecondaryButton(current, { panelOpen.value = true }, Modifier.focusRequester(origin), compact = true)
     if (panelOpen.value) {
         TvSidePanel(title, close) { first ->
