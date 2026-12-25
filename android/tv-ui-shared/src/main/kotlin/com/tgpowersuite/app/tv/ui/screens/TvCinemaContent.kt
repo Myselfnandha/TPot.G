@@ -1574,6 +1574,8 @@ private fun CinemaCardsArea(
                 ).joinToString(" · ")
                 val cardInteraction = remember { MutableInteractionSource() }
                 val cardFocused by cardInteraction.collectIsFocusedAsState()
+                var nodeFocused by remember { mutableStateOf(false) }
+                val effectiveFocused = nodeFocused || cardFocused
                 val cardPressed by cardInteraction.collectIsPressedAsState()
                 Column(
                     modifier = Modifier
@@ -1581,12 +1583,13 @@ private fun CinemaCardsArea(
                         .then(if (first == video.mediaKey) Modifier.focusRequester(firstPlayFocusRequester) else Modifier)
                         .then(if (anchor == video.mediaKey) Modifier.focusRequester(restoreFocusRequester) else Modifier)
                         .tvFocusCard(
-                            focused = cardFocused,
+                            focused = effectiveFocused,
                             pressed = cardPressed,
                             shape = RoundedCornerShape(10.dp),
                             scaleFactor = TvTokens.CardFocusScale,
                         )
                         .onFocusChanged {
+                            nodeFocused = it.isFocused || it.hasFocus
                             if (it.isFocused) {
                                 anchor = video.mediaKey
                                 lastFocus?.remember(restoreFocusRequester)

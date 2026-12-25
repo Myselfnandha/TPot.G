@@ -579,7 +579,7 @@ fun TvSettingsContent(
                                         ) {
                                             TvSettingsValuePill(
                                                 value = audioLang,
-                                                maxWidth = 260.dp,
+                                                maxWidth = 420.dp,
                                             )
                                         }
                                         SettingsDivider()
@@ -606,7 +606,7 @@ fun TvSettingsContent(
                                         ) {
                                             TvSettingsValuePill(
                                                 value = subtitleLang,
-                                                maxWidth = 260.dp,
+                                                maxWidth = 420.dp,
                                             )
                                         }
                                     }
