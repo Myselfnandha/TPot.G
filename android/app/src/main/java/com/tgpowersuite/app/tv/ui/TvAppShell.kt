@@ -396,6 +396,7 @@ fun TvAppShell(
                                 }
 
                                 val activeHeaderFocus = remember { FocusRequester() }
+                                var onDownToContent by remember(activeTab) { mutableStateOf<(() -> Boolean)?>(null) }
                                 var rootHasFocus by remember { mutableStateOf(false) }
                                 var resumeTick by remember { mutableIntStateOf(0) }
                                 val isWindowFocused = LocalWindowInfo.current.isWindowFocused
@@ -498,10 +499,8 @@ fun TvAppShell(
                                         updateVersion = availableRelease?.tagName,
                                         updateReadyToInstall = readyUpdate?.apkFile?.exists() == true,
                                         onDownFromHeader = {
-                                            val moved = runCatching {
-                                                focusManager.moveFocus(FocusDirection.Down)
-                                            }.getOrDefault(false)
-                                            if (!moved) {
+                                            val handled = onDownToContent?.invoke() == true
+                                            if (!handled && !lastFocusHolder.restore()) {
                                                 runCatching { focusManager.moveFocus(FocusDirection.Next) }
                                             }
                                         },
@@ -545,6 +544,9 @@ fun TvAppShell(
                                                 },
                                                 onFocusHeader = {
                                                     runCatching { activeHeaderFocus.requestFocus() }
+                                                },
+                                                onRegisterDownFromHeader = { handler ->
+                                                    onDownToContent = handler
                                                 },
                                             )
                                         }

@@ -64,6 +64,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
@@ -238,6 +239,7 @@ fun TvCinemaContent(
     onBackToChats: () -> Unit = {},
     playbackSummaryText: String = "Engine: libmpv · Decoder: HW+ · Subtitles: 24sp (#FFFFFF)",
     onFocusHeader: (() -> Unit)? = null,
+    onRegisterDownFromHeader: ((() -> Boolean)?) -> Unit = {},
 ) {
     val p = LocalTPotPalette.current
 
@@ -356,6 +358,18 @@ fun TvCinemaContent(
     LocalTvBackHandler.current(detailVideo == null && !dockSearchExpanded && !showingTopicsInDock && !showChatDock) {
         showChatDock = true
         onToggleChatDock(true)
+    }
+
+    DisposableEffect(showChatDock, showingTopicsInDock, selectedChatId, sortedFilteredVideos.size) {
+        onRegisterDownFromHeader {
+            when {
+                showChatDock && showingTopicsInDock -> topicFirstFocus.tryTvFocus()
+                showChatDock -> selectedChatFocus.tryTvFocus() || firstVisibleChatFocus.tryTvFocus()
+                sortedFilteredVideos.isNotEmpty() -> restoreMediaFocus.tryTvFocus() || firstMediaFocus.tryTvFocus() || reopenDockFocus.tryTvFocus()
+                else -> reopenDockFocus.tryTvFocus()
+            }
+        }
+        onDispose { onRegisterDownFromHeader(null) }
     }
 
     var wasShowChatDock by remember { mutableStateOf(showChatDock) }

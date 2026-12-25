@@ -88,6 +88,7 @@ fun TvCinemaScreen(
     onPlayMedia3: (TvPlayerRequest) -> Unit,
     onPlayExternalVlc: (CoreMessage, String, Long) -> Unit,
     onFocusHeader: (() -> Unit)? = null,
+    onRegisterDownFromHeader: ((() -> Boolean)?) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -521,6 +522,7 @@ fun TvCinemaScreen(
         },
         playbackSummaryText = playbackSummaryText,
         onFocusHeader = onFocusHeader,
+        onRegisterDownFromHeader = onRegisterDownFromHeader,
         onFilterChange = { tvPrefs.edit().putString("cinema_filter", it.name).apply() },
         onSortChange = { tvPrefs.edit().putString("cinema_sort", it.name).apply() },
         onViewModeChange = { tvPrefs.edit().putString("cinema_view_mode", it.name).apply() },
