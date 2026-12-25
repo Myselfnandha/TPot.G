@@ -9,6 +9,7 @@ pub const DEVICE_MODEL: &str = "Android";
 pub const SYSTEM_VERSION: &str = "Android 14";
 pub const APP_VERSION: &str = "1.0.0";
 pub const LANG_CODE: &str = "en";
+pub const EXPRESS_MAX_COOLDOWN_SLEEP: Duration = Duration::from_secs(2);
 
 pub struct AntiBanPacer {
     initial_rate_mbs: f64,
@@ -63,7 +64,13 @@ impl AntiBanPacer {
         }))
     }
 
-    pub async fn wait_for_slot(&self, slot: usize, chunk_size: usize, is_express: bool) {
+    pub async fn wait_for_slot_bounded(
+        &self,
+        slot: usize,
+        chunk_size: usize,
+        is_express: bool,
+        max_cooldown_wait: Option<Duration>,
+    ) -> Result<(), u64> {
         let cooldown = {
             let map = self.slot_cooldowns.read().await;
             map.get(&slot).copied()
@@ -71,11 +78,29 @@ impl AntiBanPacer {
         if let Some(until) = cooldown {
             let now = Instant::now();
             if now < until {
-                tokio::time::sleep(until - now).await;
+                let remaining = until - now;
+                if let Some(cap) = max_cooldown_wait {
+                    if remaining > cap {
+                        return Err(remaining.as_millis().div_ceil(1000).max(1) as u64);
+                    }
+                }
+                tokio::time::sleep(remaining).await;
             }
         }
         let bucket = self.get_bucket(slot).await;
         bucket.acquire(chunk_size, is_express).await;
+        Ok(())
+    }
+
+    pub async fn wait_for_slot(&self, slot: usize, chunk_size: usize, is_express: bool) {
+        let cap = if is_express {
+            Some(EXPRESS_MAX_COOLDOWN_SLEEP)
+        } else {
+            None
+        };
+        let _ = self
+            .wait_for_slot_bounded(slot, chunk_size, is_express, cap)
+            .await;
     }
 
     pub async fn report_success(&self, slot: usize, bytes: usize) {
@@ -215,6 +240,31 @@ mod tests {
         pacer.report_flood_wait(1, 2).await;
         assert!(pacer.is_cooling(1).await);
         assert!(!pacer.is_cooling(0).await);
+    }
+
+    #[tokio::test]
+    async fn test_express_wait_for_slot_bounded_skips_long_cooldown() {
+        let pacer = AntiBanPacer::new(10.0, 20.0, 16.0);
+        pacer.report_flood_wait(0, 60).await;
+
+        let start = Instant::now();
+        let res = pacer
+            .wait_for_slot_bounded(0, 512 * 1024, true, Some(EXPRESS_MAX_COOLDOWN_SLEEP))
+            .await;
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "express bounded wait must not sleep for a long cooldown"
+        );
+        let rem = res.expect_err("expected remaining cooldown error");
+        assert!(rem > 2, "expected remaining cooldown > 2s, got {rem}");
+
+        // wait_for_slot for express must also not sleep unboundedly
+        let start2 = Instant::now();
+        pacer.wait_for_slot(0, 512 * 1024, true).await;
+        assert!(
+            start2.elapsed() < Duration::from_millis(500),
+            "express wait_for_slot must return promptly when cooldown exceeds cap"
+        );
     }
 
     #[test]

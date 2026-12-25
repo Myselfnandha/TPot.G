@@ -154,7 +154,7 @@ impl UploadEngine {
             .await
             .ok_or_else(|| "Primary account not connected".to_string())?;
 
-        let task_id = random_hex_id(12);
+        let task_id = random_hex_id(12)?;
         let (cancel_tx, _) = watch::channel(false);
         let entry = Arc::new(TaskEntry {
             task_id: task_id.clone(),
@@ -535,21 +535,15 @@ async fn upload_part_with_retry(
     Err("Upload part failed".to_string())
 }
 
-pub fn random_hex_id(bytes_len: usize) -> String {
+pub fn random_hex_id(bytes_len: usize) -> Result<String, String> {
     let mut buf = vec![0u8; bytes_len];
-    if getrandom::fill(&mut buf).is_err() {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(1);
-        return format!("{nanos:016x}");
-    }
+    getrandom::fill(&mut buf).map_err(|e| format!("OS CSPRNG failed: {e}"))?;
     let mut s = String::with_capacity(bytes_len * 2);
     for b in buf {
         use std::fmt::Write;
         let _ = write!(&mut s, "{b:02x}");
     }
-    s
+    Ok(s)
 }
 
 fn random_i64() -> i64 {

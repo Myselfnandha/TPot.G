@@ -127,6 +127,7 @@ pub fn build_app_state(
         zeroize_bytes(&mut session_key);
         return Err(format!("create sessions dir: {e}"));
     }
+    crate::session::cleanup_stale_session_tmp_files(&files_dir);
 
     let ram_cache = Arc::new(RamRingCache::new(crate::cache::DEFAULT_RAM_CACHE_BYTES));
     let disk_cache = match DiskLruCache::new(&cache_dir, cache_max_mb) {
@@ -145,13 +146,20 @@ pub fn build_app_state(
         Arc::clone(&telemetry),
     ));
     let upload_engine = Arc::new(UploadEngine::new(Arc::clone(&pacer), 8));
+    let stream_token = match random_hex_id(24) {
+        Ok(tok) => tok,
+        Err(e) => {
+            zeroize_bytes(&mut session_key);
+            return Err(e);
+        }
+    };
     let pool = Arc::new(MultiAccountPool::new(session_key));
     zeroize_bytes(&mut session_key);
 
     Ok(Arc::new(AppState {
         files_dir,
         auth_token,
-        stream_token: random_hex_id(24),
+        stream_token,
         bound_port: AtomicU16::new(0),
         api_config: RwLock::new(None),
         pool,
@@ -513,7 +521,11 @@ async fn send_code_handler(
         }
     };
 
-    let token_id = random_hex_id(16);
+    let token_id = random_hex_id(16).map_err(|e| {
+        client.disconnect();
+        join.abort();
+        api_err(StatusCode::INTERNAL_SERVER_ERROR, "CSPRNG_ERROR", e)
+    })?;
     state
         .pool
         .insert_pending_login(
@@ -1045,7 +1057,11 @@ async fn qr_start_handler(
     )
     .await;
 
-    let login_token_id = random_hex_id(16);
+    let login_token_id = random_hex_id(16).map_err(|e| {
+        client.disconnect();
+        join.abort();
+        api_err(StatusCode::INTERNAL_SERVER_ERROR, "CSPRNG_ERROR", e)
+    })?;
     let pending = PendingLogin {
         slot,
         session,

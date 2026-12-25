@@ -217,9 +217,12 @@ pub extern "system" fn Java_com_tgpowersuite_app_core_RustCoreBridge_nativeSetCa
     } else {
         cache_max_mb as u64
     };
-    let guard = SERVER_INSTANCE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(ref srv) = *guard {
-        srv.state.disk_cache.set_max_mb(max_mb);
+    let disk_cache = {
+        let guard = SERVER_INSTANCE.lock().unwrap_or_else(|e| e.into_inner());
+        guard.as_ref().map(|srv| Arc::clone(&srv.state.disk_cache))
+    };
+    if let Some(disk_cache) = disk_cache {
+        disk_cache.set_max_mb(max_mb);
     }
 }
 
@@ -228,10 +231,18 @@ pub extern "system" fn Java_com_tgpowersuite_app_core_RustCoreBridge_nativeClear
     _env: JNIEnv<'_>,
     _class: JClass<'_>,
 ) -> jlong {
-    let guard = SERVER_INSTANCE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(ref srv) = *guard {
-        let ram = srv.state.ram_cache.clear();
-        let disk = srv.state.disk_cache.clear();
+    let caches = {
+        let guard = SERVER_INSTANCE.lock().unwrap_or_else(|e| e.into_inner());
+        guard.as_ref().map(|srv| {
+            (
+                Arc::clone(&srv.state.ram_cache),
+                Arc::clone(&srv.state.disk_cache),
+            )
+        })
+    };
+    if let Some((ram_cache, disk_cache)) = caches {
+        let ram = ram_cache.clear();
+        let disk = disk_cache.clear();
         ram.saturating_add(disk) as jlong
     } else {
         0

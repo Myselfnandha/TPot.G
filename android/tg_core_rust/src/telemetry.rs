@@ -18,6 +18,7 @@ pub struct DcTelemetry {
     pub timeouts: u64,
     pub retries: u64,
     pub errors: u64,
+    pub runner_drops: u64,
     pub dc_disconnects: u64,
     pub flood_waits: u64,
     pub last_flood_wait_secs: u64,
@@ -58,7 +59,9 @@ pub struct TelemetryMetrics {
     pub last_flood_wait_secs: u64,
     pub ram_cache_hits: u64,
     pub disk_cache_hits: u64,
+    pub singleflight_hits: u64,
     pub cache_misses: u64,
+    pub cache_hit_ratio: f64,
     pub active_streams: usize,
     pub per_dc: Vec<DcTelemetry>,
     pub recent_errors: Vec<TelemetryEvent>,
@@ -98,6 +101,7 @@ pub struct TelemetryStore {
     last_flood_wait_secs: AtomicI64,
     ram_cache_hits: AtomicU64,
     disk_cache_hits: AtomicU64,
+    singleflight_hits: AtomicU64,
     cache_misses: AtomicU64,
     active_streams: Arc<AtomicUsize>,
     inner: Mutex<MutableTelemetry>,
@@ -151,6 +155,7 @@ impl TelemetryStore {
             last_flood_wait_secs: AtomicI64::new(0),
             ram_cache_hits: AtomicU64::new(0),
             disk_cache_hits: AtomicU64::new(0),
+            singleflight_hits: AtomicU64::new(0),
             cache_misses: AtomicU64::new(0),
             active_streams: Arc::new(AtomicUsize::new(0)),
             inner: Mutex::new(MutableTelemetry::default()),
@@ -170,6 +175,10 @@ impl TelemetryStore {
 
     pub fn record_disk_hit(&self) {
         self.disk_cache_hits.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn record_singleflight_hit(&self) {
+        self.singleflight_hits.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn record_cache_miss(&self) {
@@ -230,6 +239,11 @@ impl TelemetryStore {
     pub fn record_runner_drop(&self, dc_id: i32, message: &str) {
         self.runner_drops.fetch_add(1, Ordering::Relaxed);
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = inner.per_dc.entry(dc_id).or_insert_with(|| DcTelemetry {
+            dc_id,
+            ..DcTelemetry::default()
+        });
+        entry.runner_drops += 1;
         Self::push_event(&mut inner.recent_errors, dc_id, "runner_dropped", message);
     }
 
@@ -286,6 +300,22 @@ impl TelemetryStore {
         };
         let bytes_delivered_mb = ((bytes as f64) / (1024.0 * 1024.0) * 100.0).round() / 100.0;
 
+        let ram_cache_hits = self.ram_cache_hits.load(Ordering::Relaxed);
+        let disk_cache_hits = self.disk_cache_hits.load(Ordering::Relaxed);
+        let singleflight_hits = self.singleflight_hits.load(Ordering::Relaxed);
+        let cache_misses = self.cache_misses.load(Ordering::Relaxed);
+        let total_lookups = ram_cache_hits
+            .saturating_add(disk_cache_hits)
+            .saturating_add(cache_misses);
+        let cache_hit_ratio = if total_lookups > 0 {
+            (((ram_cache_hits.saturating_add(disk_cache_hits)) as f64) / (total_lookups as f64)
+                * 1000.0)
+                .round()
+                / 1000.0
+        } else {
+            0.0
+        };
+
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         TelemetryMetrics {
             uptime_secs: self.started_at.elapsed().as_secs(),
@@ -301,9 +331,11 @@ impl TelemetryStore {
             dc_disconnects: self.dc_disconnects.load(Ordering::Relaxed),
             flood_waits: self.flood_waits.load(Ordering::Relaxed),
             last_flood_wait_secs: self.last_flood_wait_secs.load(Ordering::Relaxed).max(0) as u64,
-            ram_cache_hits: self.ram_cache_hits.load(Ordering::Relaxed),
-            disk_cache_hits: self.disk_cache_hits.load(Ordering::Relaxed),
-            cache_misses: self.cache_misses.load(Ordering::Relaxed),
+            ram_cache_hits,
+            disk_cache_hits,
+            singleflight_hits,
+            cache_misses,
+            cache_hit_ratio,
             active_streams: self.active_streams.load(Ordering::Relaxed),
             per_dc: inner.per_dc.values().cloned().collect(),
             recent_errors: inner.recent_errors.iter().cloned().collect(),
@@ -323,6 +355,7 @@ mod tests {
             assert_eq!(store.snapshot().active_streams, 1);
             store.record_ram_hit();
             store.record_disk_hit();
+            store.record_singleflight_hit();
             store.record_cache_miss();
             store.record_chunk_success(1, 524_288, 2_000);
             store.record_chunk_success(4, 524_288, 400);
@@ -344,7 +377,9 @@ mod tests {
         assert_eq!(snap.last_latency_ms, 400);
         assert_eq!(snap.ram_cache_hits, 1);
         assert_eq!(snap.disk_cache_hits, 1);
+        assert_eq!(snap.singleflight_hits, 1);
         assert_eq!(snap.cache_misses, 1);
+        assert!((snap.cache_hit_ratio - 0.667).abs() < 1e-6);
         assert_eq!(snap.timeouts, 1);
         assert_eq!(snap.dc_disconnects, 1);
         assert_eq!(snap.flood_waits, 1);
@@ -354,8 +389,10 @@ mod tests {
         assert_eq!(snap.errors, 25);
         assert_eq!(snap.per_dc.len(), 2);
         assert_eq!(snap.per_dc[0].dc_id, 1);
+        assert_eq!(snap.per_dc[0].runner_drops, 1);
         assert_eq!(snap.per_dc[0].avg_latency_ms, 2000.0);
         assert_eq!(snap.per_dc[1].dc_id, 4);
+        assert_eq!(snap.per_dc[1].runner_drops, 0);
         assert_eq!(snap.per_dc[1].avg_latency_ms, 400.0);
         assert_eq!(snap.recent_errors.len(), MAX_RECENT_ERRORS);
         assert!(!snap.recent_errors.last().unwrap().message.contains('\n'));

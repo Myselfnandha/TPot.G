@@ -4,12 +4,12 @@ use grammers_session::Session;
 use grammers_tl_types as tl;
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::sync::{watch, Mutex, RwLock, Semaphore};
 
 use crate::cache::{DiskLruCache, PageKey, RamRingCache, CHUNK_PAGE_SIZE};
-use crate::safety::{extract_flood_wait_secs, AntiBanPacer};
+use crate::safety::{extract_flood_wait_secs, AntiBanPacer, EXPRESS_MAX_COOLDOWN_SLEEP};
 use crate::session::{MultiAccountPool, MAX_SLOTS};
 use crate::telemetry::TelemetryStore;
 
@@ -32,6 +32,11 @@ pub type DcAuthKey = (usize, i32);
 type AccountSemaphoreMap = HashMap<usize, Arc<Semaphore>>;
 type RefreshLockMap = BoundedLruMap<(i64, i32), Arc<Mutex<()>>>;
 type PageFetchWatch = watch::Receiver<Option<Result<Bytes, String>>>;
+
+struct InFlightEntry {
+    gen: u64,
+    rx: PageFetchWatch,
+}
 
 const MAX_MEDIA_META_ENTRIES: usize = 1024;
 const MAX_REFRESH_LOCK_ENTRIES: usize = 256;
@@ -122,7 +127,8 @@ pub struct StreamEngine {
     dc_disconnect_cooldowns: Mutex<HashMap<(usize, i32, bool), std::time::Instant>>,
     media_meta: Mutex<BoundedLruMap<(i64, i32), MediaStreamMeta>>,
     refresh_locks: Mutex<RefreshLockMap>,
-    in_flight: Arc<Mutex<HashMap<PageKey, PageFetchWatch>>>,
+    in_flight: Arc<Mutex<HashMap<PageKey, InFlightEntry>>>,
+    in_flight_gen: AtomicU64,
     bulk_semaphore: Arc<Semaphore>,
     per_account_limit: usize,
     account_semaphores: RwLock<AccountSemaphoreMap>,
@@ -169,9 +175,16 @@ fn retry_backoff_duration(retry_round: usize) -> std::time::Duration {
     std::time::Duration::from_millis(250u64.saturating_mul(1u64 << retry_round.min(3)))
 }
 
+fn remove_in_flight_if_gen(map: &mut HashMap<PageKey, InFlightEntry>, key: &PageKey, gen: u64) {
+    if map.get(key).is_some_and(|entry| entry.gen == gen) {
+        map.remove(key);
+    }
+}
+
 struct InFlightGuard {
-    in_flight: Arc<Mutex<HashMap<PageKey, PageFetchWatch>>>,
+    in_flight: Arc<Mutex<HashMap<PageKey, InFlightEntry>>>,
     key: PageKey,
+    gen: u64,
     tx: Option<watch::Sender<Option<Result<Bytes, String>>>>,
 }
 
@@ -181,13 +194,15 @@ impl Drop for InFlightGuard {
             let _ = tx.send(Some(Err("in-flight page fetch cancelled".to_string())));
         }
         if let Ok(mut map) = self.in_flight.try_lock() {
-            map.remove(&self.key);
+            remove_in_flight_if_gen(&mut map, &self.key, self.gen);
         } else {
             let in_flight = Arc::clone(&self.in_flight);
             let key = self.key;
+            let gen = self.gen;
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 handle.spawn(async move {
-                    in_flight.lock().await.remove(&key);
+                    let mut map = in_flight.lock().await;
+                    remove_in_flight_if_gen(&mut map, &key, gen);
                 });
             }
         }
@@ -252,6 +267,7 @@ impl StreamEngine {
             media_meta: Mutex::new(BoundedLruMap::new(MAX_MEDIA_META_ENTRIES)),
             refresh_locks: Mutex::new(BoundedLruMap::new(MAX_REFRESH_LOCK_ENTRIES)),
             in_flight: Arc::new(Mutex::new(HashMap::new())),
+            in_flight_gen: AtomicU64::new(1),
             bulk_semaphore: Arc::new(Semaphore::new(max_bulk_connections.max(1))),
             per_account_limit: per_account_limit.max(1),
             account_semaphores: RwLock::new(HashMap::new()),
@@ -617,10 +633,13 @@ impl StreamEngine {
         let mut guard = {
             let mut map = self.in_flight.lock().await;
             if let Some(existing) = map.get(&key) {
-                let mut existing_rx = existing.clone();
+                let mut existing_rx = existing.rx.clone();
                 drop(map);
                 loop {
                     if let Some(res) = existing_rx.borrow().clone() {
+                        if res.is_ok() {
+                            self.telemetry.record_singleflight_hit();
+                        }
                         return res;
                     }
                     if existing_rx.changed().await.is_err() {
@@ -629,10 +648,12 @@ impl StreamEngine {
                 }
             }
             let (tx, rx) = watch::channel(None);
-            map.insert(key, rx);
+            let gen = self.in_flight_gen.fetch_add(1, Ordering::Relaxed);
+            map.insert(key, InFlightEntry { gen, rx });
             InFlightGuard {
                 in_flight: Arc::clone(&self.in_flight),
                 key,
+                gen,
                 tx: Some(tx),
             }
         };
@@ -649,7 +670,10 @@ impl StreamEngine {
         if let Some(tx) = guard.tx.take() {
             let _ = tx.send(Some(result.clone()));
         }
-        self.in_flight.lock().await.remove(&key);
+        {
+            let mut map = self.in_flight.lock().await;
+            remove_in_flight_if_gen(&mut map, &key, guard.gen);
+        }
         drop(guard);
         result
     }
@@ -702,9 +726,22 @@ impl StreamEngine {
                 continue;
             };
 
-            self.pacer
-                .wait_for_slot(slot, CHUNK_PAGE_SIZE, is_express)
-                .await;
+            let max_cooldown_wait = if is_express {
+                Some(EXPRESS_MAX_COOLDOWN_SLEEP)
+            } else {
+                None
+            };
+            if let Err(rem_secs) = self
+                .pacer
+                .wait_for_slot_bounded(slot, CHUNK_PAGE_SIZE, is_express, max_cooldown_wait)
+                .await
+            {
+                last_err = format!("FLOOD_WAIT_{rem_secs}: express slot {slot} cooling");
+                if attempt + 1 >= ordered.len() {
+                    break;
+                }
+                continue;
+            }
 
             let _account_permit = self
                 .get_account_semaphore(slot, is_express)
@@ -1410,6 +1447,83 @@ mod tests {
             "waiter must be notified on leader cancel, got: {err}"
         );
         assert!(engine.in_flight.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_in_flight_guard_generation_prevents_stale_removal() {
+        let engine = test_engine(4, 4);
+        let key = PageKey {
+            dc_id: 2,
+            doc_id: 777_001,
+            offset: 0,
+        };
+        let (tx_old, rx_old) = watch::channel(None);
+        let (tx_new, rx_new) = watch::channel(None);
+
+        let old_guard = InFlightGuard {
+            in_flight: Arc::clone(&engine.in_flight),
+            key,
+            gen: 1,
+            tx: Some(tx_old),
+        };
+        {
+            let mut map = engine.in_flight.lock().await;
+            map.insert(key, InFlightEntry { gen: 1, rx: rx_old });
+            // Simulate a newer leader replacing the entry for the same PageKey.
+            map.insert(key, InFlightEntry { gen: 2, rx: rx_new });
+        }
+
+        drop(old_guard);
+
+        let map = engine.in_flight.lock().await;
+        let entry = map
+            .get(&key)
+            .expect("stale guard drop must NOT remove newer leader entry");
+        assert_eq!(entry.gen, 2);
+        drop(tx_new);
+    }
+
+    #[tokio::test]
+    async fn test_singleflight_waiter_records_telemetry_hit() {
+        let engine = test_engine(4, 4);
+        let meta = MediaStreamMeta {
+            chat_id: 3003,
+            message_id: 88,
+            dc_id: 2,
+            doc_id: 888_003,
+            access_hash: 789,
+            file_reference: vec![1, 2, 3],
+            size_bytes: 1024,
+            mime_type: "video/mp4".to_string(),
+            filename: "sf.mp4".to_string(),
+            is_photo: false,
+            photo_thumb_size: String::new(),
+        };
+
+        let eng_leader = Arc::clone(&engine);
+        let meta_leader = meta.clone();
+        let leader = tokio::spawn(async move {
+            eng_leader
+                .fetch_page_with(&meta_leader, 0, || async {
+                    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+                    Ok(Bytes::from_static(b"coalesced-data"))
+                })
+                .await
+        });
+
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        let waiter_res = engine
+            .fetch_page_with(&meta, 0, || async {
+                Ok(Bytes::from_static(b"should_not_run"))
+            })
+            .await
+            .expect("waiter should receive leader bytes");
+        assert_eq!(waiter_res, Bytes::from_static(b"coalesced-data"));
+        assert_eq!(
+            leader.await.unwrap().unwrap(),
+            Bytes::from_static(b"coalesced-data")
+        );
+        assert_eq!(engine.telemetry.snapshot().singleflight_hits, 1);
     }
 
     #[tokio::test]

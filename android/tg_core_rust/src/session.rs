@@ -607,6 +607,30 @@ pub fn session_file_path(files_dir: &Path, slot: usize) -> PathBuf {
     files_dir.join("sessions").join(format!("slot_{slot}.json"))
 }
 
+pub fn cleanup_stale_session_tmp_files(files_dir: &Path) -> usize {
+    let sessions_dir = files_dir.join("sessions");
+    let Ok(entries) = std::fs::read_dir(&sessions_dir) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.starts_with("slot_")
+            && name.contains(".json.tmp.")
+            && std::fs::remove_file(&path).is_ok()
+        {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 pub fn has_saved_session_file(files_dir: &Path, slot: usize, key: &Arc<SessionKey>) -> bool {
     let p = session_file_path(files_dir, slot);
     if !p.exists() {
@@ -1401,5 +1425,36 @@ mod tests {
         assert_eq!(reloaded_chan.auth, chan_auth);
 
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn test_cleanup_stale_session_tmp_files() {
+        let base = std::env::temp_dir().join(format!(
+            "tg_core_cleanup_tmp_{}_{}",
+            std::process::id(),
+            TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let sessions_dir = base.join("sessions");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&sessions_dir).unwrap();
+
+        let keep_slot = sessions_dir.join("slot_0.json");
+        let keep_other = sessions_dir.join("other.tmp.1");
+        let stale_1 = sessions_dir.join("slot_0.json.tmp.42");
+        let stale_2 = sessions_dir.join("slot_2.json.tmp.99");
+
+        std::fs::write(&keep_slot, b"ok").unwrap();
+        std::fs::write(&keep_other, b"ok").unwrap();
+        std::fs::write(&stale_1, b"stale").unwrap();
+        std::fs::write(&stale_2, b"stale").unwrap();
+
+        let removed = cleanup_stale_session_tmp_files(&base);
+        assert_eq!(removed, 2);
+        assert!(keep_slot.exists());
+        assert!(keep_other.exists());
+        assert!(!stale_1.exists());
+        assert!(!stale_2.exists());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

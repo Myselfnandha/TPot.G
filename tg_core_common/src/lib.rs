@@ -67,22 +67,62 @@ impl TokenBucket {
     }
 }
 
+fn parse_leading_digits(s: &str) -> Option<u64> {
+    let digits: String = s.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        None
+    } else {
+        digits.parse::<u64>().ok()
+    }
+}
+
 pub fn extract_flood_wait_secs(err_str: &str) -> Option<u64> {
-    let idx = err_str.find("FLOOD")?;
-    let sub = &err_str[idx..];
-    if let Some(v_pos) = sub.find("Some(") {
-        let num_str: String = sub[v_pos + 5..]
-            .chars()
-            .take_while(|c| c.is_ascii_digit())
-            .collect();
-        if let Ok(secs) = num_str.parse::<u64>() {
+    if !err_str.contains("FLOOD_WAIT") && !err_str.contains("FLOOD_PREMIUM_WAIT") {
+        return None;
+    }
+
+    for prefix in ["FLOOD_PREMIUM_WAIT_", "FLOOD_WAIT_"] {
+        if let Some(idx) = err_str.find(prefix) {
+            if let Some(secs) = parse_leading_digits(&err_str[idx + prefix.len()..]) {
+                return Some(secs);
+            }
+        }
+    }
+
+    if let Some(idx) = err_str.find("value: Some(") {
+        if let Some(secs) = parse_leading_digits(&err_str[idx + "value: Some(".len()..]) {
             return Some(secs);
         }
     }
-    let digits: String = sub
-        .chars()
-        .skip_while(|c| !c.is_ascii_digit())
-        .take_while(|c| c.is_ascii_digit())
-        .collect();
-    digits.parse::<u64>().ok()
+
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_extract_flood_wait_secs_anchored() {
+        assert_eq!(
+            extract_flood_wait_secs("RpcError { name: \"FLOOD_WAIT\", value: Some(42) }"),
+            Some(42)
+        );
+        assert_eq!(
+            extract_flood_wait_secs("RpcError { name: \"FLOOD_PREMIUM_WAIT\", value: Some(15) }"),
+            Some(15)
+        );
+        assert_eq!(extract_flood_wait_secs("FLOOD_WAIT_7"), Some(7));
+        assert_eq!(extract_flood_wait_secs("FLOOD_PREMIUM_WAIT_19"), Some(19));
+        assert_eq!(
+            extract_flood_wait_secs("FLOOD error code 420 on port 443"),
+            None
+        );
+        assert_eq!(extract_flood_wait_secs("FLOOD_WAIT_FOO 99"), None);
+        assert_eq!(
+            extract_flood_wait_secs("CHANNEL_PRIVATE value: Some(123)"),
+            None
+        );
+        assert_eq!(extract_flood_wait_secs("CHANNEL_PRIVATE"), None);
+    }
 }
