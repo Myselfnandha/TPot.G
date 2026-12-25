@@ -109,6 +109,7 @@ import com.tgpowersuite.app.tv.ui.components.TvSortPill
 import com.tgpowersuite.app.tv.ui.components.TvThumbBox
 import com.tgpowersuite.app.tv.ui.components.TvTopicSelectorPane
 import com.tgpowersuite.app.tv.ui.components.requestFocusWithRetry
+import com.tgpowersuite.app.tv.ui.components.tvFocusCard
 import com.tgpowersuite.app.tv.ui.models.TvChatCategory
 import com.tgpowersuite.app.tv.ui.models.TvContinueItem
 import com.tgpowersuite.app.tv.ui.models.TvDialogItem
@@ -560,13 +561,16 @@ fun TvCinemaContent(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(38.dp)
+                                        .tvFocusCard(
+                                            focused = dockSearchFocused,
+                                            shape = RoundedCornerShape(10.dp),
+                                            scaleFactor = TvTokens.FocusScale,
+                                            baseBorderWidth = 1.dp,
+                                            baseBorderColor = p.borderSubtle,
+                                            applyBackgroundTint = false,
+                                        )
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(p.bgRoot.copy(alpha = if (p.isDark) 0.78f else 0.94f))
-                                        .border(
-                                            width = if (dockSearchFocused) 2.dp else 1.dp,
-                                            color = if (dockSearchFocused) p.accentBright else p.borderSubtle,
-                                            shape = RoundedCornerShape(10.dp),
-                                        )
                                         .padding(horizontal = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -574,7 +578,7 @@ fun TvCinemaContent(
                                     Icon(
                                         imageVector = Icons.Rounded.Search,
                                         contentDescription = null,
-                                        tint = if (dockSearchFocused) p.accentBright else p.textMuted,
+                                        tint = p.textMuted,
                                         modifier = Modifier.size(15.dp),
                                     )
                                     Box(modifier = Modifier.weight(1f)) {
@@ -681,30 +685,20 @@ fun TvCinemaContent(
                                             val attachFirstVisible = firstVisibleLazyIdx == 0
                                             val rowInteraction = remember { MutableInteractionSource() }
                                             val rowFocused by rowInteraction.collectIsFocusedAsState()
-                                            val rowScale by animateFloatAsState(
-                                                targetValue = if (rowFocused) TvTokens.FocusScale else 1f,
-                                                label = "savedRowScale",
-                                            )
+                                            val rowPressed by rowInteraction.collectIsPressedAsState()
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .then(if (attachFocus) Modifier.focusRequester(selectedChatFocus) else Modifier)
                                                     .then(if (attachFirstVisible) Modifier.focusRequester(firstVisibleChatFocus) else Modifier)
-                                                    .zIndex(if (rowFocused) 1f else 0f)
-                                                    .scale(rowScale)
-                                                    .clip(RoundedCornerShape(12.dp))
-                                                    .background(
-                                                        when {
-                                                            rowFocused -> p.accent.copy(alpha = if (p.isDark) 0.24f else 0.16f)
-                                                            savedIsSelected -> p.accentDim
-                                                            else -> Color.Transparent
-                                                        },
-                                                    )
-                                                    .border(
-                                                        width = if (rowFocused) 1.5.dp else 0.dp,
-                                                        color = if (rowFocused) p.accentBright else Color.Transparent,
+                                                    .tvFocusCard(
+                                                        focused = rowFocused,
+                                                        pressed = rowPressed,
                                                         shape = RoundedCornerShape(12.dp),
+                                                        scaleFactor = TvTokens.FocusScale,
                                                     )
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(if (savedIsSelected) p.accentDim else Color.Transparent)
                                                     .clickable(interactionSource = rowInteraction, indication = null) {
                                                         onSelectChat(resolvedSavedChatId, savedDialog?.title ?: "Saved Messages")
                                                         showChatDock = false
@@ -765,34 +759,19 @@ fun TvCinemaContent(
                                         val interaction = remember { MutableInteractionSource() }
                                         val focused by interaction.collectIsFocusedAsState()
                                         val pressed by interaction.collectIsPressedAsState()
-                                        val rowScale by animateFloatAsState(
-                                            targetValue = when {
-                                                pressed -> TvTokens.PressScale
-                                                focused -> TvTokens.FocusScale
-                                                else -> 1f
-                                            },
-                                            label = "dockDialogRowScale",
-                                        )
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .then(if (attachFocus) Modifier.focusRequester(selectedChatFocus) else Modifier)
                                                 .then(if (attachFirstVisible) Modifier.focusRequester(firstVisibleChatFocus) else Modifier)
-                                                .zIndex(if (focused) 1f else 0f)
-                                                .scale(rowScale)
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(
-                                                    when {
-                                                        focused -> p.accent.copy(alpha = if (p.isDark) 0.24f else 0.16f)
-                                                        isSelected -> p.accentDim
-                                                        else -> Color.Transparent
-                                                    },
-                                                )
-                                                .border(
-                                                    width = if (focused) 1.5.dp else 0.dp,
-                                                    color = if (focused) p.accentBright else Color.Transparent,
+                                                .tvFocusCard(
+                                                    focused = focused,
+                                                    pressed = pressed,
                                                     shape = RoundedCornerShape(12.dp),
+                                                    scaleFactor = TvTokens.FocusScale,
                                                 )
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(if (isSelected) p.accentDim else Color.Transparent)
                                                 .clickable(interactionSource = interaction, indication = null) {
                                                     handleSelectDialog(dlg)
                                                 }
@@ -826,7 +805,7 @@ fun TvCinemaContent(
                                             }
                                             Text(
                                                 text = dlg.title,
-                                                color = if (isSelected || focused) p.textPrimary else p.textSecondary,
+                                                color = if (isSelected) p.textPrimary else p.textSecondary,
                                                 fontSize = 14.sp,
                                                 fontWeight = if (isSelected || dlg.hasUnread) FontWeight.SemiBold else FontWeight.Medium,
                                                 maxLines = 1,
@@ -930,13 +909,16 @@ fun TvCinemaContent(
                                     modifier = Modifier
                                         .widthIn(min = 190.dp, max = 280.dp)
                                         .height(38.dp)
+                                        .tvFocusCard(
+                                            focused = libSearchFocused,
+                                            shape = RoundedCornerShape(999.dp),
+                                            scaleFactor = TvTokens.FocusScale,
+                                            baseBorderWidth = 1.dp,
+                                            baseBorderColor = p.borderSubtle,
+                                            applyBackgroundTint = false,
+                                        )
                                         .clip(RoundedCornerShape(999.dp))
                                         .background(p.bgSurface)
-                                        .border(
-                                            width = if (libSearchFocused) 2.dp else 1.dp,
-                                            color = if (libSearchFocused) p.accentBright else p.borderSubtle,
-                                            shape = RoundedCornerShape(999.dp),
-                                        )
                                         .padding(horizontal = 12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -944,7 +926,7 @@ fun TvCinemaContent(
                                     Icon(
                                         imageVector = Icons.Rounded.Search,
                                         contentDescription = null,
-                                        tint = if (libSearchFocused) p.accentBright else p.textMuted,
+                                        tint = p.textMuted,
                                         modifier = Modifier.size(16.dp),
                                     )
                                     Box(modifier = Modifier.weight(1f)) {
@@ -1333,21 +1315,20 @@ private fun CinemaDetailHeroOverlay(
                 ) {
                     val playInteraction = remember { MutableInteractionSource() }
                     val playFocused by playInteraction.collectIsFocusedAsState()
-                    val playScale by animateFloatAsState(
-                        targetValue = if (playFocused) 1.04f else 1f,
-                        label = "heroPlayScale",
-                    )
+                    val playPressed by playInteraction.collectIsPressedAsState()
                     Row(
                         modifier = Modifier
                             .focusRequester(playFocus)
-                            .scale(playScale)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (playFocused) Color(0xFF142824) else Color(0xFF10201D))
-                            .border(
-                                width = if (playFocused) 2.dp else 1.5.dp,
-                                color = if (playFocused) p.accentBright else p.accent.copy(alpha = 0.7f),
+                            .tvFocusCard(
+                                focused = playFocused,
+                                pressed = playPressed,
                                 shape = RoundedCornerShape(10.dp),
+                                scaleFactor = TvTokens.FocusScale,
+                                baseBorderWidth = 1.5.dp,
+                                baseBorderColor = p.accent.copy(alpha = 0.7f),
                             )
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF10201D))
                             .clickable(interactionSource = playInteraction, indication = null) {
                                 onPlay(resumeMs)
                             }
@@ -1375,20 +1356,19 @@ private fun CinemaDetailHeroOverlay(
 
                     val extInteraction = remember { MutableInteractionSource() }
                     val extFocused by extInteraction.collectIsFocusedAsState()
-                    val extScale by animateFloatAsState(
-                        targetValue = if (extFocused) 1.04f else 1f,
-                        label = "heroExtScale",
-                    )
+                    val extPressed by extInteraction.collectIsPressedAsState()
                     Box(
                         modifier = Modifier
-                            .scale(extScale)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (extFocused) Color(0xFF263238) else Color(0xFF1A2227))
-                            .border(
-                                width = if (extFocused) 2.dp else 1.dp,
-                                color = if (extFocused) p.accentBright else Color.White.copy(alpha = 0.14f),
+                            .tvFocusCard(
+                                focused = extFocused,
+                                pressed = extPressed,
                                 shape = RoundedCornerShape(10.dp),
+                                scaleFactor = TvTokens.FocusScale,
+                                baseBorderWidth = 1.dp,
+                                baseBorderColor = Color.White.copy(alpha = 0.14f),
                             )
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF1A2227))
                             .clickable(interactionSource = extInteraction, indication = null) {
                                 onPlayExternal()
                             }
@@ -1537,21 +1517,17 @@ private fun CinemaCardsArea(
                 val cardInteraction = remember { MutableInteractionSource() }
                 val cardFocused by cardInteraction.collectIsFocusedAsState()
                 val cardPressed by cardInteraction.collectIsPressedAsState()
-                val cardScale by animateFloatAsState(
-                    targetValue = when {
-                        cardPressed -> TvTokens.PressScale
-                        cardFocused -> TvTokens.FocusScale
-                        else -> 1f
-                    },
-                    label = "libraryCardScale",
-                )
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .then(if (first == video.mediaKey) Modifier.focusRequester(firstPlayFocusRequester) else Modifier)
                         .then(if (anchor == video.mediaKey) Modifier.focusRequester(restoreFocusRequester) else Modifier)
-                        .zIndex(if (cardFocused) 1f else 0f)
-                        .scale(cardScale)
+                        .tvFocusCard(
+                            focused = cardFocused,
+                            pressed = cardPressed,
+                            shape = RoundedCornerShape(10.dp),
+                            scaleFactor = TvTokens.CardFocusScale,
+                        )
                         .onFocusChanged { if (it.isFocused) anchor = video.mediaKey }
                         .onPreviewKeyEvent { event ->
                             if (event.type == KeyEventType.KeyDown &&
@@ -1566,6 +1542,7 @@ private fun CinemaCardsArea(
                             }
                         }
                         .clip(RoundedCornerShape(10.dp))
+                        .background(p.bgRoot)
                         .combinedClickable(
                             interactionSource = cardInteraction,
                             indication = null,
@@ -1581,19 +1558,15 @@ private fun CinemaCardsArea(
                                 anchor = video.mediaKey
                                 onCardClick(video)
                             },
-                        ),
+                        )
+                        .padding(bottom = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .aspectRatio(16f / 9f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .border(
-                                width = if (cardFocused) 2.5.dp else 0.dp,
-                                color = if (cardFocused) p.accentBright else Color.Transparent,
-                                shape = RoundedCornerShape(10.dp),
-                            ),
+                            .clip(RoundedCornerShape(10.dp)),
                     ) {
                         TvThumbBox(
                             if (video.hasThumb) thumbProvider(video.chatId, video.messageId) else null,

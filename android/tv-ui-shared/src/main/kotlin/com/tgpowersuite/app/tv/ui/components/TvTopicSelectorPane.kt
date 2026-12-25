@@ -114,15 +114,19 @@ fun TvTopicSelectorPane(
                 if (onBackToChats != null) {
                     val backInteraction = remember { MutableInteractionSource() }
                     val backFocused by backInteraction.collectIsFocusedAsState()
+                    val backShape = RoundedCornerShape(999.dp)
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(if (backFocused) p.accent.copy(alpha = 0.22f) else p.bgSurfaceAlt)
-                            .border(
-                                width = if (backFocused) 2.dp else 1.dp,
-                                color = if (backFocused) p.accentBright else p.borderSubtle,
-                                shape = RoundedCornerShape(999.dp),
+                            .tvFocusCard(
+                                focused = backFocused,
+                                shape = backShape,
+                                scaleFactor = TvTokens.FocusScale,
+                                baseBorderWidth = TvTokens.BorderThin,
+                                baseBorderColor = p.borderSubtle,
+                                glowAlpha = 0.18f,
                             )
+                            .clip(backShape)
+                            .background(p.bgSurfaceAlt)
                             .pointerHoverIcon(PointerIcon.Hand)
                             .clickable(
                                 interactionSource = backInteraction,
@@ -136,12 +140,12 @@ fun TvTopicSelectorPane(
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = "Back to chats",
-                            tint = if (backFocused) p.accentBright else p.textPrimary,
+                            tint = p.textPrimary,
                             modifier = Modifier.size(14.dp),
                         )
                         Text(
                             text = "Chats",
-                            color = if (backFocused) p.accentBright else p.textPrimary,
+                            color = p.textPrimary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -299,19 +303,19 @@ fun TvActiveTopicBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        val backBg by animateColorAsState(
-            targetValue = if (focused) p.accent.copy(alpha = 0.22f).compositeOver(p.bgSurfaceAlt) else p.bgSurfaceAlt,
-            label = "topicBackBg",
-        )
+        val backShape = RoundedCornerShape(8.dp)
         Row(
             modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .background(backBg)
-                .border(
-                    width = if (focused) 2.dp else 1.dp,
-                    color = if (focused) p.accentBright else p.borderSubtle,
-                    shape = RoundedCornerShape(8.dp),
+                .tvFocusCard(
+                    focused = focused,
+                    shape = backShape,
+                    scaleFactor = TvTokens.FocusScale,
+                    baseBorderWidth = TvTokens.BorderThin,
+                    baseBorderColor = p.borderSubtle,
+                    glowAlpha = 0.18f,
                 )
+                .clip(backShape)
+                .background(p.bgSurfaceAlt)
                 .pointerHoverIcon(PointerIcon.Hand)
                 .clickable(
                     interactionSource = interactionSource,
@@ -325,12 +329,12 @@ fun TvActiveTopicBar(
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                 contentDescription = "Back to topics",
-                tint = if (focused) p.accentBright else p.textPrimary,
+                tint = p.textPrimary,
                 modifier = Modifier.size(15.dp),
             )
             Text(
                 text = "Topics",
-                color = if (focused) p.accentBright else p.textPrimary,
+                color = p.textPrimary,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -391,44 +395,30 @@ private fun TvTopicCard(
     val focused by interactionSource.collectIsFocusedAsState()
     val pressed by interactionSource.collectIsPressedAsState()
 
-    val scale by animateFloatAsState(
-        targetValue = when {
-            pressed -> 0.985f
-            focused -> 1.012f
-            else -> 1f
-        },
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMediumLow,
-        ),
-        label = "topicCardScale",
-    )
-
     val shape = RoundedCornerShape(12.dp)
     val bgColor by animateColorAsState(
-        targetValue = when {
-            focused -> p.accent.copy(alpha = if (p.isDark) 0.16f else 0.12f).compositeOver(p.bgSurface)
-            selected -> p.accent.copy(alpha = if (p.isDark) 0.10f else 0.08f).compositeOver(p.bgSurface)
-            else -> p.bgSurface
+        targetValue = if (selected) {
+            p.accent.copy(alpha = if (p.isDark) 0.10f else 0.08f).compositeOver(p.bgSurface)
+        } else {
+            p.bgSurface
         },
         label = "topicCardBg",
     )
-    val borderColor = when {
-        focused -> p.accentBright
-        selected -> p.accent.copy(alpha = 0.78f)
-        else -> p.borderSubtle
-    }
-    val borderWidth = when {
-        focused -> 2.dp
-        selected -> 1.5.dp
-        else -> TvTokens.BorderThin
-    }
+    val baseBorderColor = if (selected) p.accent.copy(alpha = 0.78f) else p.borderSubtle
+    val baseBorderWidth = if (selected) 1.5.dp else TvTokens.BorderThin
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .zIndex(if (focused) 1f else 0f)
-            .scale(scale)
+            .tvFocusCard(
+                focused = focused,
+                pressed = pressed,
+                shape = shape,
+                scaleFactor = TvTokens.FocusScale,
+                baseBorderWidth = baseBorderWidth,
+                baseBorderColor = baseBorderColor,
+                glowAlpha = 0.16f,
+            )
             .clip(shape)
             .pointerHoverIcon(PointerIcon.Hand)
             .clickable(
@@ -438,7 +428,7 @@ private fun TvTopicCard(
             ),
         shape = shape,
         color = bgColor,
-        border = BorderStroke(borderWidth, borderColor),
+        border = null,
     ) {
         Row(
             modifier = Modifier
@@ -533,7 +523,7 @@ private fun TvTopicCard(
                     modifier = Modifier
                         .height(22.dp)
                         .clip(RoundedCornerShape(999.dp))
-                        .background(if (focused || selected) p.accentBright else p.accent)
+                        .background(if (selected) p.accentBright else p.accent)
                         .padding(horizontal = 9.dp),
                     contentAlignment = Alignment.Center,
                 ) {

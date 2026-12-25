@@ -2,6 +2,7 @@ package com.tgpowersuite.app.tv.ui.components
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
@@ -68,6 +69,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusDirection
@@ -80,7 +82,10 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
@@ -124,6 +129,106 @@ suspend fun requestFocusWithRetry(
     return false
 }
 
+/**
+ * Unified Apple TV / Leanback focus treatment:
+ * smooth animated scale, theme-matched ambient/spot glow shadow, subtle tint sheen,
+ * and pronounced border fill — without altering child text color.
+ */
+@Composable
+fun Modifier.tvFocusCard(
+    focused: Boolean,
+    shape: Shape,
+    pressed: Boolean = false,
+    enabled: Boolean = true,
+    scaleFactor: Float = TvTokens.FocusScale,
+    borderWidth: Dp = TvTokens.FocusRingWidth,
+    baseBorderWidth: Dp = 0.dp,
+    baseBorderColor: Color = Color.Transparent,
+    focusedBorderColor: Color? = null,
+    glowTintColor: Color? = null,
+    glowAlpha: Float = 0.16f,
+    elevation: Dp = TvTokens.FocusElevation,
+    zIndexFocused: Float = 2f,
+    applyBackgroundTint: Boolean = true,
+): Modifier {
+    val p = LocalTPotPalette.current
+    val isFocused = focused && enabled
+    val isPressed = pressed && enabled
+    val animSpec = remember {
+        spring<Float>(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        )
+    }
+    val scale by animateFloatAsState(
+        targetValue = when {
+            !enabled -> 1f
+            isPressed -> TvTokens.PressScale
+            isFocused -> scaleFactor
+            else -> 1f
+        },
+        animationSpec = animSpec,
+        label = "tvFocusCardScale",
+    )
+    val shadowElev by animateDpAsState(
+        targetValue = if (isFocused) elevation else 0.dp,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "tvFocusCardElev",
+    )
+    val currentBorderWidth by animateDpAsState(
+        targetValue = if (isFocused) borderWidth else baseBorderWidth,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "tvFocusCardBorderW",
+    )
+    val resolvedFocusedBorder = focusedBorderColor ?: p.accentBright
+    val currentBorderColor by animateColorAsState(
+        targetValue = if (isFocused) resolvedFocusedBorder else baseBorderColor,
+        label = "tvFocusCardBorderC",
+    )
+    val resolvedGlowTint = glowTintColor ?: p.accentBright
+    val currentGlowAlpha by animateFloatAsState(
+        targetValue = if (isFocused && applyBackgroundTint) glowAlpha else 0f,
+        animationSpec = animSpec,
+        label = "tvFocusCardGlowA",
+    )
+    val shadowColor = resolvedGlowTint.copy(alpha = if (p.isDark) 0.55f else 0.40f)
+
+    return this
+        .zIndex(if (isFocused) zIndexFocused else 0f)
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+            shadowElevation = shadowElev.toPx()
+            this.shape = shape
+            clip = false
+            ambientShadowColor = shadowColor
+            spotShadowColor = shadowColor
+        }
+        .drawWithContent {
+            drawContent()
+            val outline = shape.createOutline(size, layoutDirection, this)
+            if (currentGlowAlpha > 0f) {
+                drawOutline(
+                    outline = outline,
+                    color = resolvedGlowTint.copy(alpha = currentGlowAlpha),
+                )
+            }
+            if (currentBorderWidth > 0.dp && currentBorderColor.alpha > 0f) {
+                drawOutline(
+                    outline = outline,
+                    color = currentBorderColor,
+                    style = Stroke(width = currentBorderWidth.toPx()),
+                )
+            }
+        }
+}
+
 @Composable
 private fun TvGlassInteractiveButton(
     label: String,
@@ -147,42 +252,24 @@ private fun TvGlassInteractiveButton(
     val focused by interactionSource.collectIsFocusedAsState()
     val pressed by interactionSource.collectIsPressedAsState()
     val isInteractive = enabled && !loading
-    val scale by animateFloatAsState(
-        targetValue = when {
-            !enabled -> 1f
-            pressed && !loading -> TvTokens.PressScale
-            focused -> TvTokens.FocusScale
-            else -> 1f
-        },
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMediumLow,
-        ),
-        label = "tvBtnScale",
-    )
     val activeAccent = accentColor ?: p.accent
 
     val targetBg = when {
         filled && pressed && isInteractive -> activeAccent.copy(alpha = 0.85f)
-        filled && focused && enabled -> activeAccent
         filled -> activeAccent.copy(alpha = 0.92f)
         pressed && isInteractive -> p.bgSurfaceAlt.copy(alpha = 0.96f)
-        focused && enabled -> activeAccent.copy(alpha = if (p.isDark) 0.24f else 0.16f)
-            .compositeOver(p.bgSurface.copy(alpha = 1f))
         else -> p.bgSurface.copy(alpha = if (p.isDark) unfilledGlassAlpha else 0.95f)
     }
     val bg by animateColorAsState(targetBg, label = "tvBtnBg")
 
-    val borderColor = when {
-        focused && enabled && filled -> if (p.isDark) Color.White else p.textPrimary
-        focused && enabled -> p.accentBright
+    val baseBorderColor = when {
         filled -> activeAccent.copy(alpha = 0.92f)
         accentColor != null -> accentColor.copy(alpha = 0.55f)
         else -> p.borderSubtle.copy(alpha = 0.85f)
     }
-    val borderWidth = when {
-        focused && enabled -> 3.5.dp
-        else -> TvTokens.BorderThin
+    val focusedBorderColor = when {
+        filled -> if (p.isDark) Color.White else p.textPrimary
+        else -> p.accentBright
     }
     val contentColor = when {
         filled -> p.onAccent
@@ -203,8 +290,19 @@ private fun TvGlassInteractiveButton(
     Surface(
         modifier = modifier
             .defaultMinSize(minHeight = minHeight)
-            .zIndex(if (focused && enabled) 1f else 0f)
-            .scale(scale)
+            .tvFocusCard(
+                focused = focused,
+                pressed = pressed && !loading,
+                enabled = enabled,
+                shape = shape,
+                scaleFactor = TvTokens.FocusScale,
+                borderWidth = if (filled) TvTokens.FocusRingWidthFilled else TvTokens.FocusRingWidth,
+                baseBorderWidth = TvTokens.BorderThin,
+                baseBorderColor = baseBorderColor,
+                focusedBorderColor = focusedBorderColor,
+                glowTintColor = if (filled) activeAccent else p.accentBright,
+                glowAlpha = if (filled) 0.08f else 0.16f,
+            )
             .alpha(if (enabled) 1f else 0.48f)
             .clip(shape)
             .then(if (isInteractive) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
@@ -223,10 +321,7 @@ private fun TvGlassInteractiveButton(
         color = bg,
         shadowElevation = 0.dp,
         tonalElevation = 0.dp,
-        border = BorderStroke(
-            width = borderWidth,
-            color = borderColor,
-        ),
+        border = null,
     ) {
         Row(
             modifier = Modifier.padding(horizontal = hPad, vertical = vPad),
@@ -430,29 +525,8 @@ fun TvSurfaceCard(
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
     val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        when {
-            onClick == null -> 1f
-            pressed -> TvTokens.PressScale
-            focused -> TvTokens.FocusScale
-            else -> 1f
-        },
-        label = "cardScale",
-    )
-
-    val borderColor = when {
-        focused && onClick != null -> p.accentBright
-        selected -> p.accent
-        else -> Color.Transparent
-    }
-    val borderWidth = when {
-        focused && onClick != null -> 3.dp
-        selected -> 1.5.dp
-        else -> 0.dp
-    }
+    val shape = RoundedCornerShape(cornerRadius)
     val cardBg = when {
-        focused && onClick != null -> p.accent.copy(alpha = if (p.isDark) 0.16f else 0.10f)
-            .compositeOver(p.bgSurface)
         selected -> p.accentDim.copy(alpha = if (pressed && onClick != null) 0.45f else 0.55f)
         pressed && onClick != null -> p.bgSurfaceAlt.copy(alpha = 0.92f)
         else -> p.bgSurface.copy(alpha = 0.88f)
@@ -460,8 +534,22 @@ fun TvSurfaceCard(
 
     Box(
         modifier = modifier
-            .then(if (onClick != null) Modifier.zIndex(if (focused) 1f else 0f).scale(scale) else Modifier)
-            .clip(RoundedCornerShape(cornerRadius))
+            .then(
+                if (onClick != null) {
+                    Modifier.tvFocusCard(
+                        focused = focused,
+                        pressed = pressed,
+                        shape = shape,
+                        scaleFactor = TvTokens.CardFocusScale,
+                        baseBorderWidth = if (selected) 1.5.dp else 0.dp,
+                        baseBorderColor = if (selected) p.accent else Color.Transparent,
+                        glowAlpha = 0.14f,
+                    )
+                } else {
+                    Modifier
+                },
+            )
+            .clip(shape)
             .then(
                 if (onClick != null) {
                     Modifier.combinedClickable(
@@ -477,12 +565,8 @@ fun TvSurfaceCard(
             )
             .background(cardBg)
             .then(
-                if (borderWidth > 0.dp) {
-                    Modifier.border(
-                        borderWidth,
-                        borderColor,
-                        RoundedCornerShape(cornerRadius),
-                    )
+                if (onClick == null && selected) {
+                    Modifier.border(1.5.dp, p.accent, shape)
                 } else {
                     Modifier
                 },
@@ -625,25 +709,18 @@ fun TvBrandLogo(
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
     val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        when {
-            onClick == null -> 1f
-            pressed -> TvTokens.PressScale
-            focused -> TvTokens.FocusScale
-            else -> 1f
-        },
-        label = "brandScale",
-    )
     val mod = if (onClick != null) {
+        val brandShape = RoundedCornerShape(12.dp)
         Modifier
-            .zIndex(if (focused) 1f else 0f)
-            .scale(scale)
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
-            .then(
-                if (focused) Modifier.background(p.accent.copy(alpha = if (p.isDark) 0.22f else 0.14f)).border(3.dp, p.accentBright, RoundedCornerShape(12.dp))
-                else Modifier,
+            .tvFocusCard(
+                focused = focused,
+                pressed = pressed,
+                shape = brandShape,
+                scaleFactor = TvTokens.FocusScale,
+                glowAlpha = 0.14f,
             )
+            .clip(brandShape)
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .padding(horizontal = 4.dp, vertical = 2.dp)
     } else Modifier
 
@@ -700,43 +777,22 @@ private fun TvHeaderNavTab(
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
     val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = when {
-            pressed -> TvTokens.PressScale
-            focused -> TvTokens.FocusScale
-            else -> 1f
-        },
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMediumLow,
-        ),
-        label = "tvHeaderTabScale",
-    )
     val contentColor by animateColorAsState(
-        targetValue = when {
-            selected -> p.accent
-            focused -> p.textPrimary
-            else -> p.textSecondary
-        },
+        targetValue = if (selected) p.accent else p.textSecondary,
         label = "tvHeaderTabContent",
     )
     val shape = RoundedCornerShape(10.dp)
     Box(
         modifier = modifier
-            .zIndex(if (focused) 1f else 0f)
-            .scale(scale)
+            .tvFocusCard(
+                focused = focused,
+                pressed = pressed,
+                shape = shape,
+                scaleFactor = TvTokens.FocusScale,
+                glowAlpha = 0.16f,
+            )
             .clip(shape)
-            .background(
-                when {
-                    focused -> p.accent.copy(alpha = if (p.isDark) 0.24f else 0.16f)
-                    pressed -> p.bgSurfaceAlt.copy(alpha = 0.7f)
-                    else -> Color.Transparent
-                },
-            )
-            .then(
-                if (focused) Modifier.border(3.dp, p.accentBright, shape)
-                else Modifier,
-            )
+            .background(if (pressed) p.bgSurfaceAlt.copy(alpha = 0.7f) else Color.Transparent)
             .pointerHoverIcon(PointerIcon.Hand)
             .clickable(
                 interactionSource = interactionSource,
@@ -767,7 +823,7 @@ private fun TvHeaderNavTab(
                     text = label,
                     color = contentColor,
                     fontSize = 13.sp,
-                    fontWeight = if (selected || focused) FontWeight.Bold else FontWeight.SemiBold,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -882,38 +938,25 @@ fun TvSortPill(
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
     val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = when {
-            pressed -> TvTokens.PressScale
-            focused -> TvTokens.FocusScale
-            else -> 1f
-        },
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMediumLow,
-        ),
-        label = "tvSortPillScale",
-    )
     val bg by animateColorAsState(
-        targetValue = when {
-            focused -> p.accent.copy(alpha = if (p.isDark) 0.22f else 0.14f)
-                .compositeOver(p.bgSurface)
-            selected -> p.accentDim
-            else -> p.bgSurface.copy(alpha = if (p.isDark) 0.90f else 0.98f)
-        },
+        targetValue = if (selected) p.accentDim else p.bgSurface.copy(alpha = if (p.isDark) 0.90f else 0.98f),
         label = "tvSortPillBg",
     )
-    val borderColor = when {
-        focused -> p.accentBright
-        selected -> p.accent
-        else -> p.borderSubtle.copy(alpha = 0.85f)
-    }
+    val baseBorderColor = if (selected) p.accent else p.borderSubtle.copy(alpha = 0.85f)
+    val contentColor = if (selected) p.accentBright else p.textPrimary
     val shape = RoundedCornerShape(TvTokens.SortPillRadius)
     Surface(
         modifier = modifier
             .defaultMinSize(minHeight = if (compact) 34.dp else 38.dp)
-            .zIndex(if (focused) 1f else 0f)
-            .scale(scale)
+            .tvFocusCard(
+                focused = focused,
+                pressed = pressed,
+                shape = shape,
+                scaleFactor = TvTokens.FocusScale,
+                baseBorderWidth = TvTokens.BorderThin,
+                baseBorderColor = baseBorderColor,
+                glowAlpha = 0.16f,
+            )
             .clip(shape)
             .pointerHoverIcon(PointerIcon.Hand)
             .clickable(
@@ -928,10 +971,7 @@ fun TvSortPill(
         color = bg,
         shadowElevation = 0.dp,
         tonalElevation = 0.dp,
-        border = BorderStroke(
-            width = if (focused) 2.5.dp else TvTokens.BorderThin,
-            color = borderColor,
-        ),
+        border = null,
     ) {
         Row(
             modifier = Modifier.padding(
@@ -944,12 +984,12 @@ fun TvSortPill(
             Icon(
                 imageVector = Icons.Rounded.FilterList,
                 contentDescription = "Sort by",
-                tint = if (focused || selected) p.accentBright else p.textPrimary,
+                tint = contentColor,
                 modifier = Modifier.size(if (compact) 15.dp else 17.dp),
             )
             Text(
                 text = sort.label,
-                color = if (focused || selected) p.accentBright else p.textPrimary,
+                color = contentColor,
                 fontSize = if (compact) 12.sp else 13.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
@@ -976,33 +1016,26 @@ fun TvUpdateBadgePill(
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
     val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = when {
-            pressed -> TvTokens.PressScale
-            focused -> TvTokens.FocusScale
-            else -> 1f
-        },
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMediumLow,
-        ),
-        label = "tvUpdatePillScale",
-    )
     val shape = RoundedCornerShape(999.dp)
     val bg by animateColorAsState(
-        targetValue = when {
-            focused -> p.accent
-            isReady -> p.accent.copy(alpha = 0.90f)
-            else -> p.accentDim
-        },
+        targetValue = if (isReady) p.accent.copy(alpha = 0.90f) else p.accentDim,
         label = "tvUpdatePillBg",
     )
-    val contentColor = if (focused || isReady) p.onAccent else p.accentBright
+    val contentColor = if (isReady) p.onAccent else p.accentBright
     Surface(
         modifier = modifier
             .defaultMinSize(minHeight = if (compact) 32.dp else 36.dp)
-            .zIndex(if (focused) 1f else 0f)
-            .scale(scale)
+            .tvFocusCard(
+                focused = focused,
+                pressed = pressed,
+                shape = shape,
+                scaleFactor = TvTokens.FocusScale,
+                borderWidth = if (isReady) TvTokens.FocusRingWidthFilled else TvTokens.FocusRingWidth,
+                baseBorderWidth = TvTokens.BorderThin,
+                baseBorderColor = p.accent.copy(alpha = 0.65f),
+                focusedBorderColor = if (isReady) (if (p.isDark) Color.White else p.textPrimary) else p.accentBright,
+                glowAlpha = if (isReady) 0.10f else 0.18f,
+            )
             .clip(shape)
             .pointerHoverIcon(PointerIcon.Hand)
             .clickable(
@@ -1017,10 +1050,7 @@ fun TvUpdateBadgePill(
         color = bg,
         shadowElevation = 0.dp,
         tonalElevation = 0.dp,
-        border = BorderStroke(
-            width = if (focused) 2.5.dp else 1.dp,
-            color = if (focused) (if (p.isDark) Color.White else p.textPrimary) else p.accent.copy(alpha = 0.65f),
-        ),
+        border = null,
     ) {
         Row(
             modifier = Modifier.padding(horizontal = if (compact) 10.dp else 12.dp, vertical = if (compact) 5.dp else 7.dp),
@@ -1031,7 +1061,7 @@ fun TvUpdateBadgePill(
                 modifier = Modifier
                     .size(7.dp)
                     .clip(CircleShape)
-                    .background(if (focused || isReady) p.onAccent else p.accentBright),
+                    .background(contentColor),
             )
             Icon(
                 imageVector = Icons.Rounded.Download,
@@ -1052,7 +1082,7 @@ fun TvUpdateBadgePill(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
                         .background(
-                            if (focused || isReady) p.onAccent.copy(alpha = 0.18f)
+                            if (isReady) p.onAccent.copy(alpha = 0.18f)
                             else p.accent.copy(alpha = 0.22f),
                         )
                         .padding(horizontal = 5.dp, vertical = 1.dp),

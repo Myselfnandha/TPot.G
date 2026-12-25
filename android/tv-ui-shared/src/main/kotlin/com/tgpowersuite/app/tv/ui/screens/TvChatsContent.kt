@@ -63,6 +63,7 @@ import com.tgpowersuite.app.tv.ui.components.TvIconButton
 import com.tgpowersuite.app.tv.ui.components.TvPrimaryButton
 import com.tgpowersuite.app.tv.ui.components.TvSurfaceCard
 import com.tgpowersuite.app.tv.ui.components.TvTopicSelectorPane
+import com.tgpowersuite.app.tv.ui.components.tvFocusCard
 import com.tgpowersuite.app.tv.ui.models.TvChatCategory
 import com.tgpowersuite.app.tv.ui.models.TvChatMsgItem
 import com.tgpowersuite.app.tv.ui.models.TvDialogItem
@@ -260,10 +261,6 @@ fun TvChatsContent(
                             val isSelected = selectedDialog?.chatId == dlg.chatId
                             val interaction = remember { MutableInteractionSource() }
                             val focused by interaction.collectIsFocusedAsState()
-                            val scale by animateFloatAsState(
-                                targetValue = if (focused) TvTokens.FocusScale else 1f,
-                                label = "chatRowScale",
-                            )
                             val avatarLabel = remember(dlg.title) {
                                 dlg.title.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "#"
                             }
@@ -277,21 +274,13 @@ fun TvChatsContent(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .zIndex(if (focused) 1f else 0f)
-                                    .scale(scale)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(
-                                        when {
-                                            focused -> p.accent.copy(alpha = if (p.isDark) 0.24f else 0.16f)
-                                            isSelected -> p.accentDim
-                                            else -> Color.Transparent
-                                        },
-                                    )
-                                    .border(
-                                        width = if (focused) 1.5.dp else 0.dp,
-                                        color = if (focused) p.accentBright else Color.Transparent,
+                                    .tvFocusCard(
+                                        focused = focused,
                                         shape = RoundedCornerShape(12.dp),
+                                        scaleFactor = TvTokens.FocusScale,
                                     )
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (isSelected) p.accentDim else Color.Transparent)
                                     .clickable(interactionSource = interaction, indication = null) {
                                         onSelectDialog(dlg)
                                     }
@@ -325,7 +314,7 @@ fun TvChatsContent(
                                 }
                                 Text(
                                     text = dlg.title,
-                                    color = if (isSelected || focused) p.textPrimary else p.textSecondary,
+                                    color = if (isSelected) p.textPrimary else p.textSecondary,
                                     fontSize = 14.sp,
                                     fontWeight = if (isSelected || dlg.hasUnread) FontWeight.SemiBold else FontWeight.Medium,
                                     maxLines = 1,
@@ -408,7 +397,15 @@ fun TvChatsContent(
                                 TvSurfaceCard(
                                     cornerRadius = TvTokens.CardRadiusSmall,
                                     selected = reading,
-                                    modifier = Modifier.fillMaxWidth().onFocusChanged { reading = it.isFocused }.focusable(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .tvFocusCard(
+                                            focused = reading,
+                                            shape = RoundedCornerShape(TvTokens.CardRadiusSmall),
+                                            scaleFactor = TvTokens.FocusScale,
+                                        )
+                                        .onFocusChanged { reading = it.isFocused }
+                                        .focusable(),
                                 ) {
                                     Column(
                                         modifier = Modifier.fillMaxWidth().padding(12.dp),

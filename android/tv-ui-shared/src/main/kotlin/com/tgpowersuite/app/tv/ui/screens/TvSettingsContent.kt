@@ -73,6 +73,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -94,6 +95,7 @@ import com.tgpowersuite.app.tv.ui.components.TvFocusPill
 import com.tgpowersuite.app.tv.ui.components.TvPrimaryButton
 import com.tgpowersuite.app.tv.ui.components.TvSecondaryButton
 import com.tgpowersuite.app.tv.ui.components.requestFocusWithRetry
+import com.tgpowersuite.app.tv.ui.components.tvFocusCard
 import com.tgpowersuite.app.tv.ui.models.TvUpdateState
 import com.tgpowersuite.app.tv.ui.theme.LocalTPotPalette
 import com.tgpowersuite.app.tv.ui.theme.TPotThemeMode
@@ -331,35 +333,24 @@ fun TvSettingsContent(
                     val interaction = remember { MutableInteractionSource() }
                     val focused by interaction.collectIsFocusedAsState()
                     val pressed by interaction.collectIsPressedAsState()
-                    val scale by animateFloatAsState(
-                        targetValue = when {
-                            pressed -> TvTokens.PressScale
-                            focused -> TvTokens.FocusScale
-                            else -> 1f
-                        },
-                        label = "catChipScale",
-                    )
+                    LaunchedEffect(focused) {
+                        if (focused && category != cat) {
+                            category = cat
+                        }
+                    }
                     Row(
                         modifier = chipModifier
-                            .zIndex(if (focused) 1f else 0f)
-                            .graphicsLayer { scaleX = scale; scaleY = scale }
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(
-                                when {
-                                    selected -> p.bgSurfaceAlt
-                                    focused -> p.bgSurface.copy(alpha = 0.7f)
-                                    else -> Color.Transparent
-                                },
-                            )
-                            .border(
-                                width = if (focused) TvTokens.FocusRingWidth else if (selected) 1.dp else 0.dp,
-                                color = when {
-                                    focused -> p.accentBright
-                                    selected -> p.borderSubtle
-                                    else -> Color.Transparent
-                                },
+                            .tvFocusCard(
+                                focused = focused,
+                                pressed = pressed,
                                 shape = RoundedCornerShape(999.dp),
+                                scaleFactor = TvTokens.FocusScale,
+                                baseBorderWidth = if (selected) 1.dp else 0.dp,
+                                baseBorderColor = if (selected) p.borderSubtle else Color.Transparent,
+                                applyBackgroundTint = true,
                             )
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (selected) p.bgSurfaceAlt else Color.Transparent)
                             .clickable(interactionSource = interaction, indication = null) { category = cat }
                             .padding(horizontal = 14.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -368,12 +359,12 @@ fun TvSettingsContent(
                         Icon(
                             cat.icon,
                             contentDescription = null,
-                            tint = if (selected || focused) p.textPrimary else p.textSecondary,
+                            tint = if (selected) p.textPrimary else p.textSecondary,
                             modifier = Modifier.size(16.dp),
                         )
                         Text(
                             text = cat.label,
-                            color = if (selected || focused) p.textPrimary else p.textSecondary,
+                            color = if (selected) p.textPrimary else p.textSecondary,
                             fontSize = 12.sp,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                             maxLines = 1,
@@ -450,173 +441,173 @@ fun TvSettingsContent(
                                         SettingsRow(
                                             title = "Default player",
                                             description = "Choose built-in mpvNova (libmpv), Media3 ExoPlayer, or an external player.",
+                                            modifier = Modifier.focusRequester(defaultPlayerFocus),
+                                            onClick = {
+                                                activeDrawer = TvSettingsDrawerSpec(
+                                                    title = "Default player",
+                                                    returnFocus = defaultPlayerFocus,
+                                                    options = PLAYER_ENGINE_OPTIONS.map { option ->
+                                                        TvDrawerOption(
+                                                            label = option,
+                                                            selected = engineDisplay == option,
+                                                            onSelect = {
+                                                                when (option) {
+                                                                    "mpvNova / libmpv" -> {
+                                                                        onSelectPlayerEngine?.invoke("libmpv")
+                                                                        onSelectPlayer(false)
+                                                                    }
+                                                                    "ExoPlayer (Media3)" -> {
+                                                                        onSelectPlayerEngine?.invoke("exoplayer")
+                                                                        onSelectPlayer(false)
+                                                                    }
+                                                                    "External mpvNova / VLC" -> {
+                                                                        onSelectPlayerEngine?.invoke("external")
+                                                                        onSelectPlayer(true)
+                                                                    }
+                                                                }
+                                                            },
+                                                        )
+                                                    },
+                                                )
+                                            },
                                         ) {
                                             TvSettingsValuePill(
                                                 value = engineDisplay,
-                                                modifier = Modifier.focusRequester(defaultPlayerFocus),
-                                                onClick = {
-                                                    activeDrawer = TvSettingsDrawerSpec(
-                                                        title = "Default player",
-                                                        returnFocus = defaultPlayerFocus,
-                                                        options = PLAYER_ENGINE_OPTIONS.map { option ->
-                                                            TvDrawerOption(
-                                                                label = option,
-                                                                selected = engineDisplay == option,
-                                                                onSelect = {
-                                                                    when (option) {
-                                                                        "mpvNova / libmpv" -> {
-                                                                            onSelectPlayerEngine?.invoke("libmpv")
-                                                                            onSelectPlayer(false)
-                                                                        }
-                                                                        "ExoPlayer (Media3)" -> {
-                                                                            onSelectPlayerEngine?.invoke("exoplayer")
-                                                                            onSelectPlayer(false)
-                                                                        }
-                                                                        "External mpvNova / VLC" -> {
-                                                                            onSelectPlayerEngine?.invoke("external")
-                                                                            onSelectPlayer(true)
-                                                                        }
-                                                                    }
-                                                                },
-                                                            )
-                                                        },
-                                                    )
-                                                },
                                             )
                                         }
                                         SettingsDivider()
                                         SettingsRow(
                                             title = "Decoder mode",
                                             description = "Hardware or software decoding for the built-in mpvNova / libmpv player.",
+                                            modifier = Modifier.focusRequester(decoderFocus),
+                                            onClick = {
+                                                activeDrawer = TvSettingsDrawerSpec(
+                                                    title = "Decoder mode",
+                                                    returnFocus = decoderFocus,
+                                                    options = DECODER_OPTIONS.map { option ->
+                                                        TvDrawerOption(
+                                                            label = option,
+                                                            selected = decoderMode == option,
+                                                            onSelect = { onSelectDecoderMode(option) },
+                                                        )
+                                                    },
+                                                )
+                                            },
                                         ) {
                                             TvSettingsValuePill(
                                                 value = decoderMode,
-                                                modifier = Modifier.focusRequester(decoderFocus),
-                                                onClick = {
-                                                    activeDrawer = TvSettingsDrawerSpec(
-                                                        title = "Decoder mode",
-                                                        returnFocus = decoderFocus,
-                                                        options = DECODER_OPTIONS.map { option ->
-                                                            TvDrawerOption(
-                                                                label = option,
-                                                                selected = decoderMode == option,
-                                                                onSelect = { onSelectDecoderMode(option) },
-                                                            )
-                                                        },
-                                                    )
-                                                },
                                             )
                                         }
                                         SettingsDivider()
+                                        val currentSizeLabel = "${subtitleSizeSp} sp"
                                         SettingsRow(
                                             title = "Subtitle size",
                                             description = "Font size used for subtitles inside the built-in video player.",
+                                            modifier = Modifier.focusRequester(subtitleSizeFocus),
+                                            onClick = {
+                                                activeDrawer = TvSettingsDrawerSpec(
+                                                    title = "Subtitle size",
+                                                    returnFocus = subtitleSizeFocus,
+                                                    options = SUBTITLE_SIZE_OPTIONS.map { option ->
+                                                        TvDrawerOption(
+                                                            label = option,
+                                                            selected = currentSizeLabel == option,
+                                                            onSelect = {
+                                                                option.substringBefore(" ").toIntOrNull()?.let(onSelectSubtitleSize)
+                                                            },
+                                                        )
+                                                    },
+                                                )
+                                            },
                                         ) {
-                                            val currentSizeLabel = "${subtitleSizeSp} sp"
                                             TvSettingsValuePill(
                                                 value = currentSizeLabel,
-                                                modifier = Modifier.focusRequester(subtitleSizeFocus),
-                                                onClick = {
-                                                    activeDrawer = TvSettingsDrawerSpec(
-                                                        title = "Subtitle size",
-                                                        returnFocus = subtitleSizeFocus,
-                                                        options = SUBTITLE_SIZE_OPTIONS.map { option ->
-                                                            TvDrawerOption(
-                                                                label = option,
-                                                                selected = currentSizeLabel == option,
-                                                                onSelect = {
-                                                                    option.substringBefore(" ").toIntOrNull()?.let(onSelectSubtitleSize)
-                                                                },
-                                                            )
-                                                        },
-                                                    )
-                                                },
                                             )
                                         }
                                         SettingsDivider()
                                         SettingsRow(
                                             title = "Audio language fallback",
                                             description = "Order in which audio tracks are selected when a video has multiple languages.",
+                                            modifier = Modifier.focusRequester(audioFocus),
+                                            onClick = {
+                                                activeDrawer = TvSettingsDrawerSpec(
+                                                    title = "Audio language fallback",
+                                                    returnFocus = audioFocus,
+                                                    options = AUDIO_FALLBACK_OPTIONS.map { option ->
+                                                        TvDrawerOption(
+                                                            label = option,
+                                                            selected = audioLang == option,
+                                                            onSelect = {
+                                                                audioLang = option
+                                                                onAudioLangChange(option)
+                                                            },
+                                                        )
+                                                    },
+                                                )
+                                            },
                                         ) {
                                             TvSettingsValuePill(
                                                 value = audioLang,
                                                 maxWidth = 260.dp,
-                                                modifier = Modifier.focusRequester(audioFocus),
-                                                onClick = {
-                                                    activeDrawer = TvSettingsDrawerSpec(
-                                                        title = "Audio language fallback",
-                                                        returnFocus = audioFocus,
-                                                        options = AUDIO_FALLBACK_OPTIONS.map { option ->
-                                                            TvDrawerOption(
-                                                                label = option,
-                                                                selected = audioLang == option,
-                                                                onSelect = {
-                                                                    audioLang = option
-                                                                    onAudioLangChange(option)
-                                                                },
-                                                            )
-                                                        },
-                                                    )
-                                                },
                                             )
                                         }
                                         SettingsDivider()
                                         SettingsRow(
                                             title = "Subtitle fallback",
                                             description = "Explicit fallback chain for embedded and sidecar subtitles before turning subtitles off.",
+                                            modifier = Modifier.focusRequester(subtitleFocus),
+                                            onClick = {
+                                                activeDrawer = TvSettingsDrawerSpec(
+                                                    title = "Subtitle fallback",
+                                                    returnFocus = subtitleFocus,
+                                                    options = SUBTITLE_FALLBACK_OPTIONS.map { option ->
+                                                        TvDrawerOption(
+                                                            label = option,
+                                                            selected = subtitleLang == option,
+                                                            onSelect = {
+                                                                subtitleLang = option
+                                                                onSubtitleLangChange(option)
+                                                            },
+                                                        )
+                                                    },
+                                                )
+                                            },
                                         ) {
                                             TvSettingsValuePill(
                                                 value = subtitleLang,
                                                 maxWidth = 260.dp,
-                                                modifier = Modifier.focusRequester(subtitleFocus),
-                                                onClick = {
-                                                    activeDrawer = TvSettingsDrawerSpec(
-                                                        title = "Subtitle fallback",
-                                                        returnFocus = subtitleFocus,
-                                                        options = SUBTITLE_FALLBACK_OPTIONS.map { option ->
-                                                            TvDrawerOption(
-                                                                label = option,
-                                                                selected = subtitleLang == option,
-                                                                onSelect = {
-                                                                    subtitleLang = option
-                                                                    onSubtitleLangChange(option)
-                                                                },
-                                                            )
-                                                        },
-                                                    )
-                                                },
                                             )
                                         }
                                     }
                                 }
                                 item {
                                     SettingsGroupCard {
+                                        val presets = listOf(
+                                            "Low latency (8 MB)",
+                                            "Balanced (16 MB)",
+                                            "Aggressive (32 MB)",
+                                        )
                                         SettingsRow(
                                             title = "Advanced playback",
                                             description = "Buffering and seek prefetch tuning for built-in and external playback.",
+                                            modifier = Modifier.focusRequester(advancedFocus),
+                                            onClick = {
+                                                activeDrawer = TvSettingsDrawerSpec(
+                                                    title = "Advanced playback",
+                                                    returnFocus = advancedFocus,
+                                                    options = presets.map { preset ->
+                                                        TvDrawerOption(
+                                                            label = preset,
+                                                            selected = bufferingPreset == preset,
+                                                            onSelect = { bufferingPreset = preset },
+                                                        )
+                                                    },
+                                                )
+                                            },
                                         ) {
-                                            val presets = listOf(
-                                                "Low latency (8 MB)",
-                                                "Balanced (16 MB)",
-                                                "Aggressive (32 MB)",
-                                            )
                                             TvSettingsValuePill(
                                                 value = bufferingPreset,
                                                 showChevron = true,
-                                                modifier = Modifier.focusRequester(advancedFocus),
-                                                onClick = {
-                                                    activeDrawer = TvSettingsDrawerSpec(
-                                                        title = "Advanced playback",
-                                                        returnFocus = advancedFocus,
-                                                        options = presets.map { preset ->
-                                                            TvDrawerOption(
-                                                                label = preset,
-                                                                selected = bufferingPreset == preset,
-                                                                onSelect = { bufferingPreset = preset },
-                                                            )
-                                                        },
-                                                    )
-                                                },
                                             )
                                         }
                                     }
@@ -648,14 +639,13 @@ fun TvSettingsContent(
                                             badgeText = if (multiAccountEnabled) "Enabled" else "Off",
                                             badgeBg = p.accentAmber.copy(alpha = if (p.isDark) 0.18f else 0.14f),
                                             badgeFg = p.accentAmber,
+                                            onClick = {
+                                                val next = !multiAccountEnabled
+                                                multiAccountEnabled = next
+                                                onMultiAccountChange(next)
+                                            },
                                         ) {
-                                            TvFocusSwitch(
-                                                checked = multiAccountEnabled,
-                                                onCheckedChange = {
-                                                    multiAccountEnabled = it
-                                                    onMultiAccountChange(it)
-                                                },
-                                            )
+                                            TvFocusSwitch(checked = multiAccountEnabled)
                                         }
                                         SettingsDivider()
                                         SettingsRow(
@@ -693,14 +683,13 @@ fun TvSettingsContent(
                                         SettingsRow(
                                             title = "Save completed videos",
                                             description = "Automatically saves fully streamed videos and synced subtitles into your local offline library.",
+                                            onClick = {
+                                                val next = !saveCompletedVideos
+                                                saveCompletedVideos = next
+                                                onSaveCompletedChange(next)
+                                            },
                                         ) {
-                                            TvFocusSwitch(
-                                                checked = saveCompletedVideos,
-                                                onCheckedChange = {
-                                                    saveCompletedVideos = it
-                                                    onSaveCompletedChange(it)
-                                                },
-                                            )
+                                            TvFocusSwitch(checked = saveCompletedVideos)
                                         }
                                         SettingsDivider()
                                         SettingsRow(
@@ -790,11 +779,9 @@ fun TvSettingsContent(
                                             badgeText = if (isDay) "Daytime" else "Nighttime",
                                             badgeBg = if (isDay) p.accentAmber.copy(alpha = 0.16f) else p.accentDim,
                                             badgeFg = if (isDay) p.accentAmber else p.accentBright,
+                                            onClick = { onToggleAutoTimeTheme(!autoTimeTheme) },
                                         ) {
-                                            TvFocusSwitch(
-                                                checked = autoTimeTheme,
-                                                onCheckedChange = onToggleAutoTimeTheme,
-                                            )
+                                            TvFocusSwitch(checked = autoTimeTheme)
                                         }
                                         if (autoTimeTheme) {
                                             SettingsDivider()
@@ -853,14 +840,11 @@ fun TvSettingsContent(
                                                     val interaction = remember { MutableInteractionSource() }
                                                     val focused by interaction.collectIsFocusedAsState()
                                                     val pressed by interaction.collectIsPressedAsState()
-                                                    val scale by animateFloatAsState(
-                                                        targetValue = when {
-                                                            pressed -> TvTokens.PressScale
-                                                            focused -> TvTokens.FocusScale
-                                                            else -> 1f
-                                                        },
-                                                        label = "themeCardScale",
-                                                    )
+                                                    LaunchedEffect(focused) {
+                                                        if (focused && !active) {
+                                                            onSelectTheme(mode)
+                                                        }
+                                                    }
                                                     val themeIcon = when (mode) {
                                                         TPotThemeMode.ONYX_DARK -> Icons.Rounded.DarkMode
                                                         TPotThemeMode.MIDNIGHT_EMERALD -> Icons.Rounded.Bolt
@@ -869,19 +853,16 @@ fun TvSettingsContent(
                                                     Column(
                                                         modifier = Modifier
                                                             .weight(1f)
-                                                            .zIndex(if (focused) 1f else 0f)
-                                                            .graphicsLayer { scaleX = scale; scaleY = scale }
+                                                            .tvFocusCard(
+                                                                focused = focused,
+                                                                pressed = pressed,
+                                                                shape = RoundedCornerShape(TvTokens.CardRadius),
+                                                                scaleFactor = TvTokens.CardFocusScale,
+                                                                baseBorderWidth = if (active) 2.dp else 1.dp,
+                                                                baseBorderColor = if (active) p.accent else p.borderSubtle,
+                                                            )
                                                             .clip(RoundedCornerShape(TvTokens.CardRadius))
                                                             .background(if (active) p.accentDim.copy(alpha = 0.50f) else preview.bgRoot.copy(alpha = 0.85f))
-                                                            .border(
-                                                                width = if (focused) TvTokens.FocusRingWidth else if (active) 2.dp else 1.dp,
-                                                                color = when {
-                                                                    focused -> p.accentBright
-                                                                    active -> p.accent
-                                                                    else -> p.borderSubtle
-                                                                },
-                                                                shape = RoundedCornerShape(TvTokens.CardRadius),
-                                                            )
                                                             .clickable(interactionSource = interaction, indication = null) { onSelectTheme(mode) }
                                                             .padding(16.dp),
                                                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -958,21 +939,17 @@ fun TvSettingsContent(
                                         SettingsRow(
                                             title = "Auto update",
                                             description = "Automatically check and download new releases in the background.",
+                                            onClick = { onToggleAutoUpdate(!resolvedAutoUpdate) },
                                         ) {
-                                            TvFocusSwitch(
-                                                checked = resolvedAutoUpdate,
-                                                onCheckedChange = onToggleAutoUpdate,
-                                            )
+                                            TvFocusSwitch(checked = resolvedAutoUpdate)
                                         }
                                         SettingsDivider()
                                         SettingsRow(
                                             title = "Minor update",
                                             description = "Include stable minor & patch updates (default is major updates only).",
+                                            onClick = { onToggleMinorUpdates(!resolvedMinorUpdates) },
                                         ) {
-                                            TvFocusSwitch(
-                                                checked = resolvedMinorUpdates,
-                                                onCheckedChange = onToggleMinorUpdates,
-                                            )
+                                            TvFocusSwitch(checked = resolvedMinorUpdates)
                                         }
                                         if (resolvedAvailableTag != null || resolvedDownloadPercent != null || resolvedReadyToInstall) {
                                             SettingsDivider()
@@ -1049,11 +1026,9 @@ fun TvSettingsContent(
                                         SettingsRow(
                                             title = "Telemetry",
                                             description = "Collects anonymous usage data to help TPot.G improve performance and reliability.",
+                                            onClick = { onToggleTelemetry(!resolvedTelemetry) },
                                         ) {
-                                            TvFocusSwitch(
-                                                checked = resolvedTelemetry,
-                                                onCheckedChange = onToggleTelemetry,
-                                            )
+                                            TvFocusSwitch(checked = resolvedTelemetry)
                                         }
                                     }
                                 }
@@ -1263,39 +1238,30 @@ private fun TvDrawerOptionPill(
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = when {
-            pressed -> TvTokens.PressScale
-            focused -> TvTokens.FocusScale
-            else -> 1f
-        },
-        label = "drawerPillScale",
-    )
     val bgColor by animateColorAsState(
         targetValue = when {
             selected -> p.accent
-            focused -> p.bgSurfaceAlt
             else -> p.bgRoot.copy(alpha = if (p.isDark) 0.55f else 0.9f)
         },
         label = "drawerPillBg",
     )
     val contentColor = if (selected) p.onAccent else p.textPrimary
-    val borderColor = when {
-        focused && selected -> Color.White.copy(alpha = 0.9f)
-        focused -> p.accentBright
-        selected -> p.accent
-        else -> p.borderSubtle
-    }
-    val borderWidth = if (focused) TvTokens.FocusRingWidth else 1.dp
+    val shape = RoundedCornerShape(TvTokens.PillRadius)
 
     Box(
         modifier = modifier
             .height(50.dp)
-            .zIndex(if (focused) 1f else 0f)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
-            .clip(RoundedCornerShape(TvTokens.PillRadius))
+            .tvFocusCard(
+                focused = focused,
+                pressed = pressed,
+                shape = shape,
+                scaleFactor = TvTokens.FocusScale,
+                baseBorderWidth = 1.dp,
+                baseBorderColor = if (selected) p.accent else p.borderSubtle,
+                focusedBorderColor = if (selected) Color.White.copy(alpha = 0.92f) else p.accentBright,
+            )
+            .clip(shape)
             .background(bgColor)
-            .border(borderWidth, borderColor, RoundedCornerShape(TvTokens.PillRadius))
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 20.dp),
         contentAlignment = Alignment.Center,
@@ -1304,7 +1270,7 @@ private fun TvDrawerOptionPill(
             text = label,
             color = contentColor,
             fontSize = 14.sp,
-            fontWeight = if (selected || focused) FontWeight.Bold else FontWeight.SemiBold,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
             textAlign = TextAlign.Center,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -1315,45 +1281,30 @@ private fun TvDrawerOptionPill(
 @Composable
 private fun TvSettingsValuePill(
     value: String,
-    onClick: () -> Unit,
     modifier: Modifier = Modifier,
     showChevron: Boolean = false,
     maxWidth: androidx.compose.ui.unit.Dp = 240.dp,
 ) {
     val p = LocalTPotPalette.current
-    val interaction = remember { MutableInteractionSource() }
-    val focused by interaction.collectIsFocusedAsState()
-    val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = when {
-            pressed -> TvTokens.PressScale
-            focused -> TvTokens.FocusScale
-            else -> 1f
-        },
-        label = "valuePillScale",
-    )
     val shape = RoundedCornerShape(TvTokens.ButtonRadius)
 
     Row(
         modifier = modifier
             .widthIn(max = maxWidth)
-            .zIndex(if (focused) 1f else 0f)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(shape)
-            .background(if (focused) p.accentDim.copy(alpha = 0.72f) else p.bgRoot.copy(alpha = 0.72f))
+            .background(p.bgRoot.copy(alpha = 0.72f))
             .border(
-                width = if (focused) TvTokens.FocusRingWidth else 1.dp,
-                color = if (focused) p.accentBright else p.borderSubtle,
+                width = 1.dp,
+                color = p.borderSubtle,
                 shape = shape,
             )
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
             text = value,
-            color = if (focused) p.accentBright else p.textPrimary,
+            color = p.textPrimary,
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
@@ -1363,7 +1314,7 @@ private fun TvSettingsValuePill(
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                 contentDescription = null,
-                tint = if (focused) p.accentBright else p.textSecondary,
+                tint = p.textSecondary,
                 modifier = Modifier.size(16.dp),
             )
         }
@@ -1373,15 +1324,8 @@ private fun TvSettingsValuePill(
 @Composable
 private fun TvFocusSwitch(
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
 ) {
     val p = LocalTPotPalette.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val focused by interactionSource.collectIsFocusedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (focused) TvTokens.FocusScale else 1f,
-        label = "tvSwitchScale",
-    )
     val trackColor by animateColorAsState(
         targetValue = if (checked) p.accent else if (p.isDark) p.bgSurfaceAlt else Color(0xFFD4D4D8),
         label = "tvSwitchTrack",
@@ -1396,42 +1340,25 @@ private fun TvFocusSwitch(
     )
     Box(
         modifier = Modifier
-            .zIndex(if (focused) 1f else 0f)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .size(width = 50.dp, height = 28.dp)
             .clip(RoundedCornerShape(999.dp))
-            .border(
-                width = if (focused) 2.5.dp else 0.dp,
-                color = if (focused) p.accentBright else Color.Transparent,
-                shape = RoundedCornerShape(999.dp),
-            )
-            .clickable(interactionSource = interactionSource, indication = null) {
-                onCheckedChange(!checked)
-            }
-            .padding(3.dp),
-        contentAlignment = Alignment.Center,
+            .background(trackColor)
+            .then(
+                if (!checked) {
+                    Modifier.border(1.dp, p.borderSubtle, RoundedCornerShape(999.dp))
+                } else {
+                    Modifier
+                },
+            ),
+        contentAlignment = Alignment.CenterStart,
     ) {
         Box(
             modifier = Modifier
-                .size(width = 50.dp, height = 28.dp)
-                .clip(RoundedCornerShape(999.dp))
-                .background(trackColor)
-                .then(
-                    if (!checked) {
-                        Modifier.border(1.dp, p.borderSubtle, RoundedCornerShape(999.dp))
-                    } else {
-                        Modifier
-                    },
-                ),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            Box(
-                modifier = Modifier
-                    .offset(x = thumbOffset)
-                    .size(22.dp)
-                    .clip(CircleShape)
-                    .background(thumbColor),
-            )
-        }
+                .offset(x = thumbOffset)
+                .size(22.dp)
+                .clip(CircleShape)
+                .background(thumbColor),
+        )
     }
 }
 
@@ -1458,14 +1385,38 @@ private fun SettingsDivider() {
 private fun SettingsRow(
     title: String,
     description: String,
+    modifier: Modifier = Modifier,
     badgeText: String? = null,
     badgeBg: Color = Color.Transparent,
     badgeFg: Color = Color.Unspecified,
+    onClick: (() -> Unit)? = null,
     trailing: @Composable () -> Unit,
 ) {
     val p = LocalTPotPalette.current
     val resolvedBadgeFg = if (badgeFg == Color.Unspecified) p.textPrimary else badgeFg
-    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+    val rowInteraction = remember { MutableInteractionSource() }
+    val rowFocused by rowInteraction.collectIsFocusedAsState()
+    val rowPressed by rowInteraction.collectIsPressedAsState()
+    val rowShape = RoundedCornerShape(TvTokens.CardRadiusSmall)
+    val interactiveModifier = if (onClick != null) {
+        modifier
+            .fillMaxWidth()
+            .tvFocusCard(
+                focused = rowFocused,
+                pressed = rowPressed,
+                shape = rowShape,
+                scaleFactor = 1.015f,
+                borderWidth = TvTokens.FocusRingWidth,
+                elevation = TvTokens.FocusElevation,
+                applyBackgroundTint = true,
+            )
+            .clip(rowShape)
+            .clickable(interactionSource = rowInteraction, indication = null, onClick = onClick)
+    } else {
+        modifier.fillMaxWidth()
+    }
+
+    BoxWithConstraints(modifier = interactiveModifier) {
         if (maxWidth < 500.dp) {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
