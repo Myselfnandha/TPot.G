@@ -134,11 +134,22 @@ pub struct StreamEngine {
     account_semaphores: RwLock<AccountSemaphoreMap>,
     express_semaphores: RwLock<AccountSemaphoreMap>,
     prefetch_semaphore: Arc<Semaphore>,
+    prefetch_gen_tx: watch::Sender<u64>,
+    prefetch_target: std::sync::Mutex<Option<(i64, i32, i64)>>,
     slot_rr: AtomicUsize,
 }
 
 const MAX_FETCH_ATTEMPTS: usize = 3;
 const DC_DISCONNECT_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(5);
+const MTPROTO_RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+async fn wait_for_prefetch_gen_change(rx: &mut watch::Receiver<u64>, expected_gen: u64) {
+    while *rx.borrow_and_update() == expected_gen {
+        if rx.changed().await.is_err() {
+            return;
+        }
+    }
+}
 
 fn is_runner_dropped_error(err_str: &str) -> bool {
     let lower = err_str.to_ascii_lowercase();
@@ -257,6 +268,7 @@ impl StreamEngine {
         max_bulk_connections: usize,
         per_account_limit: usize,
     ) -> Self {
+        let (prefetch_gen_tx, _) = watch::channel(1u64);
         Self {
             ram_cache,
             disk_cache,
@@ -273,7 +285,53 @@ impl StreamEngine {
             account_semaphores: RwLock::new(HashMap::new()),
             express_semaphores: RwLock::new(HashMap::new()),
             prefetch_semaphore: Arc::new(Semaphore::new(4)),
+            prefetch_gen_tx,
+            prefetch_target: std::sync::Mutex::new(None),
             slot_rr: AtomicUsize::new(0),
+        }
+    }
+
+    pub fn advance_prefetch_gen(&self) -> u64 {
+        let mut next = 1u64;
+        self.prefetch_gen_tx.send_modify(|g| {
+            *g = g.wrapping_add(1);
+            next = *g;
+        });
+        next
+    }
+
+    pub fn current_prefetch_gen(&self) -> u64 {
+        *self.prefetch_gen_tx.borrow()
+    }
+
+    pub fn advance_prefetch_gen_for_target(
+        &self,
+        chat_id: i64,
+        message_id: i32,
+        next_page_offset: i64,
+    ) -> u64 {
+        let should_advance = {
+            let mut target = self
+                .prefetch_target
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let page_sz = CHUNK_PAGE_SIZE as i64;
+            let advance = match *target {
+                Some((c, m, last_off)) => {
+                    c != chat_id
+                        || m != message_id
+                        || next_page_offset < last_off
+                        || next_page_offset > last_off + page_sz * 4
+                }
+                None => false,
+            };
+            *target = Some((chat_id, message_id, next_page_offset));
+            advance
+        };
+        if should_advance {
+            self.advance_prefetch_gen()
+        } else {
+            self.current_prefetch_gen()
         }
     }
 
@@ -761,11 +819,8 @@ impl StreamEngine {
                 None
             };
 
-            let (client, pool_handle) = if is_express {
-                (
-                    slot_entry.express_client.clone(),
-                    slot_entry.express_handle.clone(),
-                )
+            let (mut client, mut pool_handle) = if is_express {
+                slot_entry.express_client_and_handle()
             } else {
                 slot_entry.next_bulk_client_and_handle()
             };
@@ -773,11 +828,24 @@ impl StreamEngine {
             if !slot_entry.is_runner_alive(is_express) {
                 let msg = format!("SenderPoolRunner exited on slot {slot} (express={is_express})");
                 self.telemetry.record_runner_drop(current_meta.dc_id, &msg);
-                last_err = msg;
-                if attempt > 0 {
-                    self.telemetry.record_retry(current_meta.dc_id);
+                let recovered = slot_entry.recover_dead_lanes(is_express, false);
+                if recovered > 0 {
+                    self.telemetry.record_runner_recovery(
+                        current_meta.dc_id,
+                        &format!("slot={slot} express={is_express} lanes={recovered}"),
+                    );
+                    (client, pool_handle) = if is_express {
+                        slot_entry.express_client_and_handle()
+                    } else {
+                        slot_entry.next_bulk_client_and_handle()
+                    };
+                } else {
+                    last_err = msg;
+                    if attempt > 0 {
+                        self.telemetry.record_retry(current_meta.dc_id);
+                    }
+                    continue;
                 }
-                continue;
             }
 
             if attempt > 0 {
@@ -965,6 +1033,13 @@ impl StreamEngine {
                     } else if is_runner_dropped_error(&err_str) {
                         self.telemetry
                             .record_runner_drop(current_meta.dc_id, &err_str);
+                        let recovered = slot_entry.recover_dead_lanes(is_express, true);
+                        if recovered > 0 {
+                            self.telemetry.record_runner_recovery(
+                                current_meta.dc_id,
+                                &format!("slot={slot} express={is_express} lanes={recovered}"),
+                            );
+                        }
                         last_err = err_str;
                     } else if is_permanent_file_rpc_error(&err_str) {
                         self.telemetry
@@ -1018,11 +1093,15 @@ impl StreamEngine {
             chat_id,
             slot0.resolve_peer_ref_with_dialogs(chat_id).await?,
         );
-        let msgs = slot0
-            .express_client
-            .get_messages_by_id(peer_ref, &[message_id])
-            .await
-            .map_err(|e| format!("Failed to refresh message: {e}"))?;
+        let msgs = tokio::time::timeout(
+            MTPROTO_RPC_TIMEOUT,
+            slot0
+                .express_client
+                .get_messages_by_id(peer_ref, &[message_id]),
+        )
+        .await
+        .map_err(|_| "Timed out refreshing message".to_string())?
+        .map_err(|e| format!("Failed to refresh message: {e}"))?;
         let msg = msgs
             .into_iter()
             .flatten()
@@ -1039,13 +1118,33 @@ impl StreamEngine {
         if meta.size_bytes == 0 {
             return;
         }
+        let gen = self.advance_prefetch_gen();
+        {
+            let mut target = self
+                .prefetch_target
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            *target = Some((meta.chat_id, meta.message_id, 0));
+        }
+
         let engine_head = Arc::clone(self);
         let pool_head = Arc::clone(&pool);
         let meta_head = meta.clone();
+        let mut rx_head = self.prefetch_gen_tx.subscribe();
+        let rx_head_check = rx_head.clone();
         tokio::spawn(async move {
-            let _ = engine_head
-                .fetch_page(&pool_head, &meta_head, 0, true)
-                .await;
+            tokio::select! {
+                biased;
+                _ = wait_for_prefetch_gen_change(&mut rx_head, gen) => {}
+                _ = async move {
+                    if *rx_head_check.borrow() != gen {
+                        return;
+                    }
+                    let _ = engine_head
+                        .fetch_page(&pool_head, &meta_head, 0, true)
+                        .await;
+                } => {}
+            }
         });
 
         let page_sz = CHUNK_PAGE_SIZE as u64;
@@ -1054,10 +1153,21 @@ impl StreamEngine {
             let tail_offset = (raw_tail - (raw_tail % page_sz)) as i64;
             if tail_offset > 0 {
                 let engine_tail = Arc::clone(self);
+                let mut rx_tail = self.prefetch_gen_tx.subscribe();
+                let rx_tail_check = rx_tail.clone();
                 tokio::spawn(async move {
-                    let _ = engine_tail
-                        .fetch_page(&pool, &meta, tail_offset, true)
-                        .await;
+                    tokio::select! {
+                        biased;
+                        _ = wait_for_prefetch_gen_change(&mut rx_tail, gen) => {}
+                        _ = async move {
+                            if *rx_tail_check.borrow() != gen {
+                                return;
+                            }
+                            let _ = engine_tail
+                                .fetch_page(&pool, &meta, tail_offset, true)
+                                .await;
+                        } => {}
+                    }
                 });
             }
         }
@@ -1069,6 +1179,8 @@ impl StreamEngine {
         meta: MediaStreamMeta,
         next_page_offset: i64,
     ) {
+        let gen =
+            self.advance_prefetch_gen_for_target(meta.chat_id, meta.message_id, next_page_offset);
         let page_sz = CHUNK_PAGE_SIZE as i64;
         for step in 0..2i64 {
             let off = next_page_offset + step * page_sz;
@@ -1086,11 +1198,22 @@ impl StreamEngine {
             let engine = Arc::clone(self);
             let pool_ref = Arc::clone(&pool);
             let meta_ref = meta.clone();
+            let mut rx_cancel = self.prefetch_gen_tx.subscribe();
+            let rx_check = rx_cancel.clone();
             tokio::spawn(async move {
-                let Ok(_permit) = engine.prefetch_semaphore.acquire().await else {
-                    return;
-                };
-                let _ = engine.fetch_page(&pool_ref, &meta_ref, off, false).await;
+                tokio::select! {
+                    biased;
+                    _ = wait_for_prefetch_gen_change(&mut rx_cancel, gen) => {}
+                    _ = async move {
+                        let Ok(_permit) = engine.prefetch_semaphore.acquire().await else {
+                            return;
+                        };
+                        if *rx_check.borrow() != gen {
+                            return;
+                        }
+                        let _ = engine.fetch_page(&pool_ref, &meta_ref, off, false).await;
+                    } => {}
+                }
             });
         }
     }
@@ -1712,5 +1835,43 @@ mod tests {
         ));
         assert!(is_runner_dropped_error("SenderPoolRunner exited"));
         assert!(!is_runner_dropped_error("GetFile timeout on slot 0"));
+    }
+
+    #[tokio::test]
+    async fn test_prefetch_generation_cancels_superseded_task() {
+        let engine = test_engine(4, 4);
+        let gen1 = engine.advance_prefetch_gen_for_target(100, 1, 0);
+        // Contiguous forward step keeps the same generation
+        assert_eq!(
+            engine.advance_prefetch_gen_for_target(100, 1, CHUNK_PAGE_SIZE as i64),
+            gen1
+        );
+
+        let mut rx = engine.prefetch_gen_tx.subscribe();
+        let completed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let completed_bg = Arc::clone(&completed);
+        let handle = tokio::spawn(async move {
+            tokio::select! {
+                biased;
+                _ = wait_for_prefetch_gen_change(&mut rx, gen1) => false,
+                _ = async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                    completed_bg.store(true, Ordering::SeqCst);
+                    true
+                } => true,
+            }
+        });
+
+        tokio::task::yield_now().await;
+        // Seeking backwards or jumping streams advances generation and cancels obsolete task
+        let gen2 = engine.advance_prefetch_gen_for_target(100, 1, 0);
+        assert!(gen2 > gen1);
+        let finished_normally = handle.await.unwrap();
+        assert!(!finished_normally);
+        assert!(!completed.load(Ordering::SeqCst));
+
+        // Different stream also advances generation
+        let gen3 = engine.advance_prefetch_gen_for_target(100, 2, 0);
+        assert!(gen3 > gen2);
     }
 }

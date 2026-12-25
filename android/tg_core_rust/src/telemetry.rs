@@ -19,6 +19,7 @@ pub struct DcTelemetry {
     pub retries: u64,
     pub errors: u64,
     pub runner_drops: u64,
+    pub runner_recoveries: u64,
     pub dc_disconnects: u64,
     pub flood_waits: u64,
     pub last_flood_wait_secs: u64,
@@ -54,6 +55,7 @@ pub struct TelemetryMetrics {
     pub retries: u64,
     pub errors: u64,
     pub runner_drops: u64,
+    pub runner_recoveries: u64,
     pub dc_disconnects: u64,
     pub flood_waits: u64,
     pub last_flood_wait_secs: u64,
@@ -96,6 +98,7 @@ pub struct TelemetryStore {
     retries: AtomicU64,
     errors: AtomicU64,
     runner_drops: AtomicU64,
+    runner_recoveries: AtomicU64,
     dc_disconnects: AtomicU64,
     flood_waits: AtomicU64,
     last_flood_wait_secs: AtomicI64,
@@ -150,6 +153,7 @@ impl TelemetryStore {
             retries: AtomicU64::new(0),
             errors: AtomicU64::new(0),
             runner_drops: AtomicU64::new(0),
+            runner_recoveries: AtomicU64::new(0),
             dc_disconnects: AtomicU64::new(0),
             flood_waits: AtomicU64::new(0),
             last_flood_wait_secs: AtomicI64::new(0),
@@ -247,6 +251,17 @@ impl TelemetryStore {
         Self::push_event(&mut inner.recent_errors, dc_id, "runner_dropped", message);
     }
 
+    pub fn record_runner_recovery(&self, dc_id: i32, message: &str) {
+        self.runner_recoveries.fetch_add(1, Ordering::Relaxed);
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = inner.per_dc.entry(dc_id).or_insert_with(|| DcTelemetry {
+            dc_id,
+            ..DcTelemetry::default()
+        });
+        entry.runner_recoveries += 1;
+        Self::push_event(&mut inner.recent_errors, dc_id, "runner_recovery", message);
+    }
+
     pub fn record_flood_wait(&self, dc_id: i32, wait_secs: u64) {
         self.flood_waits.fetch_add(1, Ordering::Relaxed);
         self.last_flood_wait_secs
@@ -328,6 +343,7 @@ impl TelemetryStore {
             retries: self.retries.load(Ordering::Relaxed),
             errors: self.errors.load(Ordering::Relaxed),
             runner_drops: self.runner_drops.load(Ordering::Relaxed),
+            runner_recoveries: self.runner_recoveries.load(Ordering::Relaxed),
             dc_disconnects: self.dc_disconnects.load(Ordering::Relaxed),
             flood_waits: self.flood_waits.load(Ordering::Relaxed),
             last_flood_wait_secs: self.last_flood_wait_secs.load(Ordering::Relaxed).max(0) as u64,
@@ -363,6 +379,7 @@ mod tests {
             store.record_dc_disconnect(1);
             store.record_flood_wait(1, 12);
             store.record_runner_drop(1, "SenderPoolRunner was dropped during retry at send");
+            store.record_runner_recovery(1, "slot=0 express=true lanes=1");
             store.record_retry(1);
         }
         for i in 0..25 {
@@ -385,14 +402,17 @@ mod tests {
         assert_eq!(snap.flood_waits, 1);
         assert_eq!(snap.last_flood_wait_secs, 12);
         assert_eq!(snap.runner_drops, 1);
+        assert_eq!(snap.runner_recoveries, 1);
         assert_eq!(snap.retries, 1);
         assert_eq!(snap.errors, 25);
         assert_eq!(snap.per_dc.len(), 2);
         assert_eq!(snap.per_dc[0].dc_id, 1);
         assert_eq!(snap.per_dc[0].runner_drops, 1);
+        assert_eq!(snap.per_dc[0].runner_recoveries, 1);
         assert_eq!(snap.per_dc[0].avg_latency_ms, 2000.0);
         assert_eq!(snap.per_dc[1].dc_id, 4);
         assert_eq!(snap.per_dc[1].runner_drops, 0);
+        assert_eq!(snap.per_dc[1].runner_recoveries, 0);
         assert_eq!(snap.per_dc[1].avg_latency_ms, 400.0);
         assert_eq!(snap.recent_errors.len(), MAX_RECENT_ERRORS);
         assert!(!snap.recent_errors.last().unwrap().message.contains('\n'));

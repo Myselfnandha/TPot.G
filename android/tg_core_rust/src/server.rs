@@ -1183,6 +1183,9 @@ struct DialogDto {
     is_forum: bool,
 }
 
+const MTPROTO_RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+const MTPROTO_STREAM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
 async fn dialogs_handler(
     State(state): State<Arc<AppState>>,
     Query(q): Query<DialogsQuery>,
@@ -1211,10 +1214,17 @@ async fn dialogs_handler(
         client.iter_dialogs().limit(limit)
     };
     let mut dialogs = Vec::new();
+    let dialogs_deadline = tokio::time::Instant::now() + MTPROTO_STREAM_TIMEOUT;
 
-    while let Some(dialog) = iter
-        .next()
+    while let Some(dialog) = tokio::time::timeout_at(dialogs_deadline, iter.next())
         .await
+        .map_err(|_| {
+            api_err(
+                StatusCode::GATEWAY_TIMEOUT,
+                "DIALOGS_TIMEOUT",
+                "Timed out fetching dialogs",
+            )
+        })?
         .map_err(|e| api_err(StatusCode::BAD_GATEWAY, "DIALOGS_FAILED", e.to_string()))?
     {
         let Some(chat_id) = dialog.peer_id().bot_api_dialog_id() else {
@@ -1359,10 +1369,15 @@ async fn forum_topics_handler(
         offset_topic: 0,
         limit,
     };
-    let res = slot0
-        .express_client
-        .invoke(&req)
+    let res = tokio::time::timeout(MTPROTO_RPC_TIMEOUT, slot0.express_client.invoke(&req))
         .await
+        .map_err(|_| {
+            api_err(
+                StatusCode::GATEWAY_TIMEOUT,
+                "TOPICS_TIMEOUT",
+                "Timed out fetching forum topics",
+            )
+        })?
         .map_err(|e| match &e {
             grammers_mtsender::InvocationError::Rpc(rpc) if rpc.is("CHANNEL_FORUM_MISSING") => {
                 api_err(StatusCode::BAD_REQUEST, "NOT_A_FORUM", e.to_string())
@@ -2271,11 +2286,19 @@ async fn send_message_handler(
     if let Some(reply_id) = req.reply_to {
         input = input.reply_to(Some(reply_id));
     }
-    let sent = slot0
-        .express_client
-        .send_message(peer_ref, input)
-        .await
-        .map_err(|e| api_err(StatusCode::BAD_GATEWAY, "SEND_FAILED", e.to_string()))?;
+    let sent = tokio::time::timeout(
+        MTPROTO_RPC_TIMEOUT,
+        slot0.express_client.send_message(peer_ref, input),
+    )
+    .await
+    .map_err(|_| {
+        api_err(
+            StatusCode::GATEWAY_TIMEOUT,
+            "SEND_TIMEOUT",
+            "Timed out sending message",
+        )
+    })?
+    .map_err(|e| api_err(StatusCode::BAD_GATEWAY, "SEND_FAILED", e.to_string()))?;
 
     Ok(Json(serde_json::json!({
         "success": true,
@@ -2307,16 +2330,18 @@ async fn download_photo_size_bytes(
     if thumb.to_raw_input_location().is_some() {
         let mut dl = client.iter_download(thumb);
         let mut out = Vec::new();
+        let deadline = tokio::time::Instant::now() + MTPROTO_STREAM_TIMEOUT;
         loop {
-            match dl.next().await {
-                Ok(Some(chunk)) => {
+            match tokio::time::timeout_at(deadline, dl.next()).await {
+                Ok(Ok(Some(chunk))) => {
                     out.extend_from_slice(&chunk);
                     if out.len() > 2 * 1024 * 1024 {
                         break;
                     }
                 }
-                Ok(None) => break,
-                Err(e) => return Err(format!("thumb download failed: {e}")),
+                Ok(Ok(None)) => break,
+                Ok(Err(e)) => return Err(format!("thumb download failed: {e}")),
+                Err(_) => return Err("thumb download timed out".to_string()),
             }
         }
         if !out.is_empty() {
@@ -2343,11 +2368,21 @@ async fn thumb_handler(
 
     let (slot0, peer_ref) = resolve_peer_ref(&state, chat_id).await?;
     let peer_ref = crate::session::normalize_peer_ref_for_messages(chat_id, peer_ref);
-    let msgs = slot0
-        .express_client
-        .get_messages_by_id(peer_ref, &[message_id])
-        .await
-        .map_err(|e| api_err(StatusCode::BAD_GATEWAY, "THUMB_FETCH_FAILED", e.to_string()))?;
+    let msgs = tokio::time::timeout(
+        MTPROTO_RPC_TIMEOUT,
+        slot0
+            .express_client
+            .get_messages_by_id(peer_ref, &[message_id]),
+    )
+    .await
+    .map_err(|_| {
+        api_err(
+            StatusCode::GATEWAY_TIMEOUT,
+            "THUMB_FETCH_TIMEOUT",
+            "Timed out fetching message for thumbnail",
+        )
+    })?
+    .map_err(|e| api_err(StatusCode::BAD_GATEWAY, "THUMB_FETCH_FAILED", e.to_string()))?;
     let msg = msgs.into_iter().flatten().next().ok_or_else(|| {
         api_err(
             StatusCode::NOT_FOUND,
@@ -2460,21 +2495,35 @@ async fn chat_photo_handler(
     }
 
     let (slot0, peer_ref) = resolve_peer_ref(&state, chat_id).await?;
-    let peer = slot0
-        .express_client
-        .resolve_peer(peer_ref)
-        .await
-        .map_err(|e| {
-            api_err(
-                StatusCode::BAD_GATEWAY,
-                "PEER_RESOLVE_FAILED",
-                e.to_string(),
-            )
-        })?;
+    let peer = tokio::time::timeout(
+        MTPROTO_RPC_TIMEOUT,
+        slot0.express_client.resolve_peer(peer_ref),
+    )
+    .await
+    .map_err(|_| {
+        api_err(
+            StatusCode::GATEWAY_TIMEOUT,
+            "PEER_RESOLVE_TIMEOUT",
+            "Timed out resolving peer",
+        )
+    })?
+    .map_err(|e| {
+        api_err(
+            StatusCode::BAD_GATEWAY,
+            "PEER_RESOLVE_FAILED",
+            e.to_string(),
+        )
+    })?;
 
-    let chat_photo = peer
-        .photo(false)
+    let chat_photo = tokio::time::timeout(MTPROTO_RPC_TIMEOUT, peer.photo(false))
         .await
+        .map_err(|_| {
+            api_err(
+                StatusCode::GATEWAY_TIMEOUT,
+                "PHOTO_META_TIMEOUT",
+                "Timed out fetching chat photo metadata",
+            )
+        })?
         .map_err(|e| api_err(StatusCode::BAD_GATEWAY, "PHOTO_META_FAILED", e.to_string()))?
         .ok_or_else(|| {
             api_err(
@@ -2486,13 +2535,24 @@ async fn chat_photo_handler(
 
     let mut dl = slot0.express_client.iter_download(&chat_photo);
     let mut bytes = Vec::new();
-    while let Some(chunk) = dl.next().await.map_err(|e| {
-        api_err(
-            StatusCode::BAD_GATEWAY,
-            "PHOTO_DOWNLOAD_FAILED",
-            e.to_string(),
-        )
-    })? {
+    let deadline = tokio::time::Instant::now() + MTPROTO_STREAM_TIMEOUT;
+    while let Some(chunk) = tokio::time::timeout_at(deadline, dl.next())
+        .await
+        .map_err(|_| {
+            api_err(
+                StatusCode::GATEWAY_TIMEOUT,
+                "PHOTO_DOWNLOAD_TIMEOUT",
+                "Timed out downloading chat photo",
+            )
+        })?
+        .map_err(|e| {
+            api_err(
+                StatusCode::BAD_GATEWAY,
+                "PHOTO_DOWNLOAD_FAILED",
+                e.to_string(),
+            )
+        })?
+    {
         bytes.extend_from_slice(&chunk);
         if bytes.len() > 2 * 1024 * 1024 {
             break;
@@ -2545,17 +2605,27 @@ async fn ensure_media_meta(
 
     let (slot0, peer_ref) = resolve_peer_ref(state, chat_id).await?;
     let peer_ref = crate::session::normalize_peer_ref_for_messages(chat_id, peer_ref);
-    let msgs = slot0
-        .express_client
-        .get_messages_by_id(peer_ref, &[message_id])
-        .await
-        .map_err(|e| {
-            api_err(
-                StatusCode::BAD_GATEWAY,
-                "MESSAGE_FETCH_FAILED",
-                e.to_string(),
-            )
-        })?;
+    let msgs = tokio::time::timeout(
+        MTPROTO_RPC_TIMEOUT,
+        slot0
+            .express_client
+            .get_messages_by_id(peer_ref, &[message_id]),
+    )
+    .await
+    .map_err(|_| {
+        api_err(
+            StatusCode::GATEWAY_TIMEOUT,
+            "MESSAGE_FETCH_TIMEOUT",
+            "Timed out fetching message metadata",
+        )
+    })?
+    .map_err(|e| {
+        api_err(
+            StatusCode::BAD_GATEWAY,
+            "MESSAGE_FETCH_FAILED",
+            e.to_string(),
+        )
+    })?;
     let msg = msgs.into_iter().flatten().next().ok_or_else(|| {
         api_err(
             StatusCode::NOT_FOUND,

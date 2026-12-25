@@ -376,6 +376,22 @@ impl DiskLruCache {
         if idx.total_bytes <= max_bytes {
             return Vec::new();
         }
+        // Fast path: check if evicting the single oldest entry satisfies the budget
+        // without allocating or sorting.
+        if let Some((oldest_key, oldest_size)) = idx
+            .entries
+            .iter()
+            .min_by_key(|(_, entry)| entry.lru_seq)
+            .map(|(k, entry)| (k.clone(), entry.size))
+        {
+            if idx.total_bytes.saturating_sub(oldest_size) <= max_bytes {
+                if let Some(entry) = idx.entries.remove(&oldest_key) {
+                    idx.total_bytes = idx.total_bytes.saturating_sub(entry.size);
+                    return vec![entry.path];
+                }
+            }
+        }
+
         let mut by_age: Vec<(String, u64)> = idx
             .entries
             .iter()
@@ -424,12 +440,24 @@ impl DiskLruCache {
         self.total_bytes_metric.load(Ordering::Relaxed)
     }
 
-    pub fn clear(&self) -> u64 {
+    fn drain_entries_for_clear(&self) -> Vec<(PathBuf, u64)> {
         let mut idx = self.index.lock().unwrap_or_else(|e| e.into_inner());
+        let drained = idx
+            .entries
+            .drain()
+            .map(|(_, entry)| (entry.path, entry.size))
+            .collect();
+        idx.total_bytes = 0;
+        self.total_bytes_metric.store(0, Ordering::Relaxed);
+        drained
+    }
+
+    pub fn clear(&self) -> u64 {
+        let drained = self.drain_entries_for_clear();
         let mut freed = 0u64;
-        for (_, entry) in idx.entries.drain() {
-            if std::fs::remove_file(&entry.path).is_ok() {
-                freed = freed.saturating_add(entry.size);
+        for (path, size) in drained {
+            if std::fs::remove_file(&path).is_ok() {
+                freed = freed.saturating_add(size);
             }
         }
         for dir in [&self.chunks_dir, &self.thumbs_dir] {
@@ -443,8 +471,6 @@ impl DiskLruCache {
                 }
             }
         }
-        idx.total_bytes = 0;
-        self.total_bytes_metric.store(0, Ordering::Relaxed);
         freed
     }
 }
@@ -614,6 +640,30 @@ mod tests {
         assert_eq!(disk.current_bytes(), 0);
         assert!(disk.get_chunk_async(2, 100, 0).await.is_none());
         assert!(disk.get_thumb_async(100, 1).await.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_disk_cache_clear_drains_index_before_unlink() {
+        let dir = temp_test_dir("disk_lru_drain_clear");
+        let disk = DiskLruCache::new(&dir, 2).expect("init disk cache");
+        disk.put_chunk(1, 7, 0, b"alpha");
+        disk.put_chunk(1, 7, 524_288, b"beta");
+        disk.put_thumb(7, 1, b"img");
+        assert_eq!(disk.current_bytes(), 5 + 4 + 3);
+
+        let drained = disk.drain_entries_for_clear();
+        assert_eq!(drained.len(), 3);
+        // Index is already empty and accounted bytes are 0 while files still exist on disk
+        assert_eq!(disk.current_bytes(), 0);
+        assert!(disk.index.lock().unwrap().entries.is_empty());
+        assert!(drained.iter().all(|(path, _)| path.exists()));
+
+        // A full clear still sweeps remaining files outside the index lock
+        let freed = disk.clear();
+        assert_eq!(freed, 5 + 4 + 3);
+        assert!(drained.iter().all(|(path, _)| !path.exists()));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

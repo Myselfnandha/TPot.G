@@ -21,6 +21,80 @@ use crate::safety::{APP_VERSION, DEVICE_MODEL, LANG_CODE, SYSTEM_VERSION};
 
 pub const MAX_SLOTS: usize = 4;
 pub const BULK_LANES_PER_SLOT: usize = 3;
+pub const RUNNER_RECOVERY_BASE_BACKOFF: std::time::Duration = std::time::Duration::from_secs(1);
+pub const RUNNER_RECOVERY_MAX_BACKOFF: std::time::Duration = std::time::Duration::from_secs(30);
+pub const RUNNER_RECOVERY_MAX_RESTARTS: u32 = 5;
+pub const RUNNER_RECOVERY_WINDOW: std::time::Duration = std::time::Duration::from_secs(300);
+const SESSION_DIALOG_SCAN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryDecision {
+    Proceed,
+    AlreadyInFlight,
+    Backoff,
+    StormCapped,
+}
+
+#[derive(Debug, Default)]
+pub struct LaneRecoveryState {
+    pub consecutive_failures: u32,
+    pub window_started_at: Option<std::time::Instant>,
+    pub next_retry_at: Option<std::time::Instant>,
+    pub in_flight: bool,
+}
+
+pub fn compute_recovery_backoff(attempt: u32, jitter_frac: f64) -> std::time::Duration {
+    let shift = attempt.min(5);
+    let base_secs = (RUNNER_RECOVERY_BASE_BACKOFF.as_secs_f64() * (1u64 << shift) as f64)
+        .min(RUNNER_RECOVERY_MAX_BACKOFF.as_secs_f64());
+    let clamped_jitter = jitter_frac.clamp(0.0, 1.0);
+    let jitter_secs = base_secs * 0.25 * clamped_jitter;
+    let total_secs = (base_secs + jitter_secs).min(RUNNER_RECOVERY_MAX_BACKOFF.as_secs_f64());
+    std::time::Duration::from_secs_f64(total_secs)
+}
+
+fn random_jitter_frac() -> f64 {
+    let mut buf = [0u8; 4];
+    if getrandom::fill(&mut buf).is_ok() {
+        (u32::from_le_bytes(buf) as f64) / (u32::MAX as f64)
+    } else {
+        0.5
+    }
+}
+
+impl LaneRecoveryState {
+    pub fn try_begin(&mut self, now: std::time::Instant) -> RecoveryDecision {
+        if let Some(started) = self.window_started_at {
+            if now.duration_since(started) >= RUNNER_RECOVERY_WINDOW {
+                self.consecutive_failures = 0;
+                self.window_started_at = None;
+                self.next_retry_at = None;
+            }
+        }
+        if self.in_flight {
+            return RecoveryDecision::AlreadyInFlight;
+        }
+        if self.consecutive_failures >= RUNNER_RECOVERY_MAX_RESTARTS {
+            return RecoveryDecision::StormCapped;
+        }
+        if self.next_retry_at.is_some_and(|t| now < t) {
+            return RecoveryDecision::Backoff;
+        }
+        self.in_flight = true;
+        if self.window_started_at.is_none() {
+            self.window_started_at = Some(now);
+        }
+        RecoveryDecision::Proceed
+    }
+
+    pub fn finish(&mut self, now: std::time::Instant, jitter_frac: f64) {
+        self.in_flight = false;
+        self.consecutive_failures = self.consecutive_failures.saturating_add(1);
+        let backoff =
+            compute_recovery_backoff(self.consecutive_failures.saturating_sub(1), jitter_frac);
+        self.next_retry_at = Some(now + backoff);
+    }
+}
 
 const DEFAULT_DC: i32 = 2;
 const SESSION_MAGIC: &[u8; 4] = b"TGS1";
@@ -519,15 +593,26 @@ impl Session for FileSession {
 
     fn cache_peer(&self, peer: PeerInfo) -> BoxFuture<'_, Result<(), FileSessionError>> {
         Box::pin(async move {
-            {
+            let changed = {
                 let mut guard = self.state.lock().map_err(|_| FileSessionError::Poisoned)?;
-                guard
-                    .peer_infos
-                    .entry(peer.id())
-                    .or_insert_with(|| peer.clone())
-                    .extend_info(&peer);
+                let id = peer.id();
+                match guard.peer_infos.get_mut(&id) {
+                    Some(existing) => {
+                        let before = serde_json::to_vec(existing).ok();
+                        existing.extend_info(&peer);
+                        let after = serde_json::to_vec(existing).ok();
+                        before != after
+                    }
+                    None => {
+                        guard.peer_infos.insert(id, peer);
+                        true
+                    }
+                }
+            };
+            if changed {
+                self.save_to_disk_async().await?;
             }
-            self.save_to_disk_async().await
+            Ok(())
         })
     }
 
@@ -536,17 +621,32 @@ impl Session for FileSession {
             if peers.is_empty() {
                 return Ok(());
             }
-            {
+            let changed = {
                 let mut guard = self.state.lock().map_err(|_| FileSessionError::Poisoned)?;
+                let mut any_changed = false;
                 for peer in peers {
-                    guard
-                        .peer_infos
-                        .entry(peer.id())
-                        .or_insert_with(|| peer.clone())
-                        .extend_info(&peer);
+                    let id = peer.id();
+                    match guard.peer_infos.get_mut(&id) {
+                        Some(existing) => {
+                            let before = serde_json::to_vec(existing).ok();
+                            existing.extend_info(&peer);
+                            let after = serde_json::to_vec(existing).ok();
+                            if before != after {
+                                any_changed = true;
+                            }
+                        }
+                        None => {
+                            guard.peer_infos.insert(id, peer);
+                            any_changed = true;
+                        }
+                    }
                 }
+                any_changed
+            };
+            if changed {
+                self.save_to_disk_async().await?;
             }
-            self.save_to_disk_async().await
+            Ok(())
         })
     }
 
@@ -677,11 +777,16 @@ pub struct AccountSlotSummary {
 
 pub struct SlotEntry {
     pub session: Arc<FileSession>,
+    pub api_id: i32,
     pub bulk_clients: Vec<Client>,
     pub bulk_handles: Vec<SenderPoolHandle>,
     pub express_client: Client,
     pub express_handle: SenderPoolHandle,
     pub runner_aborts: Vec<AbortHandle>,
+    bulk_lanes: std::sync::RwLock<Vec<(Client, SenderPoolHandle, AbortHandle)>>,
+    express_lane: std::sync::RwLock<(Client, SenderPoolHandle, AbortHandle)>,
+    lane_recovery: Mutex<Vec<LaneRecoveryState>>,
+    shutting_down: std::sync::atomic::AtomicBool,
     pub next_lane: AtomicUsize,
     pub profile: RwLock<Option<AccountProfile>>,
     pub authorized: std::sync::atomic::AtomicBool,
@@ -690,6 +795,25 @@ pub struct SlotEntry {
 
 impl SlotEntry {
     pub fn shutdown(&self) {
+        self.shutting_down.store(true, Ordering::Release);
+        {
+            let (exp_client, _, exp_abort) = self
+                .express_lane
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            exp_client.disconnect();
+            exp_abort.abort();
+        }
+        let bulk_snapshot = self
+            .bulk_lanes
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        for (c, _, h) in bulk_snapshot {
+            c.disconnect();
+            h.abort();
+        }
         self.express_client.disconnect();
         for c in &self.bulk_clients {
             c.disconnect();
@@ -700,7 +824,24 @@ impl SlotEntry {
     }
 
     pub fn shutdown_graceful(&self) {
-        let aborts = self.runner_aborts.clone();
+        self.shutting_down.store(true, Ordering::Release);
+        let mut aborts = self.runner_aborts.clone();
+        {
+            let (_, _, exp_abort) = self
+                .express_lane
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            aborts.push(exp_abort);
+        }
+        let bulk_snapshot = self
+            .bulk_lanes
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        for (_, _, h) in bulk_snapshot {
+            aborts.push(h);
+        }
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
@@ -713,58 +854,162 @@ impl SlotEntry {
         }
     }
 
+    pub fn express_client_and_handle(&self) -> (Client, SenderPoolHandle) {
+        let (c, h, _) = self
+            .express_lane
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        (c, h)
+    }
+
     pub fn next_bulk_client(&self) -> Client {
-        if self.bulk_clients.is_empty() {
-            return self.express_client.clone();
-        }
-        let idx = self.next_lane.fetch_add(1, Ordering::Relaxed);
-        self.bulk_clients[idx % self.bulk_clients.len()].clone()
+        let (c, _) = self.next_bulk_client_and_handle();
+        c
     }
 
     pub fn next_bulk_client_and_handle(&self) -> (Client, SenderPoolHandle) {
-        if self.bulk_clients.is_empty() || self.bulk_handles.is_empty() {
-            return (self.express_client.clone(), self.express_handle.clone());
+        let lanes = self.bulk_lanes.read().unwrap_or_else(|e| e.into_inner());
+        if lanes.is_empty() {
+            return self.express_client_and_handle();
         }
-        let idx = self.next_lane.fetch_add(1, Ordering::Relaxed) % self.bulk_clients.len();
-        (
-            self.bulk_clients[idx].clone(),
-            self.bulk_handles[idx].clone(),
-        )
+        let start = self.next_lane.fetch_add(1, Ordering::Relaxed) % lanes.len();
+        for offset in 0..lanes.len() {
+            let (ref c, ref h, ref abort) = lanes[(start + offset) % lanes.len()];
+            if !abort.is_finished() {
+                return (c.clone(), h.clone());
+            }
+        }
+        let (ref c, ref h, _) = lanes[start];
+        (c.clone(), h.clone())
     }
 
     pub fn is_runner_alive(&self, is_express: bool) -> bool {
-        if self.runner_aborts.is_empty() {
+        if self.shutting_down.load(Ordering::Acquire) {
             return false;
         }
         if is_express {
-            // Express runner abort handle is always pushed last in spawn_multi_lane_slot
-            self.runner_aborts
-                .last()
-                .map(|h| !h.is_finished())
-                .unwrap_or(false)
+            let (_, _, ref abort) = *self.express_lane.read().unwrap_or_else(|e| e.into_inner());
+            !abort.is_finished()
         } else {
-            let bulk_len = self.bulk_clients.len().min(self.runner_aborts.len());
-            if bulk_len == 0 {
-                return self
-                    .runner_aborts
-                    .last()
-                    .map(|h| !h.is_finished())
-                    .unwrap_or(false);
+            let lanes = self.bulk_lanes.read().unwrap_or_else(|e| e.into_inner());
+            if lanes.is_empty() {
+                let (_, _, ref abort) =
+                    *self.express_lane.read().unwrap_or_else(|e| e.into_inner());
+                return !abort.is_finished();
             }
-            self.runner_aborts[..bulk_len]
-                .iter()
-                .any(|h| !h.is_finished())
+            lanes.iter().any(|(_, _, abort)| !abort.is_finished())
         }
     }
 
     pub fn runner_health_counts(&self) -> (usize, usize) {
-        let total = self.runner_aborts.len();
-        let alive = self
-            .runner_aborts
+        let bulk_lanes = self.bulk_lanes.read().unwrap_or_else(|e| e.into_inner());
+        let exp_alive = {
+            let (_, _, ref abort) = *self.express_lane.read().unwrap_or_else(|e| e.into_inner());
+            usize::from(!abort.is_finished())
+        };
+        let bulk_alive = bulk_lanes
             .iter()
-            .filter(|h| !h.is_finished())
+            .filter(|(_, _, abort)| !abort.is_finished())
             .count();
-        (alive, total)
+        (bulk_alive + exp_alive, bulk_lanes.len() + 1)
+    }
+
+    /// Recreate dead runner(s) for the requested lane class while preserving
+    /// healthy lanes and enforcing single-flight + exponential backoff + storm cap.
+    /// Returns the number of lanes successfully respawned.
+    pub fn recover_dead_lanes(&self, is_express: bool, force: bool) -> usize {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return 0;
+        }
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return 0;
+        };
+        let bulk_len = self
+            .bulk_lanes
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .len();
+        let candidate_indices: Vec<usize> = if is_express {
+            vec![bulk_len]
+        } else {
+            (0..bulk_len).collect()
+        };
+
+        let mut recovered = 0usize;
+        for lane_idx in candidate_indices {
+            let is_dead = if lane_idx == bulk_len {
+                let (_, _, ref abort) =
+                    *self.express_lane.read().unwrap_or_else(|e| e.into_inner());
+                abort.is_finished()
+            } else {
+                let lanes = self.bulk_lanes.read().unwrap_or_else(|e| e.into_inner());
+                lanes
+                    .get(lane_idx)
+                    .map(|(_, _, abort)| abort.is_finished())
+                    .unwrap_or(false)
+            };
+            if !is_dead && !force {
+                continue;
+            }
+
+            let decision = {
+                let mut states = self.lane_recovery.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(st) = states.get_mut(lane_idx) {
+                    st.try_begin(std::time::Instant::now())
+                } else {
+                    RecoveryDecision::StormCapped
+                }
+            };
+            if decision != RecoveryDecision::Proceed {
+                continue;
+            }
+
+            // Re-check shutdown right before spawning so intentional teardown never races
+            if self.shutting_down.load(Ordering::Acquire) {
+                let mut states = self.lane_recovery.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(st) = states.get_mut(lane_idx) {
+                    st.in_flight = false;
+                }
+                return recovered;
+            }
+
+            let pool = SenderPool::with_configuration(
+                Arc::clone(&self.session),
+                self.api_id,
+                make_connection_params(),
+            );
+            let handle = pool.handle;
+            let thin = handle.thin.clone();
+            let join = rt.spawn(pool.runner.run());
+            let new_tuple = (Client::new(handle), thin, join.abort_handle());
+
+            if lane_idx == bulk_len {
+                let mut exp = self.express_lane.write().unwrap_or_else(|e| e.into_inner());
+                exp.0.disconnect();
+                exp.2.abort();
+                *exp = new_tuple;
+            } else {
+                let mut lanes = self.bulk_lanes.write().unwrap_or_else(|e| e.into_inner());
+                if let Some(slot_lane) = lanes.get_mut(lane_idx) {
+                    slot_lane.0.disconnect();
+                    slot_lane.2.abort();
+                    *slot_lane = new_tuple;
+                } else {
+                    new_tuple.0.disconnect();
+                    new_tuple.2.abort();
+                }
+            }
+
+            {
+                let mut states = self.lane_recovery.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(st) = states.get_mut(lane_idx) {
+                    st.finish(std::time::Instant::now(), random_jitter_frac());
+                }
+            }
+            recovered += 1;
+        }
+        recovered
     }
 
     pub async fn self_user_id(&self) -> Option<i64> {
@@ -790,15 +1035,24 @@ impl SlotEntry {
             return Ok(r);
         }
 
-        let mut iter = self.express_client.iter_dialogs();
-        while let Some(d) = iter
-            .next()
-            .await
-            .map_err(|e| format!("Failed to iterate dialogs: {e}"))?
-        {
-            if d.peer_id() == peer_id {
-                return Ok(d.peer_ref());
+        let (client, _) = self.express_client_and_handle();
+        let mut iter = client.iter_dialogs();
+        let found = tokio::time::timeout(SESSION_DIALOG_SCAN_TIMEOUT, async {
+            while let Some(d) = iter
+                .next()
+                .await
+                .map_err(|e| format!("Failed to iterate dialogs: {e}"))?
+            {
+                if d.peer_id() == peer_id {
+                    return Ok(Some(d.peer_ref()));
+                }
             }
+            Ok::<Option<PeerRef>, String>(None)
+        })
+        .await
+        .map_err(|_| "Dialog scan timeout while resolving peer".to_string())??;
+        if let Some(r) = found {
+            return Ok(r);
         }
 
         if let Ok(Some(r)) = self.session.peer_ref(peer_id).await {
@@ -902,6 +1156,7 @@ impl MultiAccountPool {
     ) -> Arc<SlotEntry> {
         let mut bulk_clients = Vec::with_capacity(BULK_LANES_PER_SLOT);
         let mut bulk_handles = Vec::with_capacity(BULK_LANES_PER_SLOT);
+        let mut bulk_lanes = Vec::with_capacity(BULK_LANES_PER_SLOT);
         let mut runner_aborts = Vec::with_capacity(BULK_LANES_PER_SLOT + 1);
 
         for _ in 0..BULK_LANES_PER_SLOT {
@@ -911,10 +1166,14 @@ impl MultiAccountPool {
                 make_connection_params(),
             );
             let handle = pool.handle;
+            let thin = handle.thin.clone();
             let join = tokio::spawn(pool.runner.run());
-            bulk_handles.push(handle.thin.clone());
-            bulk_clients.push(Client::new(handle));
-            runner_aborts.push(join.abort_handle());
+            let client = Client::new(handle);
+            let abort = join.abort_handle();
+            bulk_handles.push(thin.clone());
+            bulk_clients.push(client.clone());
+            bulk_lanes.push((client, thin, abort.clone()));
+            runner_aborts.push(abort);
         }
 
         let express_pool =
@@ -922,15 +1181,26 @@ impl MultiAccountPool {
         let express_handle = express_pool.handle;
         let express_thin = express_handle.thin.clone();
         let express_join = tokio::spawn(express_pool.runner.run());
-        runner_aborts.push(express_join.abort_handle());
+        let express_client = Client::new(express_handle);
+        let express_abort = express_join.abort_handle();
+        runner_aborts.push(express_abort.clone());
+
+        let lane_recovery_states = (0..=BULK_LANES_PER_SLOT)
+            .map(|_| LaneRecoveryState::default())
+            .collect();
 
         let entry = Arc::new(SlotEntry {
             session,
+            api_id,
             bulk_clients,
             bulk_handles,
-            express_client: Client::new(express_handle),
-            express_handle: express_thin,
+            express_client: express_client.clone(),
+            express_handle: express_thin.clone(),
             runner_aborts,
+            bulk_lanes: std::sync::RwLock::new(bulk_lanes),
+            express_lane: std::sync::RwLock::new((express_client, express_thin, express_abort)),
+            lane_recovery: Mutex::new(lane_recovery_states),
+            shutting_down: std::sync::atomic::AtomicBool::new(false),
             next_lane: AtomicUsize::new(0),
             profile: RwLock::new(profile),
             authorized: std::sync::atomic::AtomicBool::new(authorized),
@@ -1456,5 +1726,50 @@ mod tests {
         assert!(!stale_2.exists());
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_lane_recovery_backoff_singleflight_and_storm_cap() {
+        assert_eq!(
+            compute_recovery_backoff(0, 0.0),
+            std::time::Duration::from_secs(1)
+        );
+        assert_eq!(
+            compute_recovery_backoff(1, 0.0),
+            std::time::Duration::from_secs(2)
+        );
+        assert_eq!(
+            compute_recovery_backoff(5, 1.0),
+            RUNNER_RECOVERY_MAX_BACKOFF
+        );
+        let with_jitter = compute_recovery_backoff(1, 0.5);
+        assert!(with_jitter > std::time::Duration::from_secs(2));
+        assert!(with_jitter <= std::time::Duration::from_millis(2500));
+
+        let mut st = LaneRecoveryState::default();
+        let t0 = std::time::Instant::now();
+
+        // Single-flight guard blocks concurrent respawns
+        assert_eq!(st.try_begin(t0), RecoveryDecision::Proceed);
+        assert_eq!(st.try_begin(t0), RecoveryDecision::AlreadyInFlight);
+        st.finish(t0, 0.0);
+
+        // Immediately after finish, backoff prevents tight-loop respawn
+        assert_eq!(st.try_begin(t0), RecoveryDecision::Backoff);
+        let mut cursor = t0 + std::time::Duration::from_secs(1);
+
+        // Exhaust remaining restarts up to RUNNER_RECOVERY_MAX_RESTARTS
+        for expected_attempt in 1..RUNNER_RECOVERY_MAX_RESTARTS {
+            assert_eq!(st.try_begin(cursor), RecoveryDecision::Proceed);
+            st.finish(cursor, 0.0);
+            cursor += compute_recovery_backoff(expected_attempt, 0.0);
+        }
+
+        // Next attempt inside window is storm-capped
+        assert_eq!(st.try_begin(cursor), RecoveryDecision::StormCapped);
+
+        // After the window expires, counter resets and recovery is allowed again
+        let after_window = t0 + RUNNER_RECOVERY_WINDOW + std::time::Duration::from_secs(1);
+        assert_eq!(st.try_begin(after_window), RecoveryDecision::Proceed);
     }
 }
