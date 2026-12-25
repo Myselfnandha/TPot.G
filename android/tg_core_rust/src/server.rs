@@ -55,6 +55,16 @@ const FILENAME_ENCODE_SET: &AsciiSet = &CONTROLS
     .add(b'^')
     .add(b'`');
 
+const EPHEMERAL_STREAM_TOKEN_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+const MAX_EPHEMERAL_STREAM_TOKENS: usize = 256;
+
+#[derive(Clone, Debug)]
+pub struct EphemeralStreamToken {
+    pub chat_id: i64,
+    pub message_id: i32,
+    pub expires_at: std::time::Instant,
+}
+
 #[derive(Clone)]
 pub struct ApiConfig {
     pub api_id: i32,
@@ -65,6 +75,7 @@ pub struct AppState {
     pub files_dir: PathBuf,
     pub auth_token: String,
     pub stream_token: String,
+    pub ephemeral_stream_tokens: std::sync::Mutex<HashMap<String, EphemeralStreamToken>>,
     pub bound_port: AtomicU16,
     pub api_config: RwLock<Option<ApiConfig>>,
     pub pool: Arc<MultiAccountPool>,
@@ -74,6 +85,61 @@ pub struct AppState {
     pub telemetry: Arc<TelemetryStore>,
     pub stream_engine: Arc<StreamEngine>,
     pub upload_engine: Arc<UploadEngine>,
+}
+
+impl AppState {
+    /// Mints a short-lived, single-stream query token (`?st=<token>`) scoped strictly
+    /// to `(chat_id, message_id)` so external/native players that ignore custom headers
+    /// can stream without receiving the master `X-Core-Token` or process-wide `stream_token`.
+    pub fn mint_ephemeral_stream_token(&self, chat_id: i64, message_id: i32) -> Result<String, String> {
+        let token = random_hex_id(16)?;
+        let now = std::time::Instant::now();
+        let mut map = self
+            .ephemeral_stream_tokens
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, entry| entry.expires_at > now);
+        if map.len() >= MAX_EPHEMERAL_STREAM_TOKENS {
+            if let Some(oldest_key) = map
+                .iter()
+                .min_by_key(|(_, entry)| entry.expires_at)
+                .map(|(k, _)| k.clone())
+            {
+                map.remove(&oldest_key);
+            }
+        }
+        map.insert(
+            token.clone(),
+            EphemeralStreamToken {
+                chat_id,
+                message_id,
+                expires_at: now + EPHEMERAL_STREAM_TOKEN_TTL,
+            },
+        );
+        Ok(token)
+    }
+
+    pub fn validate_ephemeral_stream_token(
+        &self,
+        provided: &str,
+        chat_id: i64,
+        message_id: i32,
+    ) -> bool {
+        if provided.is_empty() {
+            return false;
+        }
+        let now = std::time::Instant::now();
+        let mut map = self
+            .ephemeral_stream_tokens
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, entry| entry.expires_at > now);
+        map.iter().any(|(stored, entry)| {
+            entry.chat_id == chat_id
+                && entry.message_id == message_id
+                && constant_time_token_match(stored, provided)
+        })
+    }
 }
 
 pub type ApiError = (StatusCode, Json<serde_json::Value>);
@@ -160,6 +226,7 @@ pub fn build_app_state(
         files_dir,
         auth_token,
         stream_token,
+        ephemeral_stream_tokens: std::sync::Mutex::new(HashMap::new()),
         bound_port: AtomicU16::new(0),
         api_config: RwLock::new(None),
         pool,
@@ -2671,13 +2738,23 @@ async fn stream_url_handler(
     })))
 }
 
+#[derive(Deserialize, Default)]
+struct StreamProxyQuery {
+    st: Option<String>,
+}
+
 async fn stream_proxy_handler(
     State(state): State<Arc<AppState>>,
     AxumPath((stream_token, chat_id, message_id, _filename)): AxumPath<(String, i64, i32, String)>,
+    Query(query): Query<StreamProxyQuery>,
     method: Method,
     req: Request,
 ) -> Response {
-    if !constant_time_token_match(&state.stream_token, &stream_token) {
+    let query_token_valid = query
+        .st
+        .as_deref()
+        .is_some_and(|tok| state.validate_ephemeral_stream_token(tok, chat_id, message_id));
+    if !query_token_valid && !constant_time_token_match(&state.stream_token, &stream_token) {
         return StatusCode::FORBIDDEN.into_response();
     }
     let _active_stream = state.telemetry.track_active_stream();

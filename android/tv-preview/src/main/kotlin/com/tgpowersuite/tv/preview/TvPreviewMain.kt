@@ -156,7 +156,6 @@ private fun TvPreviewApp() {
     var audioLang by remember { mutableStateOf(prefs.get("audio_lang", "Tamil -> English -> Regional -> File's default")) }
     var subtitleLang by remember { mutableStateOf(prefs.get("subtitle_lang", "English -> Tamil -> Hindi -> Any (Default)")) }
     var multiAccount by remember { mutableStateOf(prefs.getBoolean("multi_account", true)) }
-    var saveCompleted by remember { mutableStateOf(prefs.getBoolean("save_completed", false)) }
     var selectedDialog by remember { mutableStateOf<TvDialogItem?>(mockDialogs.first()) }
     val chatMsgs = remember {
         mutableStateListOf(
@@ -344,11 +343,9 @@ private fun TvPreviewApp() {
                                     initialAudioLang = audioLang,
                                     initialSubtitleLang = subtitleLang,
                                     initialMultiAccount = multiAccount,
-                                    initialSaveCompleted = saveCompleted,
                                     onAudioLangChange = { audioLang = it; prefs.put("audio_lang", it) },
                                     onSubtitleLangChange = { subtitleLang = it; prefs.put("subtitle_lang", it) },
                                     onMultiAccountChange = { multiAccount = it; prefs.putBoolean("multi_account", it) },
-                                    onSaveCompletedChange = { saveCompleted = it; prefs.putBoolean("save_completed", it) },
                                 )
                             }
                         }

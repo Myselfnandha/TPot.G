@@ -47,6 +47,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -103,6 +104,7 @@ import com.tgpowersuite.app.tv.ui.player.TvPlayerRequest
 import com.tgpowersuite.app.tv.ui.player.TvPlayerRequestSaver
 import com.tgpowersuite.app.tv.ui.player.TvPlayerScreen
 import com.tgpowersuite.app.tv.ui.screens.LocalTvBackHandler
+import com.tgpowersuite.app.tv.ui.screens.LocalTvOnResume
 import com.tgpowersuite.app.tv.ui.screens.TvCinemaScreen
 import com.tgpowersuite.app.tv.ui.screens.TvSettingsScreen
 import com.tgpowersuite.app.tv.ui.theme.LocalTPotPalette
@@ -143,7 +145,7 @@ fun TvAppShell(
     var updateError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
-        val autoEnabled = creds.autoUpdateEnabled && AppUpdater.isAutoCheckEnabled(context)
+        val autoEnabled = !BuildConfig.DEBUG && creds.autoUpdateEnabled && AppUpdater.isAutoCheckEnabled(context)
         if (autoEnabled) {
             val (res, ready) = ApkUpdateInstaller.checkAndMaybeDownload(
                 context = context,
@@ -156,6 +158,19 @@ fun TvAppShell(
                 readyUpdate = ready
                 showStartupUpdatePill = true
             }
+        }
+    }
+
+    fun formatUpdateInstallError(raw: String): String {
+        val looksLikeSigningMismatch =
+            raw.contains("sign", ignoreCase = true) ||
+                raw.contains("cert", ignoreCase = true) ||
+                raw.contains("incompatible", ignoreCase = true) ||
+                raw.contains("conflict", ignoreCase = true)
+        return if (BuildConfig.DEBUG && looksLikeSigningMismatch) {
+            "Installed app uses a different signing key (debug vs release). Reinstall matching release APK."
+        } else {
+            raw
         }
     }
 
@@ -356,6 +371,19 @@ fun TvAppShell(
                             },
                         )
                     },
+                    LocalTvOnResume provides { onResume ->
+                        val currentOnResume by rememberUpdatedState(onResume)
+                        val resumeOwner = LocalLifecycleOwner.current
+                        DisposableEffect(resumeOwner) {
+                            val observer = LifecycleEventObserver { _, event ->
+                                if (event == Lifecycle.Event.ON_RESUME) {
+                                    currentOnResume()
+                                }
+                            }
+                            resumeOwner.lifecycle.addObserver(observer)
+                            onDispose { resumeOwner.lifecycle.removeObserver(observer) }
+                        }
+                    },
                 ) {
                     var shellHasFocus by remember { mutableStateOf(false) }
                     Box(
@@ -479,7 +507,7 @@ fun TvAppShell(
                                 LaunchedEffect(activeTab, activePlayer == null, showUpdatePrompt, isWindowFocused, shellHasFocus, resumeTick) {
                                     if (activePlayer == null && !showUpdatePrompt && isWindowFocused && !shellHasFocus) {
                                         withFrameNanos { }
-                                        delay(90L)
+                                        delay(300L)
                                         if (!shellHasFocus) {
                                             if (!lastFocusHolder.restore()) {
                                                 if (!requestFocusWithRetry(activeHeaderFocus)) {
@@ -532,8 +560,12 @@ fun TvAppShell(
                                         updateVersion = availableRelease?.tagName,
                                         updateReadyToInstall = readyUpdate?.apkFile?.exists() == true,
                                         onDownFromHeader = {
-                                            val handled = onDownToContent?.invoke() == true
-                                            if (!handled && !lastFocusHolder.restore()) {
+                                            val handler = onDownToContent
+                                            if (handler != null) {
+                                                if (!handler.invoke()) {
+                                                    lastFocusHolder.restore()
+                                                }
+                                            } else if (!lastFocusHolder.restore()) {
                                                 runCatching { focusManager.moveFocus(FocusDirection.Next) }
                                             }
                                         },
@@ -549,7 +581,7 @@ fun TvAppShell(
                                                         showUpdatePrompt = true
                                                     }
                                                     is ApkUpdateInstaller.InstallResult.Error -> {
-                                                        updateError = launched.message
+                                                        updateError = formatUpdateInstallError(launched.message)
                                                         showUpdatePrompt = true
                                                     }
                                                 }
@@ -699,7 +731,7 @@ fun TvAppShell(
                                                         showUpdatePrompt = true
                                                     }
                                                     is ApkUpdateInstaller.InstallResult.Error -> {
-                                                        updateError = launched.message
+                                                        updateError = formatUpdateInstallError(launched.message)
                                                         showUpdatePrompt = true
                                                     }
                                                 }
@@ -739,7 +771,7 @@ fun TvAppShell(
                                                 updateError = "Allow 'Install unknown apps' in Android Settings, then retry."
                                             }
                                             is ApkUpdateInstaller.InstallResult.Error -> {
-                                                updateError = launched.message
+                                                updateError = formatUpdateInstallError(launched.message)
                                             }
                                         }
                                         return@TvUpdatePromptDialog
@@ -762,7 +794,7 @@ fun TvAppShell(
                                                     updateError = "Allow 'Install unknown apps' in Android Settings, then retry."
                                                 }
                                                 is ApkUpdateInstaller.InstallResult.Error -> {
-                                                    updateError = launched.message
+                                                    updateError = formatUpdateInstallError(launched.message)
                                                 }
                                             }
                                         }.onFailure { err ->

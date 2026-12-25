@@ -18,6 +18,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -40,11 +41,13 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -52,7 +55,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
@@ -70,6 +72,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -189,6 +192,14 @@ val LocalTvBackHandler = compositionLocalOf<@Composable (enabled: Boolean, onBac
     { _, _ -> }
 }
 
+/**
+ * Platform-provided resume hook so shared Compose UI (`tv-ui-shared`) can observe Android
+ * `Lifecycle.Event.ON_RESUME` without pulling `androidx.lifecycle` into desktop `:tv-preview`.
+ */
+val LocalTvOnResume = compositionLocalOf<@Composable (onResume: () -> Unit) -> Unit> {
+    { _ -> }
+}
+
 @Composable
 fun TvCinemaContent(
     dialogs: List<TvDialogItem>,
@@ -239,6 +250,9 @@ fun TvCinemaContent(
     playbackSummaryText: String = "mpvNova · HW+ · Subtitles 24",
     onFocusHeader: (() -> Unit)? = null,
     onRegisterDownFromHeader: ((() -> Boolean)?) -> Unit = {},
+    loadingMore: Boolean = false,
+    hasMore: Boolean = false,
+    onLoadMore: () -> Unit = {},
 ) {
     val p = LocalTPotPalette.current
     val lastFocus = LocalTvLastFocus.current
@@ -250,12 +264,10 @@ fun TvCinemaContent(
 
     var searchQuery by remember { mutableStateOf(initialSearchQuery) }
     var dockSearch by remember { mutableStateOf(initialDockSearch) }
-    var dockSearchExpanded by remember { mutableStateOf(initialDockSearch.isNotBlank()) }
 
     var chatCategory by remember(initialChatCategory, initialDockFilter) {
         mutableStateOf(initialChatCategory ?: initialDockFilter.toChatCategory())
     }
-    var categoryMenuOpen by remember { mutableStateOf(false) }
 
     var showChatDock by remember {
         mutableStateOf(
@@ -289,28 +301,25 @@ fun TvCinemaContent(
     val firstMediaFocus = remember { FocusRequester() }
     val firstVisibleMediaFocus = remember { FocusRequester() }
     val restoreMediaFocus = remember { FocusRequester() }
+    val emptyRefreshFocus = remember { FocusRequester() }
     val gridSearchFocus = remember { FocusRequester() }
     val refreshButtonFocus = remember { FocusRequester() }
-    val dockCloseFocus = remember { FocusRequester() }
-    val topicBackFocus = remember { FocusRequester() }
+    val dockCategoryFocus = remember { FocusRequester() }
+    val activeDockCategoryFocus = remember { FocusRequester() }
     LaunchedEffect(detailVideo != null, isVisible) {
         val closed = wasDetailOpen && detailVideo == null
         wasDetailOpen = detailVideo != null
         if (closed && isVisible) {
-            requestFocusWithRetry(restoreMediaFocus)
+            if (!requestFocusWithRetry(restoreMediaFocus) &&
+                !requestFocusWithRetry(firstVisibleMediaFocus)
+            ) {
+                requestFocusWithRetry(firstMediaFocus)
+            }
         }
     }
-    val categoryMenuTriggerFocus = remember { FocusRequester() }
     val sortMenuTriggerFocus = remember { FocusRequester() }
-    var wasCategoryMenuOpen by remember { mutableStateOf(false) }
     var wasSortMenuOpen by remember { mutableStateOf(false) }
 
-    LaunchedEffect(categoryMenuOpen) {
-        if (wasCategoryMenuOpen && !categoryMenuOpen) {
-            requestFocusWithRetry(categoryMenuTriggerFocus)
-        }
-        wasCategoryMenuOpen = categoryMenuOpen
-    }
     LaunchedEffect(sortMenuOpen) {
         if (wasSortMenuOpen && !sortMenuOpen) {
             requestFocusWithRetry(sortMenuTriggerFocus)
@@ -322,8 +331,68 @@ fun TvCinemaContent(
     val firstVisibleChatFocus = remember { FocusRequester() }
     val topicFirstFocus = remember { FocusRequester() }
     var pendingDockFocusToolbar by remember { mutableStateOf(false) }
+    var pendingFocusGridAfterLoad by remember { mutableStateOf(false) }
     var didRequestInitialFocus by remember { mutableStateOf(false) }
     var cinemaHasFocus by remember { mutableStateOf(false) }
+
+    val gridScopeKey = "$selectedChatId:${selectedTopic?.id}"
+    val gridState = rememberLazyGridState()
+    var anchorMediaKey by rememberSaveable(gridScopeKey) { mutableStateOf<String?>(null) }
+    var savedGridIndex by rememberSaveable(gridScopeKey) { mutableStateOf(0) }
+    var savedGridOffset by rememberSaveable(gridScopeKey) { mutableStateOf(0) }
+    var hasPlayedSinceVisible by rememberSaveable(gridScopeKey) { mutableStateOf(false) }
+    var lastFocusedChatId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var savedDockIndex by rememberSaveable { mutableStateOf(0) }
+    var savedDockOffset by rememberSaveable { mutableStateOf(0) }
+    var resumeRestoreNonce by remember { mutableStateOf(0) }
+    var dockResumeRestoreNonce by remember { mutableStateOf(0) }
+    var wasVisible by remember { mutableStateOf(isVisible) }
+
+    val savePlaybackAnchor: (TvMediaItem) -> Unit = { media ->
+        anchorMediaKey = media.mediaKey
+        savedGridIndex = gridState.firstVisibleItemIndex
+        savedGridOffset = gridState.firstVisibleItemScrollOffset
+        hasPlayedSinceVisible = true
+    }
+
+    val saveDockAnchor: (Long?) -> Unit = { chatId ->
+        lastFocusedChatId = chatId
+        savedDockIndex = dockListState.firstVisibleItemIndex
+        savedDockOffset = dockListState.firstVisibleItemScrollOffset
+    }
+
+    LocalTvOnResume.current {
+        if (!isVisible) return@current
+        when {
+            showChatDock && !showingTopicsInDock && lastFocusedChatId != null -> dockResumeRestoreNonce++
+            (hasPlayedSinceVisible || anchorMediaKey != null) && !showChatDock && detailVideo == null -> resumeRestoreNonce++
+        }
+    }
+
+    LaunchedEffect(dockResumeRestoreNonce) {
+        if (dockResumeRestoreNonce == 0) return@LaunchedEffect
+        if (!isVisible || !showChatDock || showingTopicsInDock) return@LaunchedEffect
+        withFrameNanos { }
+        if (dockListState.firstVisibleItemIndex != savedDockIndex ||
+            dockListState.firstVisibleItemScrollOffset != savedDockOffset
+        ) {
+            runCatching {
+                dockListState.scrollToItem(savedDockIndex, savedDockOffset)
+            }
+            withFrameNanos { }
+        }
+        if (!requestFocusWithRetry(selectedChatFocus)) {
+            requestFocusWithRetry(firstVisibleChatFocus)
+        }
+    }
+
+    LaunchedEffect(isVisible) {
+        val becameVisible = !wasVisible && isVisible
+        wasVisible = isVisible
+        if (becameVisible && (hasPlayedSinceVisible || anchorMediaKey != null) && !showChatDock && detailVideo == null) {
+            resumeRestoreNonce++
+        }
+    }
 
     val sortedFilteredVideos = remember(videos, gridSort, searchQuery) {
         val q = searchQuery.trim().lowercase(Locale.US)
@@ -338,6 +407,28 @@ fun TvCinemaContent(
             TvGridSort.LARGEST -> base.sortedWith(compareByDescending<TvMediaItem> { it.sizeBytes }.thenByDescending { it.messageId })
             TvGridSort.SMALLEST -> base.sortedWith(compareBy<TvMediaItem> { it.sizeBytes }.thenBy { it.messageId })
             TvGridSort.NAME -> base.sortedWith(compareBy<TvMediaItem> { it.title.lowercase(Locale.US) }.thenBy { it.messageId })
+        }
+    }
+
+    LaunchedEffect(resumeRestoreNonce) {
+        if (resumeRestoreNonce == 0) return@LaunchedEffect
+        if (!isVisible || showChatDock || detailVideo != null) return@LaunchedEffect
+        if (sortedFilteredVideos.isEmpty()) return@LaunchedEffect
+        withFrameNanos { }
+        if (hasPlayedSinceVisible &&
+            (gridState.firstVisibleItemIndex != savedGridIndex ||
+                gridState.firstVisibleItemScrollOffset != savedGridOffset)
+        ) {
+            runCatching {
+                gridState.scrollToItem(savedGridIndex, savedGridOffset)
+            }
+            withFrameNanos { }
+        }
+        val restored = requestFocusWithRetry(restoreMediaFocus) ||
+            requestFocusWithRetry(firstVisibleMediaFocus) ||
+            requestFocusWithRetry(firstMediaFocus)
+        if (restored) {
+            hasPlayedSinceVisible = false
         }
     }
 
@@ -361,28 +452,19 @@ fun TvCinemaContent(
         onToggleChatDock(false)
     }
 
-    val dockSearchToggleFocus = remember { FocusRequester() }
     val focusGridFromDock: () -> Boolean = {
         restoreMediaFocus.tryTvFocus() ||
             firstVisibleMediaFocus.tryTvFocus() ||
             firstMediaFocus.tryTvFocus() ||
+            emptyRefreshFocus.tryTvFocus() ||
             gridSearchFocus.tryTvFocus()
     }
     val focusDockToolbar: () -> Boolean = {
         if (showingTopicsInDock) {
-            topicBackFocus.tryTvFocus() || topicFirstFocus.tryTvFocus()
+            topicFirstFocus.tryTvFocus()
         } else {
-            (selectedChatId != null && dockCloseFocus.tryTvFocus()) ||
-                categoryMenuTriggerFocus.tryTvFocus() ||
-                dockSearchToggleFocus.tryTvFocus()
-        }
-    }
-    var wasDockSearchExpanded by remember { mutableStateOf(dockSearchExpanded) }
-    LaunchedEffect(dockSearchExpanded) {
-        val closed = wasDockSearchExpanded && !dockSearchExpanded
-        wasDockSearchExpanded = dockSearchExpanded
-        if (closed && isVisible && showChatDock && !showingTopicsInDock) {
-            requestFocusWithRetry(dockSearchToggleFocus)
+            activeDockCategoryFocus.tryTvFocus() ||
+                dockCategoryFocus.tryTvFocus()
         }
     }
 
@@ -396,17 +478,10 @@ fun TvCinemaContent(
     LocalTvBackHandler.current(isVisible && detailVideo != null) {
         detailVideo = null
     }
-    LocalTvBackHandler.current(isVisible && detailVideo == null && dockSearchExpanded && showChatDock) {
-        if (dockSearch.isNotEmpty()) {
-            dockSearch = ""
-            onDockSearchChange("")
-        }
-        dockSearchExpanded = false
-    }
-    LocalTvBackHandler.current(isVisible && detailVideo == null && !dockSearchExpanded && showingTopicsInDock) {
+    LocalTvBackHandler.current(isVisible && detailVideo == null && showingTopicsInDock) {
         handleBackToChats()
     }
-    LocalTvBackHandler.current(isVisible && detailVideo == null && !dockSearchExpanded && !showingTopicsInDock && !showChatDock) {
+    LocalTvBackHandler.current(isVisible && detailVideo == null && !showingTopicsInDock && !showChatDock) {
         if (selectedTopic != null || isSelectedSupergroup) {
             onBackToTopics()
         }
@@ -419,14 +494,21 @@ fun TvCinemaContent(
             onRegisterDownFromHeader {
                 when {
                     showChatDock && showingTopicsInDock -> topicFirstFocus.tryTvFocus()
-                    showChatDock -> selectedChatFocus.tryTvFocus() || firstVisibleChatFocus.tryTvFocus()
+                    showChatDock -> activeDockCategoryFocus.tryTvFocus() || dockCategoryFocus.tryTvFocus() || selectedChatFocus.tryTvFocus() || firstVisibleChatFocus.tryTvFocus()
                     sortedFilteredVideos.isNotEmpty() -> restoreMediaFocus.tryTvFocus() || firstVisibleMediaFocus.tryTvFocus() || firstMediaFocus.tryTvFocus() || gridSearchFocus.tryTvFocus()
-                    else -> gridSearchFocus.tryTvFocus() || sortMenuTriggerFocus.tryTvFocus() || refreshButtonFocus.tryTvFocus()
+                    else -> emptyRefreshFocus.tryTvFocus() || gridSearchFocus.tryTvFocus() || sortMenuTriggerFocus.tryTvFocus() || refreshButtonFocus.tryTvFocus()
                 }
             }
         }
         onDispose {
             if (isVisible) onRegisterDownFromHeader(null)
+        }
+    }
+
+    var sawLoadingForScope by remember(selectedChatId, selectedTopic?.id) { mutableStateOf(loading || loadingTopics) }
+    LaunchedEffect(loading, loadingTopics) {
+        if (loading || loadingTopics) {
+            sawLoadingForScope = true
         }
     }
 
@@ -437,18 +519,22 @@ fun TvCinemaContent(
         wasShowChatDock = showChatDock
         if (!isVisible) return@LaunchedEffect
         if (dockClosed) {
-            repeat(3) { attempt ->
-                withFrameNanos { }
-                if (attempt > 0) kotlinx.coroutines.delay(50L)
-                if (restoreMediaFocus.tryTvFocus() ||
-                    firstVisibleMediaFocus.tryTvFocus() ||
-                    firstMediaFocus.tryTvFocus() ||
-                    gridSearchFocus.tryTvFocus()
-                ) {
-                    return@LaunchedEffect
+            pendingFocusGridAfterLoad = true
+            if (sortedFilteredVideos.isNotEmpty()) {
+                repeat(4) { attempt ->
+                    withFrameNanos { }
+                    if (attempt > 0) kotlinx.coroutines.delay(50L)
+                    if (restoreMediaFocus.tryTvFocus() ||
+                        firstVisibleMediaFocus.tryTvFocus() ||
+                        firstMediaFocus.tryTvFocus()
+                    ) {
+                        pendingFocusGridAfterLoad = false
+                        return@LaunchedEffect
+                    }
                 }
             }
         } else if (dockOpened) {
+            pendingFocusGridAfterLoad = false
             val targetToolbar = pendingDockFocusToolbar
             pendingDockFocusToolbar = false
             if (targetToolbar) {
@@ -466,6 +552,36 @@ fun TvCinemaContent(
         }
     }
 
+    LaunchedEffect(pendingFocusGridAfterLoad, loading, loadingTopics, sawLoadingForScope, sortedFilteredVideos.isNotEmpty(), showChatDock, isVisible, selectedChatId, selectedTopic?.id) {
+        if (!isVisible || showChatDock || !pendingFocusGridAfterLoad) return@LaunchedEffect
+        if (loading || loadingTopics) return@LaunchedEffect
+        if (sortedFilteredVideos.isNotEmpty()) {
+            repeat(4) { attempt ->
+                withFrameNanos { }
+                if (attempt > 0) kotlinx.coroutines.delay(50L)
+                if (restoreMediaFocus.tryTvFocus() ||
+                    firstVisibleMediaFocus.tryTvFocus() ||
+                    firstMediaFocus.tryTvFocus()
+                ) {
+                    pendingFocusGridAfterLoad = false
+                    return@LaunchedEffect
+                }
+            }
+        } else {
+            if (!sawLoadingForScope) {
+                // Guard against the brief dock-close race before onSelectChat sets loading=true.
+                kotlinx.coroutines.delay(250L)
+                if (loading || loadingTopics || sortedFilteredVideos.isNotEmpty() || showChatDock || !pendingFocusGridAfterLoad) {
+                    return@LaunchedEffect
+                }
+            }
+            pendingFocusGridAfterLoad = false
+            if (!requestFocusWithRetry(emptyRefreshFocus)) {
+                requestFocusWithRetry(gridSearchFocus)
+            }
+        }
+    }
+
     LaunchedEffect(isVisible, showChatDock, selectedChatId, sortedFilteredVideos.isNotEmpty(), loading, loadingTopics) {
         if (!isVisible) return@LaunchedEffect
         if (!didRequestInitialFocus && !cinemaHasFocus) {
@@ -473,11 +589,12 @@ fun TvCinemaContent(
                 showChatDock && showingTopicsInDock -> requestFocusWithRetry(topicFirstFocus)
                 showChatDock -> requestFocusWithRetry(selectedChatFocus) || requestFocusWithRetry(firstVisibleChatFocus)
                 sortedFilteredVideos.isNotEmpty() -> requestFocusWithRetry(restoreMediaFocus) || requestFocusWithRetry(firstVisibleMediaFocus) || requestFocusWithRetry(firstMediaFocus)
-                else -> requestFocusWithRetry(gridSearchFocus) || requestFocusWithRetry(sortMenuTriggerFocus) || requestFocusWithRetry(refreshButtonFocus)
+                loading || loadingTopics -> false
+                else -> requestFocusWithRetry(emptyRefreshFocus) || requestFocusWithRetry(gridSearchFocus) || requestFocusWithRetry(sortMenuTriggerFocus) || requestFocusWithRetry(refreshButtonFocus)
             }
             if (ok) didRequestInitialFocus = true
         } else if (!showChatDock && !loading && !loadingTopics && sortedFilteredVideos.isEmpty() && !cinemaHasFocus) {
-            requestFocusWithRetry(gridSearchFocus) || requestFocusWithRetry(sortMenuTriggerFocus) || requestFocusWithRetry(refreshButtonFocus)
+            requestFocusWithRetry(emptyRefreshFocus) || requestFocusWithRetry(gridSearchFocus) || requestFocusWithRetry(sortMenuTriggerFocus) || requestFocusWithRetry(refreshButtonFocus)
         }
     }
 
@@ -488,14 +605,14 @@ fun TvCinemaContent(
             .onFocusChanged { cinemaHasFocus = it.hasFocus },
     ) {
         val totalWidth = maxWidth
-        val dockWidth = (totalWidth * TvTokens.DockWidthFraction).coerceIn(260.dp, 380.dp)
+        val dockWidth = (totalWidth * TvTokens.DockWidthFraction).coerceIn(240.dp, 360.dp)
 
         Row(
             modifier = Modifier
                 .fillMaxSize()
                 .focusProperties { canFocus = detailVideo == null },
         ) {
-            // Left 30% Chat Dock (folds smoothly to hidden when chat or topic is selected)
+            // Left 25% Chat Dock (folds smoothly to hidden when chat or topic is selected)
             AnimatedVisibility(
                 visible = showChatDock,
                 enter = expandHorizontally(
@@ -526,228 +643,148 @@ fun TvCinemaContent(
                                 onSelectTopic = handleSelectTopic,
                                 headerSubtitle = activeDialog.title,
                                 initialFocusRequester = topicFirstFocus,
-                                backFocusRequester = topicBackFocus,
                                 onBackToChats = handleBackToChats,
                                 onFocusHeader = onFocusHeader,
                                 onFocusRight = focusGridFromDock,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         } else {
-                            // Header: read-only Chats (N) + Search icon + Category selector icon
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = "Chats (${dialogs.size})",
-                                    color = p.textPrimary,
-                                    fontSize = 18.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
+                            // Header: read-only Chats (N)
+                            Text(
+                                text = "Chats (${dialogs.size})",
+                                color = p.textPrimary,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                            )
+
+                            // Inline category pills: [All, Channel, Group, Bot, Contact]
+                            val dockCategoryPills = remember {
+                                listOf(
+                                    TvChatCategory.ALL to "All",
+                                    TvChatCategory.CHANNELS to "Channel",
+                                    TvChatCategory.GROUPS to "Group",
+                                    TvChatCategory.BOTS to "Bot",
+                                    TvChatCategory.PRIVATE to "Contact",
                                 )
-                                Row(
-                                    modifier = Modifier.onPreviewKeyEvent { ev ->
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .onPreviewKeyEvent { ev ->
                                         if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionUp && onFocusHeader != null) {
                                             onFocusHeader()
                                             true
                                         } else {
                                             false
                                         }
-                                    },
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    TvIconButton(
-                                        icon = if (dockSearchExpanded) Icons.Rounded.Close else Icons.Rounded.Search,
-                                        contentDescription = "Search chats",
-                                        compact = true,
-                                        modifier = Modifier.focusRequester(dockSearchToggleFocus),
-                                        onClick = {
-                                            if (dockSearchExpanded) {
-                                                dockSearch = ""
-                                                onDockSearchChange("")
-                                            }
-                                            dockSearchExpanded = !dockSearchExpanded
-                                        },
-                                    )
-                                    Box {
-                                        TvIconButton(
-                                            icon = Icons.Rounded.FilterList,
-                                            contentDescription = "Filter chat category",
-                                            compact = true,
-                                            onClick = { categoryMenuOpen = true },
-                                            modifier = Modifier.focusRequester(categoryMenuTriggerFocus),
-                                        )
-                                        if (chatCategory != TvChatCategory.ALL) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .align(Alignment.TopEnd)
-                                                    .padding(top = 4.dp, end = 4.dp)
-                                                    .size(7.dp)
-                                                    .clip(CircleShape)
-                                                    .background(p.accentBright),
-                                            )
-                                        }
-                                        DropdownMenu(
-                                            expanded = categoryMenuOpen,
-                                            onDismissRequest = { categoryMenuOpen = false },
-                                            modifier = Modifier
-                                                .background(p.bgSurface)
-                                                .border(1.dp, p.borderSubtle, RoundedCornerShape(12.dp)),
-                                        ) {
-                                            TvChatCategory.entries.forEach { cat ->
-                                                val active = chatCategory == cat
-                                                val itemInteraction = remember { MutableInteractionSource() }
-                                                val itemFocused by itemInteraction.collectIsFocusedAsState()
-                                                DropdownMenuItem(
-                                                    interactionSource = itemInteraction,
-                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                                    modifier = Modifier
-                                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                                        .clip(RoundedCornerShape(8.dp))
-                                                        .background(
-                                                            when {
-                                                                itemFocused -> p.bgSurfaceAlt
-                                                                active -> p.accentDim.copy(alpha = 0.45f)
-                                                                else -> Color.Transparent
-                                                            },
-                                                        )
-                                                        .border(
-                                                            width = if (itemFocused) 2.dp else 0.dp,
-                                                            color = if (itemFocused) p.accentBright else Color.Transparent,
-                                                            shape = RoundedCornerShape(8.dp),
-                                                        ),
-                                                    text = {
-                                                        Row(
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                                        ) {
-                                                            Text(
-                                                                text = cat.label,
-                                                                color = if (active) p.accentBright else p.textPrimary,
-                                                                fontSize = 13.sp,
-                                                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                                            )
-                                                            if (active) {
-                                                                Icon(
-                                                                    imageVector = Icons.Rounded.Check,
-                                                                    contentDescription = null,
-                                                                    tint = p.accentBright,
-                                                                    modifier = Modifier.size(15.dp),
-                                                                )
-                                                            }
-                                                        }
-                                                    },
-                                                    onClick = {
-                                                        chatCategory = cat
-                                                        onChatCategoryChange(cat)
-                                                        onDockFilterChange(cat.toLegacyDockFilter())
-                                                        categoryMenuOpen = false
-                                                    },
-                                                )
-                                            }
-                                        }
                                     }
-                                    if (selectedChatId != null) {
-                                        TvIconButton(
-                                            icon = Icons.Rounded.Close,
-                                            contentDescription = "Hide chats",
-                                            compact = true,
-                                            modifier = Modifier.focusRequester(dockCloseFocus),
-                                            onClick = {
-                                                showChatDock = false
-                                                onToggleChatDock(false)
-                                            },
-                                        )
-                                    }
-                                }
-                            }
-
-                            // Inline chat search input toggled by header search icon
-                            AnimatedVisibility(visible = dockSearchExpanded) {
-                                var dockSearchFocused by remember { mutableStateOf(false) }
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 4.dp, vertical = 2.dp)
-                                        .height(38.dp)
-                                        .tvFocusCard(
-                                            focused = dockSearchFocused,
-                                            shape = RoundedCornerShape(10.dp),
-                                            scaleFactor = TvTokens.FocusScale,
-                                            baseBorderWidth = 1.dp,
-                                            baseBorderColor = p.borderSubtle,
-                                            elevation = 0.dp,
-                                            applyBackgroundTint = false,
-                                        )
-                                        .background(
-                                            p.bgRoot.copy(alpha = if (p.isDark) 0.78f else 0.94f),
-                                            RoundedCornerShape(10.dp),
-                                        )
-                                        .padding(horizontal = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Search,
-                                        contentDescription = null,
-                                        tint = p.textMuted,
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                    Box(modifier = Modifier.weight(1f)) {
-                                        if (dockSearch.isEmpty()) {
-                                            Text(
-                                                text = "Search chats...",
-                                                color = p.textMuted,
-                                                fontSize = 13.sp,
-                                                maxLines = 1,
-                                            )
-                                        }
-                                        TvGatedSearchField(
-                                            value = dockSearch,
-                                            onValueChange = {
-                                                dockSearch = it
-                                                onDockSearchChange(it)
-                                            },
-                                            textStyle = TextStyle(color = p.textPrimary, fontSize = 13.sp),
-                                            cursorColor = p.accent,
-                                            onFocusStateChange = { dockSearchFocused = it },
-                                        )
-                                    }
-                                    if (dockSearch.isNotEmpty()) {
-                                        TvIconButton(
-                                            icon = Icons.Rounded.Close,
-                                            contentDescription = "Clear search",
-                                            compact = true,
-                                            onClick = {
-                                                dockSearch = ""
-                                                onDockSearchChange("")
-                                            },
-                                        )
-                                    }
-                                }
-                            }
-
-                            if (chatCategory != TvChatCategory.ALL) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.padding(horizontal = 2.dp),
-                                ) {
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                dockCategoryPills.forEachIndexed { idx, (cat, label) ->
+                                    val active = chatCategory == cat ||
+                                        (cat == TvChatCategory.GROUPS && chatCategory == TvChatCategory.SUPERGROUPS)
+                                    val pillInteraction = remember { MutableInteractionSource() }
+                                    val pillFocused by pillInteraction.collectIsFocusedAsState()
+                                    val pillPressed by pillInteraction.collectIsPressedAsState()
                                     Box(
                                         modifier = Modifier
+                                            .then(if (idx == 0) Modifier.focusRequester(dockCategoryFocus) else Modifier)
+                                            .then(if (active) Modifier.focusRequester(activeDockCategoryFocus) else Modifier)
+                                            .tvFocusCard(
+                                                focused = pillFocused,
+                                                pressed = pillPressed,
+                                                shape = RoundedCornerShape(999.dp),
+                                                scaleFactor = TvTokens.FocusScale,
+                                                baseBorderWidth = 1.dp,
+                                                baseBorderColor = if (active) p.accentBright.copy(alpha = 0.7f) else p.borderSubtle,
+                                                elevation = 0.dp,
+                                                applyBackgroundTint = false,
+                                            )
                                             .clip(RoundedCornerShape(999.dp))
-                                            .background(p.accentDim)
-                                            .padding(horizontal = 10.dp, vertical = 3.dp),
+                                            .background(if (active) p.accentDim else p.bgSurfaceAlt.copy(alpha = 0.75f))
+                                            .clickable(interactionSource = pillInteraction, indication = null) {
+                                                chatCategory = cat
+                                                onChatCategoryChange(cat)
+                                                onDockFilterChange(cat.toLegacyDockFilter())
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                                        contentAlignment = Alignment.Center,
                                     ) {
                                         Text(
-                                            text = chatCategory.label,
-                                            color = p.accentBright,
+                                            text = label,
+                                            color = if (active) p.accentBright else p.textSecondary,
                                             fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold,
+                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1,
                                         )
                                     }
+                                }
+                            }
+
+                            // Always-visible chat search input
+                            var dockSearchFocused by remember { mutableStateOf(false) }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 2.dp, vertical = 2.dp)
+                                    .height(38.dp)
+                                    .tvFocusCard(
+                                        focused = dockSearchFocused,
+                                        shape = RoundedCornerShape(10.dp),
+                                        scaleFactor = TvTokens.FocusScale,
+                                        baseBorderWidth = 1.dp,
+                                        baseBorderColor = p.borderSubtle,
+                                        elevation = 0.dp,
+                                        applyBackgroundTint = false,
+                                    )
+                                    .background(
+                                        p.bgRoot.copy(alpha = if (p.isDark) 0.78f else 0.94f),
+                                        RoundedCornerShape(10.dp),
+                                    )
+                                    .padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Search,
+                                    contentDescription = null,
+                                    tint = p.textMuted,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Box(modifier = Modifier.weight(1f)) {
+                                    if (dockSearch.isEmpty()) {
+                                        Text(
+                                            text = "Search chats...",
+                                            color = p.textMuted,
+                                            fontSize = 13.sp,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                    TvGatedSearchField(
+                                        value = dockSearch,
+                                        onValueChange = {
+                                            dockSearch = it
+                                            onDockSearchChange(it)
+                                        },
+                                        textStyle = TextStyle(color = p.textPrimary, fontSize = 13.sp),
+                                        cursorColor = p.accent,
+                                        onFocusStateChange = { dockSearchFocused = it },
+                                    )
+                                }
+                                if (dockSearch.isNotEmpty()) {
+                                    TvIconButton(
+                                        icon = Icons.Rounded.Close,
+                                        contentDescription = "Clear search",
+                                        compact = true,
+                                        onClick = {
+                                            dockSearch = ""
+                                            onDockSearchChange("")
+                                        },
+                                    )
                                 }
                             }
 
@@ -760,7 +797,12 @@ fun TvCinemaContent(
                                     val matchesQuery = q.isEmpty() ||
                                         d.title.lowercase(Locale.US).contains(q) ||
                                         (d.username?.lowercase(Locale.US)?.contains(q) == true)
-                                    matchesQuery && d.matchesCategory(chatCategory)
+                                    val matchesCat = when (chatCategory) {
+                                        TvChatCategory.GROUPS ->
+                                            d.category == TvChatCategory.GROUPS || d.category == TvChatCategory.SUPERGROUPS
+                                        else -> d.matchesCategory(chatCategory)
+                                    }
+                                    matchesQuery && matchesCat
                                 }
                             }
                             val savedDialog = remember(dialogs, selfUserId) {
@@ -795,7 +837,11 @@ fun TvCinemaContent(
                                 ) {
                                     if (showSavedInDock) {
                                         item(key = "saved_messages") {
-                                            val attachFocus = savedIsSelected || !hasSelectedInDock
+                                            val attachFocus = if (lastFocusedChatId != null) {
+                                                resolvedSavedChatId != null && lastFocusedChatId == resolvedSavedChatId
+                                            } else {
+                                                savedIsSelected || !hasSelectedInDock
+                                            }
                                             val attachFirstVisible = firstVisibleLazyIdx == 0
                                             val rowInteraction = remember { MutableInteractionSource() }
                                             val rowFocused by rowInteraction.collectIsFocusedAsState()
@@ -807,7 +853,12 @@ fun TvCinemaContent(
                                                     .focusRequester(rowFocus)
                                                     .then(if (attachFocus) Modifier.focusRequester(selectedChatFocus) else Modifier)
                                                     .then(if (attachFirstVisible) Modifier.focusRequester(firstVisibleChatFocus) else Modifier)
-                                                    .onFocusChanged { if (it.isFocused) lastFocus?.remember(rowFocus) }
+                                                    .onFocusChanged {
+                                                        if (it.isFocused) {
+                                                            saveDockAnchor(resolvedSavedChatId)
+                                                            lastFocus?.remember(rowFocus)
+                                                        }
+                                                    }
                                                     .onPreviewKeyEvent { ev ->
                                                         if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight && selectedChatId != null) {
                                                             focusGridFromDock()
@@ -827,6 +878,7 @@ fun TvCinemaContent(
                                                         RoundedCornerShape(12.dp),
                                                     )
                                                     .clickable(interactionSource = rowInteraction, indication = null) {
+                                                        saveDockAnchor(resolvedSavedChatId)
                                                         onSelectChat(resolvedSavedChatId, savedDialog?.title ?: "Saved Messages")
                                                         showChatDock = false
                                                         onToggleChatDock(false)
@@ -870,7 +922,11 @@ fun TvCinemaContent(
 
                                     itemsIndexed(dockDialogs, key = { _, it -> it.chatId }) { idx, dlg ->
                                         val isSelected = selectedChatId == dlg.chatId
-                                        val attachFocus = isSelected || (!hasSelectedInDock && !showSavedInDock && idx == 0)
+                                        val attachFocus = if (lastFocusedChatId != null && dockDialogs.any { it.chatId == lastFocusedChatId }) {
+                                            lastFocusedChatId == dlg.chatId
+                                        } else {
+                                            isSelected || (!hasSelectedInDock && !showSavedInDock && idx == 0)
+                                        }
                                         val offset = if (showSavedInDock) 1 else 0
                                         val attachFirstVisible = (idx + offset) == firstVisibleLazyIdx
                                         val avatarLabel = remember(dlg.title) {
@@ -893,7 +949,12 @@ fun TvCinemaContent(
                                                 .focusRequester(rowFocus)
                                                 .then(if (attachFocus) Modifier.focusRequester(selectedChatFocus) else Modifier)
                                                 .then(if (attachFirstVisible) Modifier.focusRequester(firstVisibleChatFocus) else Modifier)
-                                                .onFocusChanged { if (it.isFocused) lastFocus?.remember(rowFocus) }
+                                                .onFocusChanged {
+                                                    if (it.isFocused) {
+                                                        saveDockAnchor(dlg.chatId)
+                                                        lastFocus?.remember(rowFocus)
+                                                    }
+                                                }
                                                 .onPreviewKeyEvent { ev ->
                                                     if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight && selectedChatId != null) {
                                                         focusGridFromDock()
@@ -913,6 +974,7 @@ fun TvCinemaContent(
                                                     RoundedCornerShape(12.dp),
                                                 )
                                                 .clickable(interactionSource = interaction, indication = null) {
+                                                    saveDockAnchor(dlg.chatId)
                                                     handleSelectDialog(dlg)
                                                 }
                                                 .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -1243,13 +1305,40 @@ fun TvCinemaContent(
                                         if (isSearchEmpty) {
                                             TvSecondaryButton(
                                                 label = "Clear search",
+                                                modifier = Modifier
+                                                    .focusRequester(emptyRefreshFocus)
+                                                    .onPreviewKeyEvent { ev ->
+                                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                                            pendingDockFocusToolbar = false
+                                                            showChatDock = true
+                                                            onToggleChatDock(true)
+                                                            true
+                                                        } else {
+                                                            false
+                                                        }
+                                                    },
                                                 onClick = {
                                                     searchQuery = ""
                                                     onSearchQueryChange("")
                                                 },
                                             )
                                         } else {
-                                            TvSecondaryButton("Refresh", onRefresh)
+                                            TvSecondaryButton(
+                                                label = "Refresh",
+                                                modifier = Modifier
+                                                    .focusRequester(emptyRefreshFocus)
+                                                    .onPreviewKeyEvent { ev ->
+                                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                                            pendingDockFocusToolbar = false
+                                                            showChatDock = true
+                                                            onToggleChatDock(true)
+                                                            true
+                                                        } else {
+                                                            false
+                                                        }
+                                                    },
+                                                onClick = onRefresh,
+                                            )
                                         }
                                     }
                                 }
@@ -1261,7 +1350,9 @@ fun TvCinemaContent(
                                     history = continueItems,
                                     visible = isVisible,
                                     thumbProvider = thumbProvider,
-                                    gridScopeKey = "$selectedChatId:${selectedTopic?.id}",
+                                    gridState = gridState,
+                                    anchor = anchorMediaKey,
+                                    onAnchorChange = { anchorMediaKey = it },
                                     firstPlayFocusRequester = firstMediaFocus,
                                     firstVisibleFocusRequester = firstVisibleMediaFocus,
                                     restoreFocusRequester = restoreMediaFocus,
@@ -1296,8 +1387,19 @@ fun TvCinemaContent(
                                                     refreshButtonFocus.tryTvFocus()
                                         }
                                     },
-                                    onCardClick = { media -> detailVideo = media },
-                                    onQuickPlay = { media, resumeMs -> onPlay(media, resumeMs) },
+                                    onCardClick = { media ->
+                                        anchorMediaKey = media.mediaKey
+                                        savedGridIndex = gridState.firstVisibleItemIndex
+                                        savedGridOffset = gridState.firstVisibleItemScrollOffset
+                                        detailVideo = media
+                                    },
+                                    onQuickPlay = { media, resumeMs ->
+                                        savePlaybackAnchor(media)
+                                        onPlay(media, resumeMs)
+                                    },
+                                    loadingMore = loadingMore,
+                                    hasMore = hasMore && !loading,
+                                    onLoadMore = onLoadMore,
                                 )
                                 }
                             }
@@ -1336,14 +1438,17 @@ fun TvCinemaContent(
                 thumbProvider = thumbProvider,
                 onDismiss = { detailVideo = null },
                 onPlay = { ms ->
+                    savePlaybackAnchor(activeDetail)
                     detailVideo = null
                     onPlay(activeDetail, ms)
                 },
                 onPlayExternal = {
+                    savePlaybackAnchor(activeDetail)
                     detailVideo = null
                     onPlayVlc(activeDetail, resumeMs)
                 },
                 onPlayNext = { next ->
+                    savePlaybackAnchor(next)
                     detailVideo = null
                     onPlay(next, 0L)
                 },
@@ -1429,20 +1534,6 @@ private fun CinemaDetailHeroOverlay(
                             ),
                         ),
                     ),
-            )
-        }
-
-        // Top-right close icon
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(24.dp),
-        ) {
-            TvIconButton(
-                icon = Icons.Rounded.Close,
-                contentDescription = "Close details",
-                onClick = onDismiss,
-                compact = true,
             )
         }
 
@@ -1703,7 +1794,9 @@ private fun CinemaCardsArea(
     columns: Int,
     history: List<TvContinueItem>,
     thumbProvider: @Composable (Long, Long) -> ImageBitmap?,
-    gridScopeKey: String,
+    gridState: LazyGridState,
+    anchor: String?,
+    onAnchorChange: (String) -> Unit,
     firstPlayFocusRequester: FocusRequester,
     firstVisibleFocusRequester: FocusRequester,
     restoreFocusRequester: FocusRequester,
@@ -1716,6 +1809,9 @@ private fun CinemaCardsArea(
     grouped: Boolean = false,
     onCardClick: (TvMediaItem) -> Unit,
     onQuickPlay: (TvMediaItem, Long) -> Unit,
+    loadingMore: Boolean = false,
+    hasMore: Boolean = false,
+    onLoadMore: () -> Unit = {},
 ) {
     val p = LocalTPotPalette.current
     val lastFocus = LocalTvLastFocus.current
@@ -1739,8 +1835,7 @@ private fun CinemaCardsArea(
     val shortDateFmt = remember(now.timeZone) {
         SimpleDateFormat("MMM d", Locale.getDefault()).apply { timeZone = now.timeZone }
     }
-    val grid = rememberLazyGridState()
-    var anchor by remember(gridScopeKey) { mutableStateOf<String?>(null) }
+    val grid = gridState
     val first = shelves.firstOrNull()?.media?.firstOrNull()?.mediaKey
     val firstVisibleMediaKey by remember(grid) {
         derivedStateOf {
@@ -1750,6 +1845,18 @@ private fun CinemaCardsArea(
                     !key.startsWith("date:") && item.offset.y >= -item.size.height / 2
                 }
                 ?.key as? String
+        }
+    }
+    val nearBottom by remember(grid, columns) {
+        derivedStateOf {
+            val total = grid.layoutInfo.totalItemsCount
+            val lastVisible = grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            total > 0 && lastVisible >= (total - columns * 2).coerceAtLeast(0)
+        }
+    }
+    LaunchedEffect(nearBottom, hasMore, loadingMore, videos.size) {
+        if (visible && nearBottom && hasMore && !loadingMore) {
+            onLoadMore()
         }
     }
 
@@ -1820,7 +1927,7 @@ private fun CinemaCardsArea(
                         .onFocusChanged {
                             nodeFocused = it.isFocused
                             if (it.isFocused) {
-                                anchor = video.mediaKey
+                                onAnchorChange(video.mediaKey)
                                 lastFocus?.remember(restoreFocusRequester)
                             }
                         }
@@ -1828,7 +1935,7 @@ private fun CinemaCardsArea(
                             if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                             when {
                                 event.key == Key.DirectionLeft && index % columns == 0 -> {
-                                    anchor = video.mediaKey
+                                    onAnchorChange(video.mediaKey)
                                     if (leftDockFocusRequester != null) {
                                         leftDockFocusRequester.tryTvFocus() ||
                                             (leftDockFallbackFocusRequester?.tryTvFocus() == true)
@@ -1838,7 +1945,7 @@ private fun CinemaCardsArea(
                                     }
                                 }
                                 event.key == Key.DirectionUp && isTopRow -> {
-                                    anchor = video.mediaKey
+                                    onAnchorChange(video.mediaKey)
                                     onFocusTopToolbar(index % columns)
                                 }
                                 else -> false
@@ -1850,14 +1957,14 @@ private fun CinemaCardsArea(
                             indication = null,
                             onLongClickLabel = "Quick play",
                             onLongClick = {
-                                anchor = video.mediaKey
+                                onAnchorChange(video.mediaKey)
                                 val resumeMs = watch?.let {
                                     if (it.durationMs <= 0 || it.positionMs < it.durationMs) it.positionMs.coerceAtLeast(0L) else 0L
                                 } ?: 0L
                                 onQuickPlay(video, resumeMs)
                             },
                             onClick = {
-                                anchor = video.mediaKey
+                                onAnchorChange(video.mediaKey)
                                 onCardClick(video)
                             },
                         )
@@ -1940,6 +2047,40 @@ private fun CinemaCardsArea(
                             fontSize = 13.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+        if (loadingMore || hasMore) {
+            item(key = "load_more_footer", span = { GridItemSpan(maxLineSpan) }) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 14.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (loadingMore) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                color = p.accent,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "Loading older videos...",
+                                color = p.textMuted,
+                                fontSize = 13.sp,
+                            )
+                        }
+                    } else {
+                        TvSecondaryButton(
+                            label = "Load older videos",
+                            onClick = onLoadMore,
+                            compact = true,
                         )
                     }
                 }

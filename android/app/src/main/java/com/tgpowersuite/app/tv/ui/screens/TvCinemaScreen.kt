@@ -168,9 +168,21 @@ fun TvCinemaScreen(
     var continueItems by remember { mutableStateOf<List<TvContinueItem>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var loadJob by remember { mutableStateOf<Job?>(null) }
+    var oldestLoadedMsgId by remember { mutableStateOf<Long?>(null) }
+    var hasMoreOlder by remember { mutableStateOf(false) }
+    var loadingMore by remember { mutableStateOf(false) }
+    var loadMoreJob by remember { mutableStateOf<Job?>(null) }
 
     var loadNotice by remember { mutableStateOf<String?>(null) }
     var streamJob by remember { mutableStateOf<Job?>(null) }
+
+    fun resetPagination() {
+        loadMoreJob?.cancel()
+        loadMoreJob = null
+        loadingMore = false
+        oldestLoadedMsgId = null
+        hasMoreOlder = false
+    }
 
     fun loadTopics(chatId: Long) {
         topicsJob?.cancel()
@@ -221,6 +233,7 @@ fun TvCinemaScreen(
 
     fun loadCinema(forceRefresh: Boolean = false) {
         loadJob?.cancel()
+        resetPagination()
         loadJob = scope.launch {
             loading = true
             loadNotice = null
@@ -285,31 +298,49 @@ fun TvCinemaScreen(
                     return@launch
                 }
                 suspend fun cached(id: Long) = withContext(Dispatchers.IO) {
-                    db.getCachedLibrary(limit = 250).filter { it.chatId == id }
-                        .map { it.toCoreMessage() }.distinctBy { it.messageId }
+                    db.getCachedLibrary(chatId = id, limit = 500)
+                        .map { it.toCoreMessage() }
+                        .distinctBy { it.messageId }
+                        .sortedWith(compareByDescending<CoreMessage> { it.date }.thenByDescending { it.messageId })
                 }
                 if (api != null && targetId != null) {
                     val activeTopicId = selectedTopic?.id
                     val fetchedResult = withContext(Dispatchers.IO) {
                         runCatching {
-                            api.getMessages(chatId = targetId, limit = 100, filter = "video", topicId = activeTopicId)
-                                .filter { it.media?.kind == "video" }
+                            api.getMessages(chatId = targetId, limit = 100, offsetId = 0L, filter = "video", topicId = activeTopicId)
                         }
                     }
                     if (!isActive || targetId != selectedChatId || activeTopicId != selectedTopic?.id) return@launch
-                    val result = fetchedResult.getOrNull()
-                    if (result != null) {
-                        rawMessages = result.distinctBy { it.chatId to it.messageId }
+                    val page = fetchedResult.getOrNull()
+                    if (page != null) {
+                        val videos = page
+                            .filter { it.media?.kind == "video" }
+                            .distinctBy { it.chatId to it.messageId }
+                            .sortedWith(compareByDescending<CoreMessage> { it.date }.thenByDescending { it.messageId })
+                        rawMessages = videos
+                        val minId = page.minOfOrNull { it.messageId }
+                        oldestLoadedMsgId = minId
+                        hasMoreOlder = minId != null && minId > 1L
                     } else {
-                        if (rawMessages.isEmpty()) rawMessages = cached(targetId)
+                        if (rawMessages.isEmpty()) {
+                            rawMessages = cached(targetId)
+                            oldestLoadedMsgId = null
+                            hasMoreOlder = false
+                        }
                         loadNotice = if (rawMessages.isEmpty()) "Could not load videos. Try Refresh."
                             else "Refresh failed · Showing saved results"
                     }
                 } else if (targetId != null) {
-                    if (rawMessages.isEmpty()) rawMessages = cached(targetId)
+                    if (rawMessages.isEmpty()) {
+                        rawMessages = cached(targetId)
+                        oldestLoadedMsgId = null
+                        hasMoreOlder = false
+                    }
                     loadNotice = if (rawMessages.isEmpty()) "Offline · No cached videos" else "Offline · Saved results"
                 } else {
                     rawMessages = emptyList()
+                    oldestLoadedMsgId = null
+                    hasMoreOlder = false
                     loadNotice = "Choose a chat or reconnect Telegram"
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -318,6 +349,66 @@ fun TvCinemaScreen(
                 loadNotice = "Could not update the library. Try Refresh."
             } finally {
                 if (isActive) loading = false
+            }
+        }
+    }
+
+    fun loadMoreOlderVideos() {
+        val targetId = selectedChatId?.takeIf { it != 0L } ?: return
+        if (loading || loadingMore || !hasMoreOlder) return
+        val cursor = oldestLoadedMsgId?.takeIf { it > 1L } ?: return
+        val activeTopicId = selectedTopic?.id
+        loadMoreJob?.cancel()
+        loadMoreJob = scope.launch {
+            loadingMore = true
+            try {
+                val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrNull()
+                if (api == null) {
+                    loadNotice = "Offline · Cannot load older videos"
+                    return@launch
+                }
+                val fetchedResult = withContext(Dispatchers.IO) {
+                    runCatching {
+                        api.getMessages(
+                            chatId = targetId,
+                            limit = 100,
+                            offsetId = cursor,
+                            filter = "video",
+                            topicId = activeTopicId,
+                        )
+                    }
+                }
+                if (!isActive || targetId != selectedChatId || activeTopicId != selectedTopic?.id) return@launch
+                val page = fetchedResult.getOrNull()
+                if (page == null) {
+                    loadNotice = "Could not load older videos. Try again."
+                    return@launch
+                }
+                val olderPage = page.filter { it.messageId < cursor }
+                if (olderPage.isEmpty()) {
+                    hasMoreOlder = false
+                    return@launch
+                }
+                val nextOldest = olderPage.minOf { it.messageId }
+                val olderVideos = olderPage.filter { it.media?.kind == "video" }
+                if (olderVideos.isNotEmpty()) {
+                    rawMessages = (rawMessages + olderVideos)
+                        .distinctBy { it.chatId to it.messageId }
+                        .sortedWith(compareByDescending<CoreMessage> { it.date }.thenByDescending { it.messageId })
+                }
+                oldestLoadedMsgId = nextOldest
+                hasMoreOlder = nextOldest > 1L
+                loadNotice = null
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (isActive && targetId == selectedChatId && activeTopicId == selectedTopic?.id) {
+                    loadNotice = "Could not load older videos. Try again."
+                }
+            } finally {
+                if (isActive && targetId == selectedChatId && activeTopicId == selectedTopic?.id) {
+                    loadingMore = false
+                }
             }
         }
     }
@@ -466,6 +557,9 @@ fun TvCinemaScreen(
         videos = mediaItems,
         continueItems = continueItems,
         loading = loading,
+        loadingMore = loadingMore,
+        hasMore = hasMoreOlder,
+        onLoadMore = { loadMoreOlderVideos() },
         isVisible = isVisible,
         loadNotice = loadNotice,
         topics = topics,
@@ -473,6 +567,7 @@ fun TvCinemaScreen(
         showTopicPicker = showTopicPicker,
         loadingTopics = loadingTopics,
         onSelectTopic = { topic ->
+            resetPagination()
             selectedTopic = topic
             showTopicPicker = false
             rawMessages = emptyList()
@@ -487,6 +582,7 @@ fun TvCinemaScreen(
         },
         onBackToChats = {
             topicsJob?.cancel()
+            resetPagination()
             showTopicPicker = false
             loadingTopics = false
             selectedTopic = null
@@ -511,6 +607,7 @@ fun TvCinemaScreen(
                 loadJob?.cancel()
                 topicsJob?.cancel()
                 streamJob?.cancel()
+                resetPagination()
                 rawMessages = emptyList()
                 topics = emptyList()
                 selectedTopic = null

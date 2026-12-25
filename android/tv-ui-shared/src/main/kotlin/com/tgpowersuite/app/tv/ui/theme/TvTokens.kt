@@ -23,8 +23,8 @@ object TvTokens {
     val BadgeRadius = 6.dp
     val DrawerRadius = 20.dp
 
-    const val DockWidthFraction = 0.30f
-    const val GridWidthFraction = 0.70f
+    const val DockWidthFraction = 0.25f
+    const val GridWidthFraction = 0.75f
 
     val AvatarSizeSmall = 28.dp
     val AvatarSizeMedium = 36.dp

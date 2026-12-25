@@ -250,6 +250,37 @@ pub extern "system" fn Java_com_tgpowersuite_app_core_RustCoreBridge_nativeClear
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_tgpowersuite_app_core_RustCoreBridge_nativeMintStreamToken(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    chat_id: jlong,
+    message_id: jlong,
+) -> jstring {
+    let token = (|| -> Result<String, String> {
+        let msg_id = i32::try_from(message_id)
+            .map_err(|_| format!("message_id out of i32 range: {message_id}"))?;
+        let state = {
+            let guard = SERVER_INSTANCE.lock().unwrap_or_else(|e| e.into_inner());
+            guard.as_ref().map(|srv| Arc::clone(&srv.state))
+        }
+        .ok_or_else(|| "Server is not running".to_string())?;
+        state.mint_ephemeral_stream_token(chat_id, msg_id)
+    })();
+
+    let out = match token {
+        Ok(tok) => tok,
+        Err(e) => {
+            set_last_error(e);
+            String::new()
+        }
+    };
+    match env.new_string(&out) {
+        Ok(s) => s.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_tgpowersuite_app_core_RustCoreBridge_nativeGetLastError(
     env: JNIEnv<'_>,
     _class: JClass<'_>,

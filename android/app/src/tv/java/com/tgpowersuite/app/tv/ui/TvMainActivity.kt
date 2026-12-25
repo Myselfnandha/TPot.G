@@ -11,13 +11,14 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
 import com.tgpowersuite.app.TgPowerApp
 import com.tgpowersuite.app.core.CoreMessage
+import com.tgpowersuite.app.core.RustCoreBridge
 import com.tgpowersuite.app.core.TelemetryClient
 import com.tgpowersuite.app.service.ExternalPlayerLauncher
 import com.tgpowersuite.app.service.PlaybackContext
 import com.tgpowersuite.app.service.StreamingForegroundService
+import com.tgpowersuite.app.tv.player.StreamAuthHeaders
 import com.tgpowersuite.app.ui.GateState
 import com.tgpowersuite.app.ui.MainSessionViewModel
-import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
@@ -50,7 +51,10 @@ class TvMainActivity : ComponentActivity() {
         if (savedInstanceState == null) {
             TelemetryClient.track(this, "app_open")
             lifecycleScope.launch(Dispatchers.IO) {
-                sweepOrphanedUploadStaging()
+                TvTempCacheCleaner.clearTemporaryCache(
+                    context = applicationContext,
+                    ensureCore = false,
+                )
             }
         }
         if (savedInstanceState != null && savedInstanceState.containsKey(KEY_VLC_MESSAGE_ID)) {
@@ -136,6 +140,14 @@ class TvMainActivity : ComponentActivity() {
         )
         pendingVlcContext = pbCtx
         val targetPackage = ExternalPlayerLauncher.getInstalledPlayers(this).firstOrNull()?.packageName
+        val isLocalCore = StreamAuthHeaders.isLocalCoreUrl(streamUrl)
+        val authToken = if (isLocalCore) RustCoreBridge.authToken else null
+        val headers = StreamAuthHeaders.buildHeaderMap(streamUrl, authToken)
+        val streamToken = if (isLocalCore) {
+            RustCoreBridge.mintStreamToken(msg.chatId, msg.messageId)
+        } else {
+            null
+        }
         ExternalPlayerLauncher.launchForResult(
             context = this,
             launcher = vlcLauncher,
@@ -144,20 +156,27 @@ class TvMainActivity : ComponentActivity() {
             mimeType = msg.media?.mimeType,
             resumePositionMs = resumePositionMs,
             targetPackage = targetPackage,
+            headers = headers,
+            streamToken = streamToken,
         )
     }
 
-    private fun sweepOrphanedUploadStaging() {
-        runCatching {
-            val stagingDir = File(cacheDir, "upload_staging")
-            if (!stagingDir.exists() || !stagingDir.isDirectory) return
-            val cutoffMs = System.currentTimeMillis() - UPLOAD_STAGING_MAX_AGE_MS
-            stagingDir.listFiles()?.forEach { file ->
-                if (file.lastModified() < cutoffMs) {
-                    if (file.isDirectory) file.deleteRecursively() else file.delete()
+    override fun onDestroy() {
+        if (isFinishing) {
+            val appCacheDir = applicationContext.cacheDir
+            Thread({
+                runCatching {
+                    if (RustCoreBridge.isRunning) {
+                        RustCoreBridge.clearCache()
+                    }
                 }
+                TvTempCacheCleaner.clearTemporaryCacheDirs(cacheDir = appCacheDir)
+            }, "tv-cache-cleanup").apply {
+                isDaemon = true
+                start()
             }
         }
+        super.onDestroy()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -177,6 +196,5 @@ class TvMainActivity : ComponentActivity() {
         private const val KEY_VLC_TITLE = "pending_vlc_title"
         private const val KEY_VLC_FILENAME = "pending_vlc_filename"
         private const val KEY_VLC_DURATION_MS = "pending_vlc_duration_ms"
-        private const val UPLOAD_STAGING_MAX_AGE_MS = 60L * 60L * 1000L
     }
 }

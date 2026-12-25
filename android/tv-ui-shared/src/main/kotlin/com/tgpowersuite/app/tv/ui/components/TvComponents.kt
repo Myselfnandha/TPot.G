@@ -130,7 +130,11 @@ suspend fun requestFocusWithRetry(
     repeat(attempts) { attempt ->
         withFrameNanos { }
         if (attempt > 0) delay(delayMs)
-        if (runCatching { requester.requestFocus() }.isSuccess) return true
+        val ok = runCatching {
+            val res: Any? = requester.requestFocus()
+            res != false
+        }.getOrDefault(false)
+        if (ok) return true
     }
     return false
 }
@@ -170,8 +174,8 @@ class TvLastFocusHolder {
     fun restore(): Boolean {
         val req = lastRequester ?: return false
         return runCatching {
-            req.requestFocus()
-            true
+            val res: Any? = req.requestFocus()
+            res != false
         }.getOrDefault(false)
     }
 }
@@ -850,15 +854,38 @@ private fun TvHeaderNavTab(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onFocused: (() -> Unit)? = null,
 ) {
     val p = LocalTPotPalette.current
     val haptic = LocalHapticFeedback.current
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
     val pressed by interactionSource.collectIsPressedAsState()
+    LaunchedEffect(focused) {
+        if (focused && !selected) {
+            onFocused?.invoke()
+        }
+    }
     val contentColor by animateColorAsState(
-        targetValue = if (selected) p.accent else p.textSecondary,
+        targetValue = when {
+            selected -> p.accentBright
+            focused -> p.textPrimary
+            else -> p.textSecondary
+        },
         label = "tvHeaderTabContent",
+    )
+    val bgColor by animateColorAsState(
+        targetValue = when {
+            pressed -> p.accentDim.copy(alpha = 0.45f)
+            focused -> p.accent.copy(alpha = 0.14f)
+            selected -> p.accent.copy(alpha = 0.08f)
+            else -> Color.Transparent
+        },
+        label = "tvHeaderTabBg",
+    )
+    val underlineWidth by animateDpAsState(
+        targetValue = if (selected) 28.dp else 0.dp,
+        label = "tvHeaderTabUnderline",
     )
     val shape = RoundedCornerShape(10.dp)
     Box(
@@ -867,11 +894,13 @@ private fun TvHeaderNavTab(
                 focused = focused,
                 pressed = pressed,
                 shape = shape,
-                scaleFactor = TvTokens.FocusScale,
-                glowAlpha = 0.16f,
+                scaleFactor = 1.03f,
+                borderWidth = 2.dp,
+                focusedBorderColor = p.accentBright,
+                applyBackgroundTint = false,
             )
             .clip(shape)
-            .background(if (pressed) p.bgSurfaceAlt.copy(alpha = 0.7f) else Color.Transparent)
+            .background(bgColor)
             .pointerHoverIcon(PointerIcon.Hand)
             .clickable(
                 interactionSource = interactionSource,
@@ -881,12 +910,12 @@ private fun TvHeaderNavTab(
                     onClick()
                 },
             )
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = 16.dp, vertical = 7.dp),
         contentAlignment = Alignment.Center,
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -902,17 +931,17 @@ private fun TvHeaderNavTab(
                     text = label,
                     color = contentColor,
                     fontSize = 13.sp,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                    fontWeight = if (selected || focused) FontWeight.Bold else FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
             Box(
                 modifier = Modifier
-                    .width(if (selected) 28.dp else 0.dp)
+                    .width(underlineWidth)
                     .height(2.5.dp)
                     .clip(RoundedCornerShape(999.dp))
-                    .background(if (selected) p.accent else Color.Transparent),
+                    .background(if (selected) p.accentBright else Color.Transparent),
             )
         }
     }
@@ -1318,9 +1347,9 @@ fun TvTopHeader(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 12.dp, end = 12.dp, bottom = 6.dp)
+                        .padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 8.dp)
                         .focusGroup(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     TvNavTab.entries.forEachIndexed { idx, tab ->
@@ -1329,6 +1358,9 @@ fun TvTopHeader(
                             icon = tab.icon,
                             selected = activeTab == tab,
                             onClick = { onSelectTab(tab) },
+                            onFocused = {
+                                if (activeTab != tab) onSelectTab(tab)
+                            },
                             modifier = Modifier
                                 .weight(1f)
                                 .focusRequester(tabRequesters[idx])
@@ -1375,7 +1407,7 @@ fun TvTopHeader(
 
                     Row(
                         modifier = Modifier.focusGroup(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         TvNavTab.entries.forEachIndexed { idx, tab ->
@@ -1384,6 +1416,9 @@ fun TvTopHeader(
                                 icon = tab.icon,
                                 selected = activeTab == tab,
                                 onClick = { onSelectTab(tab) },
+                                onFocused = {
+                                    if (activeTab != tab) onSelectTab(tab)
+                                },
                                 modifier = Modifier
                                     .focusRequester(tabRequesters[idx])
                                     .then(
@@ -1509,6 +1544,21 @@ fun TvThumbBox(
     }
 }
 
+private fun formatReleaseNotesForDisplay(raw: String): String {
+    val cleaned = raw
+        .lineSequence()
+        .map { line ->
+            line
+                .replace(Regex("""\*\*([^*]+)\*\*"""), "$1")
+                .replace(Regex("""https?://github\.com/\S*/compare/\S+"""), "")
+                .replace(Regex("""^Full Changelog:\s*$""", RegexOption.IGNORE_CASE), "")
+                .trim()
+        }
+        .filter { it.isNotEmpty() }
+        .joinToString("\n")
+    return cleaned.ifBlank { "Bug fixes and improvements." }.take(1200)
+}
+
 @Composable
 fun TvUpdatePromptDialog(
     versionTag: String,
@@ -1522,6 +1572,7 @@ fun TvUpdatePromptDialog(
     val downloadFocus = remember { FocusRequester() }
     val hideFocus = remember { FocusRequester() }
     val isDownloading = downloadPercent != null
+    val formattedNotes = remember(releaseNotes) { formatReleaseNotesForDisplay(releaseNotes) }
     LaunchedEffect(isDownloading) {
         requestFocusWithRetry(if (isDownloading) hideFocus else downloadFocus)
     }
@@ -1569,10 +1620,10 @@ fun TvUpdatePromptDialog(
                         .padding(12.dp),
                 ) {
                     Text(
-                        text = releaseNotes.take(1200),
+                        text = formattedNotes,
                         color = p.textSecondary,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
                     )
                 }
             }

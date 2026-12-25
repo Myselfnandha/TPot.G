@@ -127,6 +127,34 @@ object ExternalPlayerLauncher {
     }
 
     /**
+     * Appends a short-lived single-stream query token (`?st=<token>`) to a local core stream URL,
+     * replacing any process-wide path stream token with `st` so neither the master `X-Core-Token`
+     * nor the process-wide path token is leaked to non-allowlisted or native players.
+     */
+    fun appendStreamToken(streamUrl: String, streamToken: String?): String {
+        val token = streamToken?.trim().orEmpty()
+        if (token.isEmpty()) return streamUrl
+        val uri = Uri.parse(streamUrl)
+        val scheme = uri.scheme?.lowercase(Locale.ROOT)
+        val host = uri.host?.lowercase(Locale.ROOT)
+        if ((scheme != "http" && scheme != "https") || (host != "127.0.0.1" && host != "localhost")) {
+            return streamUrl
+        }
+        val segments = uri.pathSegments
+        val builder = uri.buildUpon()
+        if (segments.size >= 5 && segments[0] == "stream") {
+            builder.path("")
+            segments.forEachIndexed { index, segment ->
+                builder.appendPath(if (index == 1) "st" else segment)
+            }
+        }
+        if (uri.getQueryParameter("st").isNullOrEmpty()) {
+            builder.appendQueryParameter("st", token)
+        }
+        return builder.build().toString()
+    }
+
+    /**
      * Builds an ACTION_VIEW Intent with player-specific resume/result extras, or wraps it in
      * a system chooser when [targetPackage] is null.
      */
@@ -140,6 +168,7 @@ object ExternalPlayerLauncher {
         targetPackage: String? = null,
         chooserTitle: String? = null,
         headers: Map<String, String> = emptyMap(),
+        streamToken: String? = null,
     ): Intent {
         val effectivePkg = targetPackage?.takeIf {
             it.isNotBlank() && isPackageInstalled(context.packageManager, it)
@@ -154,10 +183,11 @@ object ExternalPlayerLauncher {
             // Never broadcast local X-Core-Token to non-allowlisted or chooser apps.
             headers.filterKeys { !it.equals("X-Core-Token", ignoreCase = true) }
         }
+        val effectiveStreamUrl = appendStreamToken(streamUrl, streamToken)
 
         val resolvedMime = resolveMimeType(filename, mimeType)
         val base = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(Uri.parse(streamUrl), resolvedMime)
+            setDataAndType(Uri.parse(effectiveStreamUrl), resolvedMime)
             putExtra("title", title)
             addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
             if (effectiveHeaders.isNotEmpty()) {
@@ -229,6 +259,7 @@ object ExternalPlayerLauncher {
         resumePositionMs: Long = 0L,
         targetPackage: String? = null,
         headers: Map<String, String> = emptyMap(),
+        streamToken: String? = null,
     ): Result<Unit> {
         StreamingForegroundService.startStreamingSession(
             context = context,
@@ -245,6 +276,7 @@ object ExternalPlayerLauncher {
             resumePositionMs = resumePositionMs,
             targetPackage = targetPackage,
             headers = headers,
+            streamToken = streamToken,
         )
 
         return try {
@@ -261,6 +293,7 @@ object ExternalPlayerLauncher {
                     resumePositionMs = resumePositionMs,
                     targetPackage = null,
                     headers = headers,
+                    streamToken = streamToken,
                 )
                 try {
                     launcher.launch(fallback)

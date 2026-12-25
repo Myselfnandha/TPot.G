@@ -12,6 +12,7 @@ import androidx.compose.ui.platform.LocalContext
 import com.tgpowersuite.app.TgPowerApp
 import com.tgpowersuite.app.core.AppUpdater
 import com.tgpowersuite.app.core.TelemetryClient
+import com.tgpowersuite.app.tv.ui.TvTempCacheCleaner
 import com.tgpowersuite.app.tv.ui.models.TvUpdateState
 import com.tgpowersuite.app.tv.ui.theme.TPotThemeMode
 import com.tgpowersuite.app.ui.MainSessionViewModel
@@ -40,6 +41,21 @@ fun TvSettingsScreen(
     val tvPrefs = remember { context.getSharedPreferences("tv_ui_prefs", Context.MODE_PRIVATE) }
     var useVlc by remember { mutableStateOf(creds.preferredPlayerPackage != null) }
     var playerEngine by remember { mutableStateOf(creds.tvPlayerEngine) }
+    var lastBuiltInPlayerEngine by remember {
+        mutableStateOf(
+            when (val cur = creds.tvPlayerEngine) {
+                com.tgpowersuite.app.data.CredentialStore.TV_ENGINE_EXOPLAYER,
+                com.tgpowersuite.app.data.CredentialStore.TV_ENGINE_LIBMPV -> cur
+                else -> tvPrefs.getString(
+                    "last_built_in_player_engine",
+                    com.tgpowersuite.app.data.CredentialStore.TV_ENGINE_EXOPLAYER,
+                )?.takeIf {
+                    it == com.tgpowersuite.app.data.CredentialStore.TV_ENGINE_EXOPLAYER ||
+                        it == com.tgpowersuite.app.data.CredentialStore.TV_ENGINE_LIBMPV
+                } ?: com.tgpowersuite.app.data.CredentialStore.TV_ENGINE_EXOPLAYER
+            },
+        )
+    }
     var decoderMode by remember { mutableStateOf(creds.tvDecoderMode) }
     var subtitleSizeSp by remember { mutableStateOf(creds.tvSubtitleSizeSp) }
     var diagStatus by remember { mutableStateOf("Ready") }
@@ -159,11 +175,9 @@ fun TvSettingsScreen(
         initialAudioLang = tvPrefs.getString("audio_lang", "Tamil -> English -> Regional -> File's default") ?: "Tamil -> English -> Regional -> File's default",
         initialSubtitleLang = tvPrefs.getString("subtitle_lang", "English -> Tamil -> Hindi -> Any (Default)") ?: "English -> Tamil -> Hindi -> Any (Default)",
         initialMultiAccount = tvPrefs.getBoolean("multi_account", true),
-        initialSaveCompleted = tvPrefs.getBoolean("save_completed", false),
         onAudioLangChange = { tvPrefs.edit().putString("audio_lang", it).apply() },
         onSubtitleLangChange = { tvPrefs.edit().putString("subtitle_lang", it).apply() },
         onMultiAccountChange = { tvPrefs.edit().putBoolean("multi_account", it).apply() },
-        onSaveCompletedChange = { tvPrefs.edit().putBoolean("save_completed", it).apply() },
         appVersion = AppUpdater.currentVersionName(),
         autoUpdateEnabled = autoUpdateEnabled,
         minorUpdatesEnabled = minorUpdatesEnabled,
@@ -241,17 +255,55 @@ fun TvSettingsScreen(
             creds.preferredPlayerPackage = if (vlc) "org.videolan.vlc" else null
         },
         playerEngine = playerEngine,
+        initialBuiltInPlayerEngine = lastBuiltInPlayerEngine,
         decoderMode = decoderMode,
         subtitleSizeSp = subtitleSizeSp,
         onSelectPlayerEngine = { engine ->
             playerEngine = engine
             creds.tvPlayerEngine = engine
             val isExt = engine == com.tgpowersuite.app.data.CredentialStore.TV_ENGINE_EXTERNAL
+            if (!isExt && (engine == com.tgpowersuite.app.data.CredentialStore.TV_ENGINE_EXOPLAYER ||
+                    engine == com.tgpowersuite.app.data.CredentialStore.TV_ENGINE_LIBMPV)
+            ) {
+                lastBuiltInPlayerEngine = engine
+                tvPrefs.edit().putString("last_built_in_player_engine", engine).apply()
+            }
             useVlc = isExt
             creds.preferredPlayerPackage = if (isExt) {
                 com.tgpowersuite.app.service.ExternalPlayerLauncher.findPreferredMpvPackage(context)
                     ?: "org.videolan.vlc"
             } else null
+        },
+        onSelectBuiltInPlayerEngine = { engine ->
+            lastBuiltInPlayerEngine = engine
+            tvPrefs.edit().putString("last_built_in_player_engine", engine).apply()
+            val isExt = useVlc || playerEngine == com.tgpowersuite.app.data.CredentialStore.TV_ENGINE_EXTERNAL
+            if (!isExt) {
+                playerEngine = engine
+                creds.tvPlayerEngine = engine
+            }
+        },
+        onToggleExternalPlayer = { enabled ->
+            if (enabled) {
+                if (playerEngine == com.tgpowersuite.app.data.CredentialStore.TV_ENGINE_EXOPLAYER ||
+                    playerEngine == com.tgpowersuite.app.data.CredentialStore.TV_ENGINE_LIBMPV
+                ) {
+                    lastBuiltInPlayerEngine = playerEngine
+                    tvPrefs.edit().putString("last_built_in_player_engine", playerEngine).apply()
+                }
+                playerEngine = com.tgpowersuite.app.data.CredentialStore.TV_ENGINE_EXTERNAL
+                creds.tvPlayerEngine = com.tgpowersuite.app.data.CredentialStore.TV_ENGINE_EXTERNAL
+                useVlc = true
+                creds.preferredPlayerPackage =
+                    com.tgpowersuite.app.service.ExternalPlayerLauncher.findPreferredMpvPackage(context)
+                        ?: "org.videolan.vlc"
+            } else {
+                val restoreEngine = lastBuiltInPlayerEngine
+                playerEngine = restoreEngine
+                creds.tvPlayerEngine = restoreEngine
+                useVlc = false
+                creds.preferredPlayerPackage = null
+            }
         },
         onSelectDecoderMode = { mode ->
             decoderMode = mode
@@ -285,17 +337,10 @@ fun TvSettingsScreen(
         },
         onClearCache = {
             scope.launch {
-                val cleared = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrNull()
-                        if (api != null) {
-                            api.clearCache()
-                            true
-                        } else {
-                            false
-                        }
-                    }.getOrDefault(false)
-                }
+                val cleared = TvTempCacheCleaner.clearTemporaryCache(
+                    context = context,
+                    ensureCore = true,
+                )
                 Toast.makeText(
                     context,
                     if (cleared) "Stream cache cleared" else "Core unavailable; cache not cleared",

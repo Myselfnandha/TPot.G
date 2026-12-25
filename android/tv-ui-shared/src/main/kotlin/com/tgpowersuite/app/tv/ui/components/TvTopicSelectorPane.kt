@@ -51,6 +51,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -96,11 +97,12 @@ fun TvTopicSelectorPane(
     val allTopicsFocusRequester = remember { FocusRequester() }
     val targetFocusRequester = initialFocusRequester ?: fallbackFocusRequester
     val listState = rememberLazyListState()
+    val lastFocus = LocalTvLastFocus.current
     var didRequestInitialFocus by remember { mutableStateOf(false) }
+    var paneHasFocus by remember { mutableStateOf(false) }
 
     LaunchedEffect(loading, topics.isNotEmpty(), selectedTopic?.id) {
-        if (!didRequestInitialFocus && (!loading || topics.isNotEmpty())) {
-            didRequestInitialFocus = true
+        if (!didRequestInitialFocus && !paneHasFocus && topics.isNotEmpty()) {
             val selectedIndex = if (selectedTopic != null) {
                 topics.indexOfFirst { it.id == selectedTopic.id }
             } else {
@@ -110,16 +112,22 @@ fun TvTopicSelectorPane(
                 runCatching { listState.scrollToItem(selectedIndex + 1) }
             }
             val focused = requestFocusWithRetry(targetFocusRequester)
-            if (!focused) {
+            val ok = if (!focused) {
                 runCatching { listState.scrollToItem(0) }
                 requestFocusWithRetry(allTopicsFocusRequester)
+            } else {
+                true
             }
+            if (ok) didRequestInitialFocus = true
+        } else if (!didRequestInitialFocus && !paneHasFocus && !loading && topics.isEmpty()) {
+            requestFocusWithRetry(allTopicsFocusRequester)
         }
     }
 
     Column(
         modifier = modifier
             .fillMaxSize()
+            .onFocusChanged { paneHasFocus = it.hasFocus }
             .focusGroup(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -130,67 +138,13 @@ fun TvTopicSelectorPane(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (onBackToChats != null) {
-                    val backInteraction = remember { MutableInteractionSource() }
-                    val backFocused by backInteraction.collectIsFocusedAsState()
-                    val backShape = RoundedCornerShape(999.dp)
-                    Row(
-                        modifier = Modifier
-                            .then(if (backFocusRequester != null) Modifier.focusRequester(backFocusRequester) else Modifier)
-                            .onPreviewKeyEvent { ev ->
-                                if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionUp && onFocusHeader != null) {
-                                    onFocusHeader()
-                                    true
-                                } else {
-                                    false
-                                }
-                            }
-                            .tvFocusCard(
-                                focused = backFocused,
-                                shape = backShape,
-                                scaleFactor = TvTokens.FocusScale,
-                                baseBorderWidth = TvTokens.BorderThin,
-                                baseBorderColor = p.borderSubtle,
-                                glowAlpha = 0.18f,
-                            )
-                            .clip(backShape)
-                            .background(p.bgSurfaceAlt)
-                            .pointerHoverIcon(PointerIcon.Hand)
-                            .clickable(
-                                interactionSource = backInteraction,
-                                indication = ripple(color = p.accentBright),
-                                onClick = onBackToChats,
-                            )
-                            .padding(horizontal = 9.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back to chats",
-                            tint = p.textPrimary,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Text(
-                            text = "Chats",
-                            color = p.textPrimary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
-                Text(
-                    text = "Topics (${topics.size})",
-                    color = p.textPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                )
-            }
+            Text(
+                text = "Topics (${topics.size})",
+                color = p.textPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+            )
             Text(
                 text = headerSubtitle,
                 color = p.textMuted,
@@ -254,10 +208,11 @@ fun TvTopicSelectorPane(
                         pinned = false,
                         closed = false,
                         modifier = Modifier
+                            .onFocusChanged { if (it.isFocused) lastFocus?.remember(allTopicsFocusRequester) }
                             .onPreviewKeyEvent { ev ->
                                 if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                                 when {
-                                    ev.key == Key.DirectionUp && onBackToChats == null && onFocusHeader != null -> {
+                                    ev.key == Key.DirectionUp && onFocusHeader != null -> {
                                         onFocusHeader()
                                         true
                                     }
@@ -312,6 +267,7 @@ fun TvTopicSelectorPane(
                             }
                         }
                         val isSelected = selectedTopic?.id == topic.id
+                        val topicRowFocus = remember { FocusRequester() }
                         TvTopicCard(
                             title = topic.title,
                             metaText = meta,
@@ -324,6 +280,8 @@ fun TvTopicSelectorPane(
                             pinned = topic.pinned,
                             closed = topic.closed,
                             modifier = Modifier
+                                .focusRequester(topicRowFocus)
+                                .onFocusChanged { if (it.isFocused) lastFocus?.remember(topicRowFocus) }
                                 .onPreviewKeyEvent { ev ->
                                     if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight && onFocusRight != null) {
                                         onFocusRight()
