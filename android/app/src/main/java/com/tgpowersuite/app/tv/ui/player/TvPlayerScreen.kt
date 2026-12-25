@@ -556,7 +556,7 @@ fun TvPlayerScreen(
     // Auto-hide HUD after 5s when playing
     LaunchedEffect(hudVisible, isPlaying, playbackError, showAudioDialog, showSubtitleDialog, showSpeed, showQuality, hudInteractionTick, isScrubbing) {
         if (hudVisible && isPlaying && playbackError == null && !showAudioDialog && !showSubtitleDialog && !showSpeed && !showQuality && !isScrubbing) {
-            delay(5_000L)
+            delay(2_200L)
             hudVisible = false
         }
     }

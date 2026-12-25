@@ -1,10 +1,18 @@
 package com.tgpowersuite.app.tv.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.StartOffset
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -959,6 +967,7 @@ fun TvAccountBadgePill(
     val initial = account.name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: ""
     Row(
         modifier = modifier
+            .focusProperties { canFocus = false }
             .widthIn(max = if (compact) 160.dp else 210.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(p.bgRoot.copy(alpha = 0.50f))
@@ -1382,11 +1391,7 @@ fun TvTopHeader(
                                 .focusProperties {
                                     left = if (idx > 0) tabRequesters[idx - 1] else FocusRequester.Cancel
                                     right = if (idx < TvNavTab.entries.lastIndex) tabRequesters[idx + 1] else FocusRequester.Cancel
-                                    up = when {
-                                        hasUpdate -> updateFocus
-                                        hasRefresh -> refreshFocus
-                                        else -> FocusRequester.Cancel
-                                    }
+                                    up = FocusRequester.Cancel
                                     down = FocusRequester.Default
                                 },
                         )
@@ -1665,13 +1670,62 @@ fun TvUpdatePromptDialog(
 }
 
 /**
- * Dedicated full-screen MTProto Booting splash shown after login while the Rust engine initializes.
+ * Dedicated full-screen MTProto Booting splash shown after login / session restore
+ * while the Rust engine initializes. GPU-friendly (alpha/scale/translation only).
  */
 @Composable
 fun TvMtprotoBootingScreen(
     statusText: String = "Booting MTProto Engine...",
 ) {
     val p = LocalTPotPalette.current
+
+    var mounted by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { mounted = true }
+    val mountAlpha by animateFloatAsState(
+        targetValue = if (mounted) 1f else 0f,
+        animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
+        label = "bootMountAlpha",
+    )
+
+    val transition = rememberInfiniteTransition(label = "tpotBoot")
+    val iconScale by transition.animateFloat(
+        initialValue = 0.95f,
+        targetValue = 1.05f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "bootIconScale",
+    )
+    val ring1Progress by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1800, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "bootRing1",
+    )
+    val ring2Progress by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1800, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart,
+            initialStartOffset = StartOffset(900),
+        ),
+        label = "bootRing2",
+    )
+    val barProgress by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1250, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "bootBar",
+    )
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1685,25 +1739,159 @@ fun TvMtprotoBootingScreen(
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(18.dp),
             modifier = Modifier
-                .clip(RoundedCornerShape(12.dp))
-                .background(p.bgSurface.copy(alpha = 0.86f))
-                .border(1.dp, p.borderSubtle, RoundedCornerShape(12.dp))
-                .padding(horizontal = 42.dp, vertical = 32.dp),
+                .graphicsLayer { alpha = mountAlpha }
+                .padding(horizontal = 32.dp),
         ) {
-            TvBrandLogo()
+            Box(
+                modifier = Modifier.size(132.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                // Soft ambient radial halo (pure alpha/scale, no blur shader)
+                Box(
+                    modifier = Modifier
+                        .size(104.dp)
+                        .graphicsLayer {
+                            val haloScale = 0.94f + (iconScale - 0.95f) * 1.8f
+                            scaleX = haloScale
+                            scaleY = haloScale
+                            alpha = 0.14f + (iconScale - 0.95f) * 0.8f
+                        }
+                        .clip(CircleShape)
+                        .background(
+                            Brush.radialGradient(
+                                colors = listOf(p.accentBright, p.accent.copy(alpha = 0.18f), Color.Transparent),
+                            ),
+                        ),
+                )
+
+                // Expanding pulse ring 1
+                Box(
+                    modifier = Modifier
+                        .size(72.dp)
+                        .graphicsLayer {
+                            val s = 0.95f + ring1Progress * 0.85f
+                            scaleX = s
+                            scaleY = s
+                            alpha = (1f - ring1Progress) * 0.52f
+                        }
+                        .border(1.5.dp, p.accent, RoundedCornerShape(24.dp)),
+                )
+
+                // Expanding pulse ring 2 (staggered)
+                Box(
+                    modifier = Modifier
+                        .size(72.dp)
+                        .graphicsLayer {
+                            val s = 0.95f + ring2Progress * 0.85f
+                            scaleX = s
+                            scaleY = s
+                            alpha = (1f - ring2Progress) * 0.40f
+                        }
+                        .border(1.2.dp, p.accentBright, RoundedCornerShape(24.dp)),
+                )
+
+                // Breathing TPot.G icon badge
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .graphicsLayer {
+                            scaleX = iconScale
+                            scaleY = iconScale
+                        }
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(p.accent, p.accentBright),
+                            ),
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = p.accentBright.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(20.dp),
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Send,
+                        contentDescription = "TPot.G",
+                        tint = p.onAccent,
+                        modifier = Modifier
+                            .size(32.dp)
+                            .rotate(-12f),
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "TPot.G",
+                    color = p.textPrimary,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.4.sp,
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(p.accent.copy(alpha = 0.12f))
+                        .border(1.dp, p.accent.copy(alpha = 0.40f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = "PRO",
+                        color = p.accent,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
             Text(
                 text = statusText,
                 color = p.textSecondary,
                 fontSize = 13.sp,
                 fontFamily = FontFamily.Monospace,
             )
-            androidx.compose.material3.LinearProgressIndicator(
-                modifier = Modifier.width(240.dp).height(4.dp).clip(RoundedCornerShape(999.dp)),
-                color = p.accent,
-                trackColor = p.bgSurfaceAlt,
-            )
+
+            Spacer(Modifier.height(18.dp))
+
+            // Sleek thin GPU-translated pulse bar (no bulky spinner clutter)
+            Box(
+                modifier = Modifier
+                    .width(200.dp)
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(p.bgSurfaceAlt),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(76.dp)
+                        .height(3.dp)
+                        .graphicsLayer {
+                            translationX = (-76f + barProgress * 276f) * density
+                        }
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    p.accent,
+                                    p.accentBright,
+                                    Color.Transparent,
+                                ),
+                            ),
+                        ),
+                )
+            }
         }
     }
 }

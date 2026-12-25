@@ -52,7 +52,7 @@ class ExoPlayerEngine(
     private var pendingStartPosMs: Long = 0L
     private var currentDecoderMode: DecoderMode = DecoderMode.HW_PLUS
     private var currentSpeed: Float = 1.0f
-    private var currentAspect: AspectRatioMode = AspectRatioMode.FIT
+    private var currentAspect: AspectRatioMode = AspectRatioMode.ORIGINAL
     private var lastUrl: String = ""
     private var lastToken: String? = null
     private var isReleased = false

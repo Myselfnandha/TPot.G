@@ -42,7 +42,7 @@ class LibMpvEngine(
     private var pendingLoad: PendingLoad? = null
     private var currentDecoderMode: DecoderMode = DecoderMode.HW_PLUS
     private var currentSpeed: Float = 1.0f
-    private var currentAspect: AspectRatioMode = AspectRatioMode.FIT
+    private var currentAspect: AspectRatioMode = AspectRatioMode.ORIGINAL
     private var currentSubSizeSp: Int = CredentialStore.DEFAULT_TV_SUBTITLE_SIZE_SP
     private var currentSubColorHex: String = "#F1FAF6"
     private var currentSubBgHex: String = "#80081012"

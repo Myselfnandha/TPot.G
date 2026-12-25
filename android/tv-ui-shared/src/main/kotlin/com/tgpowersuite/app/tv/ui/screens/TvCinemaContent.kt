@@ -694,6 +694,17 @@ fun TvCinemaContent(
                                         modifier = Modifier
                                             .then(if (idx == 0) Modifier.focusRequester(dockCategoryFocus) else Modifier)
                                             .then(if (active) Modifier.focusRequester(activeDockCategoryFocus) else Modifier)
+                                            .onPreviewKeyEvent { ev ->
+                                                if (ev.type == KeyEventType.KeyDown &&
+                                                    ev.key == Key.DirectionRight &&
+                                                    idx == dockCategoryPills.lastIndex &&
+                                                    selectedChatId != null
+                                                ) {
+                                                    focusGridFromDock()
+                                                } else {
+                                                    false
+                                                }
+                                            }
                                             .tvFocusCard(
                                                 focused = pillFocused,
                                                 pressed = pillPressed,
@@ -773,6 +784,9 @@ fun TvCinemaContent(
                                         textStyle = TextStyle(color = p.textPrimary, fontSize = 13.sp),
                                         cursorColor = p.accent,
                                         onFocusStateChange = { dockSearchFocused = it },
+                                        onRightOut = {
+                                            if (selectedChatId != null) focusGridFromDock() else false
+                                        },
                                     )
                                 }
                                 if (dockSearch.isNotEmpty()) {
@@ -2105,6 +2119,7 @@ private fun TvGatedSearchField(
     modifier: Modifier = Modifier,
     onFocusStateChange: (Boolean) -> Unit = {},
     onLeftOut: (() -> Boolean)? = null,
+    onRightOut: (() -> Boolean)? = null,
     onDownOut: (() -> Boolean)? = null,
 ) {
     val focusManager = LocalFocusManager.current
@@ -2183,8 +2198,12 @@ private fun TvGatedSearchField(
                     }
                     Key.DirectionRight -> {
                         if (!isEditing) {
-                            focusManager.moveFocus(FocusDirection.Right)
-                            true
+                            if (onRightOut != null) {
+                                onRightOut()
+                            } else {
+                                focusManager.moveFocus(FocusDirection.Right)
+                                true
+                            }
                         } else {
                             false
                         }

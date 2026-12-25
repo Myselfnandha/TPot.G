@@ -47,13 +47,15 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
     private lateinit var topBar: View
     private lateinit var bottomBar: View
     private lateinit var playerTitle: TextView
-    private lateinit var badgeResolution: TextView
-    private lateinit var badgeDecoder: TextView
-    private lateinit var badgeEngine: TextView
+    private lateinit var btnBack: TextView
+    private lateinit var seekbarFocusFrame: View
+    private lateinit var seekHint: TextView
     private lateinit var tvPosition: TextView
     private lateinit var tvDuration: TextView
     private lateinit var seekBar: SeekBar
+    private lateinit var btnRew10: TextView
     private lateinit var btnPlayPause: TextView
+    private lateinit var btnFwd10: TextView
     private lateinit var btnAudioTracks: TextView
     private lateinit var btnSubTracks: TextView
     private lateinit var btnDecoder: TextView
@@ -73,7 +75,7 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
     private var currentDurationMs: Long = 0L
 
     private var currentDecoder: DecoderMode = DecoderMode.HW_PLUS
-    private var currentAspect: AspectRatioMode = AspectRatioMode.FIT
+    private var currentAspect: AspectRatioMode = AspectRatioMode.ORIGINAL
     private var currentSpeed: Float = 1.0f
     private var currentSubSizeSp: Int = CredentialStore.DEFAULT_TV_SUBTITLE_SIZE_SP
     private var currentSubColorHex: String = "#F1FAF6"
@@ -113,7 +115,7 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
 
         currentDecoder = DecoderMode.fromPref(credentialStore.tvDecoderMode)
         currentSubSizeSp = credentialStore.tvSubtitleSizeSp
-        currentAspect = AspectRatioMode.fromPref(resumePrefs.getString(KEY_ASPECT_RATIO, "fit"))
+        currentAspect = AspectRatioMode.fromPref(resumePrefs.getString(KEY_ASPECT_RATIO, "original"))
         currentSpeed = resumePrefs.getFloat(KEY_PLAYBACK_SPEED, 1.0f).coerceIn(0.5f, 2.0f)
         currentSubColorHex = resumePrefs.getString(KEY_SUB_COLOR, "#F1FAF6") ?: "#F1FAF6"
         currentSubBgHex = resumePrefs.getString(KEY_SUB_BG, "#80081012") ?: "#80081012"
@@ -182,7 +184,6 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
         isSeekBarTracking = false
         hasAttemptedFallback = false
         playerTitle.text = mediaTitle.ifBlank { "Playing" }
-        badgeResolution.visibility = View.GONE
         seekBar.progress = 0
         seekBar.secondaryProgress = 0
         tvPosition.text = StreamAuthHeaders.formatDurationMs(startPosMs)
@@ -221,13 +222,15 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
         topBar = controlsRoot.findViewById(R.id.top_bar)
         bottomBar = controlsRoot.findViewById(R.id.bottom_bar)
         playerTitle = controlsRoot.findViewById(R.id.player_title)
-        badgeResolution = controlsRoot.findViewById(R.id.badge_resolution)
-        badgeDecoder = controlsRoot.findViewById(R.id.badge_decoder)
-        badgeEngine = controlsRoot.findViewById(R.id.badge_engine)
+        btnBack = controlsRoot.findViewById(R.id.btn_back)
+        seekbarFocusFrame = controlsRoot.findViewById(R.id.seekbar_focus_frame)
+        seekHint = controlsRoot.findViewById(R.id.seek_hint)
         tvPosition = controlsRoot.findViewById(R.id.tv_position)
         tvDuration = controlsRoot.findViewById(R.id.tv_duration)
         seekBar = controlsRoot.findViewById(R.id.player_seekbar)
+        btnRew10 = controlsRoot.findViewById(R.id.btn_rew_10)
         btnPlayPause = controlsRoot.findViewById(R.id.btn_play_pause)
+        btnFwd10 = controlsRoot.findViewById(R.id.btn_fwd_10)
         btnAudioTracks = controlsRoot.findViewById(R.id.btn_audio_tracks)
         btnSubTracks = controlsRoot.findViewById(R.id.btn_sub_tracks)
         btnDecoder = controlsRoot.findViewById(R.id.btn_decoder)
@@ -239,10 +242,41 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
     }
 
     private fun setupListeners() {
+        btnBack.setOnClickListener {
+            finishWithResult()
+        }
+
+        btnRew10.setOnClickListener {
+            performSeekBy(-SEEK_STEP_SHORT_MS)
+        }
+
+        btnFwd10.setOnClickListener {
+            performSeekBy(SEEK_STEP_SHORT_MS)
+        }
+
         btnPlayPause.setOnClickListener {
             engine?.togglePlayPause()
             updatePlayPauseLabel()
             resetAutoHide()
+        }
+
+        listOf(
+            btnBack, btnRew10, btnPlayPause, btnFwd10,
+            btnAudioTracks, btnSubTracks, btnDecoder, btnSpeed,
+            btnAspect, btnSubStyle, btnEngineSwitch, btnExternal
+        ).forEach { pill ->
+            pill.setOnFocusChangeListener { v, hasFocus ->
+                val targetScale = if (hasFocus) 1.04f else 1.0f
+                v.translationZ = if (hasFocus) 4f else 0f
+                v.animate().scaleX(targetScale).scaleY(targetScale).setDuration(120L).start()
+            }
+        }
+
+        seekBar.setOnFocusChangeListener { _, hasFocus ->
+            val active = hasFocus || isSeekBarTracking
+            seekbarFocusFrame.isActivated = active
+            seekHint.visibility = if (active) View.VISIBLE else View.INVISIBLE
+            if (hasFocus) resetAutoHide()
         }
 
         btnAudioTracks.setOnClickListener { showAudioPicker() }
@@ -290,11 +324,16 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
 
             override fun onStartTrackingTouch(sb: SeekBar?) {
                 isSeekBarTracking = true
+                seekbarFocusFrame.isActivated = true
+                seekHint.visibility = View.VISIBLE
                 handler.removeCallbacks(hideControlsRunnable)
             }
 
             override fun onStopTrackingTouch(sb: SeekBar?) {
                 isSeekBarTracking = false
+                val active = seekBar.hasFocus()
+                seekbarFocusFrame.isActivated = active
+                seekHint.visibility = if (active) View.VISIBLE else View.INVISIBLE
                 if (sb != null && currentDurationMs > 0L) {
                     val target = (currentDurationMs * sb.progress) / 1000L
                     engine?.seekTo(target)
@@ -360,7 +399,6 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
         newEngine.setAspectRatio(currentAspect)
         newEngine.setSubtitleStyle(currentSubSizeSp, currentSubColorHex, currentSubBgHex)
 
-        badgeEngine.text = newEngine.engineBadge
         btnEngineSwitch.text = if (engineType == CredentialStore.TV_ENGINE_LIBMPV) "Use Exo" else "Use mpv"
         engineStartElapsedMs = SystemClock.elapsedRealtime()
         firstFrameLogged = false
@@ -424,8 +462,7 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
     }
 
     override fun onVideoSizeChanged(width: Int, height: Int) {
-        badgeResolution.text = "${width}×$height"
-        badgeResolution.visibility = View.VISIBLE
+        // Resolution badge removed from top bar for cleaner HUD
     }
 
     override fun onFirstFrameRendered() {
@@ -479,7 +516,6 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
     }
 
     private fun updateControlLabels() {
-        badgeDecoder.text = currentDecoder.label
         btnDecoder.text = currentDecoder.label
         btnSpeed.text = formatSpeed(currentSpeed)
         btnAspect.text = currentAspect.label
@@ -927,7 +963,7 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
                         resetAutoHide()
                         return true
                     }
-                    if (controlsVisible && errorContainer.visibility != View.VISIBLE) {
+                    if (controlsVisible && errorContainer.visibility != View.VISIBLE && engine?.isPlaying() == true) {
                         hideControls()
                         return true
                     }
@@ -1012,7 +1048,7 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
         private const val KEY_SUB_COLOR = "subtitle_color"
         private const val KEY_SUB_BG = "subtitle_bg"
 
-        private const val AUTO_HIDE_DELAY_MS = 4500L
+        private const val AUTO_HIDE_DELAY_MS = 2200L
         private const val SEEK_STEP_SHORT_MS = 10_000L
         private const val SEEK_STEP_LONG_MS = 30_000L
         private const val SEEK_DEBOUNCE_MS = 260L

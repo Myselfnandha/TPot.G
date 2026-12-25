@@ -820,7 +820,7 @@ fun TvAppShell(
             }
 
             if (shouldUseFixedCanvas) {
-                TvFixedCanvas(overscanPadding = 24.dp) {
+                TvFixedCanvas(overscanPadding = 0.dp) {
                     renderContent()
                 }
             } else {

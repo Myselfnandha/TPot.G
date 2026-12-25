@@ -2,9 +2,9 @@
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:state_focused="true">
         <shape android:shape="rectangle">
-            <solid android:color="@color/mpv_nova_accent_dim" />
+            <solid android:color="@color/mpv_nova_focus_fill" />
             <stroke
-                android:width="3dp"
+                android:width="2dp"
                 android:color="@color/mpv_nova_accent_bright" />
             <corners android:radius="12dp" />
         </shape>
@@ -13,7 +13,7 @@
         <shape android:shape="rectangle">
             <solid android:color="@color/mpv_nova_bg_surface_alt" />
             <stroke
-                android:width="2dp"
+                android:width="1.5dp"
                 android:color="@color/mpv_nova_accent" />
             <corners android:radius="12dp" />
         </shape>
@@ -22,14 +22,14 @@
         <shape android:shape="rectangle">
             <solid android:color="@color/mpv_nova_accent_dim" />
             <stroke
-                android:width="2.5dp"
+                android:width="2dp"
                 android:color="@color/mpv_nova_text_primary" />
             <corners android:radius="12dp" />
         </shape>
     </item>
     <item>
         <shape android:shape="rectangle">
-            <solid android:color="@color/mpv_nova_bg_surface" />
+            <solid android:color="@color/mpv_nova_glass_bg" />
             <stroke
                 android:width="1dp"
                 android:color="@color/mpv_nova_border_subtle" />

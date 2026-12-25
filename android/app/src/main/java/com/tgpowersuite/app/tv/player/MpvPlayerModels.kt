@@ -50,11 +50,12 @@ enum class AspectRatioMode(val prefValue: String, val label: String, val detail:
 
     companion object {
         fun fromPref(raw: String?): AspectRatioMode = when (raw?.trim()?.lowercase()) {
+            "fit" -> FIT
             "fill" -> FILL
             "16:9" -> RATIO_16_9
             "4:3" -> RATIO_4_3
             "original" -> ORIGINAL
-            else -> FIT
+            else -> ORIGINAL
         }
     }
 }
