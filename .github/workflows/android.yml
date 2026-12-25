@@ -87,7 +87,7 @@ jobs:
       - working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew :app:testPhoneDebugUnitTest --parallel --max-workers=4 --build-cache --configuration-cache --no-daemon -Dorg.gradle.jvmargs="-Xmx4g -XX:+UseParallelGC -Dcom.android.tools.r8.threadCount=4"
+          ./gradlew :app:testPhoneDebugUnitTest :app:testTvDebugUnitTest --parallel --max-workers=4 --build-cache --configuration-cache --no-daemon -Dorg.gradle.jvmargs="-Xmx4g -XX:+UseParallelGC -Dcom.android.tools.r8.threadCount=4"
 
   resolve-version:
     name: Resolve Android Version
@@ -272,7 +272,7 @@ jobs:
           VER="${{ needs.resolve-version.outputs.ver }}"
           VC="${{ needs.resolve-version.outputs.version_code }}"
           FAST_FLAG=""
-          if [[ "${GITHUB_REF}" != refs/tags/* ]]; then
+          if [[ "${GITHUB_REF}" != refs/tags/* && "${GITHUB_REF}" != "refs/heads/main" ]]; then
             FAST_FLAG="-PTPOT_FAST_RELEASE=true"
           fi
           ./gradlew :app:${{ matrix.task }} -PTPOT_ABI=arm64-v8a,armeabi-v7a,x86_64,x86 -PVERSION_CODE=${VC} -PVERSION_NAME="${VER}" ${FAST_FLAG} --parallel --max-workers=4 --build-cache --configuration-cache --no-daemon -Dorg.gradle.jvmargs="-Xmx4g -XX:+UseParallelGC -Dcom.android.tools.r8.threadCount=4"

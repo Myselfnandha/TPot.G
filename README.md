@@ -1,8 +1,8 @@
 # TPot.G
 
-[![CI](https://github.com/Myselfnandha/TPot.G/actions/workflows/ci.yml/badge.svg)](https://github.com/Myselfnandha/TPot.G/actions/workflows/ci.yml)
-[![Release](https://github.com/Myselfnandha/TPot.G/actions/workflows/release.yml/badge.svg)](https://github.com/Myselfnandha/TPot.G/actions/workflows/release.yml)
-[![Android APK](https://github.com/Myselfnandha/TPot.G/actions/workflows/android-apk.yml/badge.svg)](https://github.com/Myselfnandha/TPot.G/actions/workflows/android-apk.yml)
+[![Checks](https://github.com/Myselfnandha/TPot.G/actions/workflows/checks.yml/badge.svg)](https://github.com/Myselfnandha/TPot.G/actions/workflows/checks.yml)
+[![Desktop Release](https://github.com/Myselfnandha/TPot.G/actions/workflows/desktop.yml/badge.svg)](https://github.com/Myselfnandha/TPot.G/actions/workflows/desktop.yml)
+[![Android](https://github.com/Myselfnandha/TPot.G/actions/workflows/android.yml/badge.svg)](https://github.com/Myselfnandha/TPot.G/actions/workflows/android.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 **TPot.G** is a local-first, zero-configuration Telegram media streaming, high-throughput transfer, and cinema suite. It pairs a **Rust MTProto streaming core** (`tg-rust-core`) with a **Python FastAPI/Telethon backend**, a **React 19 + TypeScript web/desktop UI**, and **native Android Phone & Android TV (Leanback) clients**.
@@ -120,8 +120,8 @@ Download the latest release for your platform from [GitHub Releases](https://git
 | **macOS** | `x86_64`, `arm64` | `TPot.G-<version>-macos-<arch>.dmg` |
 | **Windows** (Installer) | `x86_64` | `TPot.G-<version>-windows-x86_64-setup.exe` |
 | **Windows** (Portable) | `x86_64` | `TPot.G-<version>-windows-x86_64-portable.zip` |
-| **Android Phone** | `arm64-v8a` | `TPot.G-<version>-android-phone-arm64-v8a.apk` |
-| **Android TV (Leanback)** | `arm64-v8a` | `TPot.G-<version>-android-tv-arm64-v8a.apk` |
+| **Android Phone** | `universal` (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`) | `TPot.G-<version>-android-phone-universal.apk` |
+| **Android TV (Leanback)** | `universal` (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`) | `TPot.G-<version>-android-tv-universal.apk` |
 
 Every release includes `SHA256SUMS.txt` for checksum verification.
 
@@ -279,7 +279,7 @@ cd ..
 ### 6. Updates & Supply Chain
 
 - Desktop/server auto-updates (`POST /api/system/update/install`) verify downloaded artifacts against `SHA256SUMS.txt` with **fail-closed** enforcement before launching platform installers.
-- Official release binaries, APKs, and `SHA256SUMS.txt` are published exclusively via [GitHub Actions](.github/workflows/release.yml) on [GitHub Releases](https://github.com/Myselfnandha/TPot.G/releases), and container images are published to `ghcr.io/myselfnandha/tpot.g:latest`.
+- Official release binaries, APKs, and `SHA256SUMS.txt` are published exclusively via GitHub Actions ([desktop.yml](.github/workflows/desktop.yml), [android.yml](.github/workflows/android.yml)) on [GitHub Releases](https://github.com/Myselfnandha/TPot.G/releases), and container images are published to `ghcr.io/myselfnandha/tpot.g:latest`.
 
 ### 7. Reporting a Vulnerability
 

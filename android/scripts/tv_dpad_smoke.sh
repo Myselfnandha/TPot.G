@@ -133,10 +133,19 @@ BASE_MD5="$(cat "$TMPDIR/baseline.md5")"
 RIGHT_MD5="$(cat "$TMPDIR/dpad_right.md5")"
 DOWN_MD5="$(cat "$TMPDIR/dpad_down.md5")"
 
-if [[ "$BASE_MD5" != "$RIGHT_MD5" || "$BASE_MD5" != "$DOWN_MD5" ]]; then
-  echo "PASS: D-pad navigation produced a visible screen change."
+FAILED=0
+if [[ "$BASE_MD5" == "$RIGHT_MD5" ]]; then
+  echo "FAIL: KEYCODE_DPAD_RIGHT produced no screen change (md5=$RIGHT_MD5)." >&2
+  FAILED=1
+fi
+if [[ "$RIGHT_MD5" == "$DOWN_MD5" ]]; then
+  echo "FAIL: KEYCODE_DPAD_DOWN produced no screen change (md5=$DOWN_MD5)." >&2
+  FAILED=1
+fi
+
+if [[ "$FAILED" -eq 0 ]]; then
+  echo "PASS: All tested D-pad keys produced visible screen changes."
   exit 0
 fi
 
-echo "FAIL: All screenshots are pixel-identical (md5=$BASE_MD5). D-pad focus did not visibly move." >&2
 exit 1
