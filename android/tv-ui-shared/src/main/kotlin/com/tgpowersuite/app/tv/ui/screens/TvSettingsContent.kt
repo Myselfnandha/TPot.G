@@ -253,8 +253,9 @@ fun TvSettingsContent(
     var saveCompletedVideos by remember(initialSaveCompleted) { mutableStateOf(initialSaveCompleted) }
     var lanUrl by remember(initialLanUrl) { mutableStateOf(initialLanUrl) }
     var lanToken by remember(initialLanToken) { mutableStateOf(initialLanToken) }
-    var pairingCode by remember { mutableStateOf<String?>(null) }
-    var bufferingPreset by remember { mutableStateOf("Balanced (16 MB)") }
+    val logoutFocus = remember { FocusRequester() }
+    val clearCacheFocus = remember { FocusRequester() }
+    val resetPrefsFocus = remember { FocusRequester() }
 
     // Effective update state merges optional TvUpdateState model with flat legacy params.
     val resolvedVersion = updateState?.currentVersion?.takeIf { it.isNotBlank() } ?: appVersion
@@ -613,32 +614,16 @@ fun TvSettingsContent(
                                 }
                                 item {
                                     SettingsGroupCard {
-                                        val presets = listOf(
-                                            "Low latency (8 MB)",
-                                            "Balanced (16 MB)",
-                                            "Aggressive (32 MB)",
-                                        )
                                         SettingsRow(
-                                            title = "Advanced playback",
-                                            description = "Buffering and seek prefetch tuning for built-in and external playback.",
-                                            modifier = Modifier.focusRequester(advancedFocus),
-                                            onClick = {
-                                                activeDrawer = TvSettingsDrawerSpec(
-                                                    title = "Advanced playback",
-                                                    returnFocus = advancedFocus,
-                                                    options = presets.map { preset ->
-                                                        TvDrawerOption(
-                                                            label = preset,
-                                                            selected = bufferingPreset == preset,
-                                                            onSelect = { bufferingPreset = preset },
-                                                        )
-                                                    },
-                                                )
-                                            },
+                                            title = "Adaptive buffering",
+                                            description = "Streaming prefetch and seek cancellation are tuned automatically by the Rust MTProto core.",
+                                            badgeText = "Auto",
+                                            badgeBg = p.accentDim,
+                                            badgeFg = p.accentBright,
                                         ) {
                                             TvSettingsValuePill(
-                                                value = bufferingPreset,
-                                                showChevron = true,
+                                                value = "Adaptive",
+                                                showChevron = false,
                                             )
                                         }
                                     }
@@ -658,7 +643,25 @@ fun TvSettingsContent(
                                             TvSecondaryButton(
                                                 label = "Log Out",
                                                 icon = Icons.AutoMirrored.Rounded.Logout,
-                                                onClick = onLogout,
+                                                modifier = Modifier.focusRequester(logoutFocus),
+                                                onClick = {
+                                                    activeDrawer = TvSettingsDrawerSpec(
+                                                        title = "Log out of this TV?",
+                                                        returnFocus = logoutFocus,
+                                                        options = listOf(
+                                                            TvDrawerOption(
+                                                                label = "Cancel",
+                                                                selected = true,
+                                                                onSelect = {},
+                                                            ),
+                                                            TvDrawerOption(
+                                                                label = "Log Out",
+                                                                selected = false,
+                                                                onSelect = onLogout,
+                                                            ),
+                                                        ),
+                                                    )
+                                                },
                                                 compact = true,
                                                 accentColor = p.danger,
                                             )
@@ -681,25 +684,12 @@ fun TvSettingsContent(
                                         SettingsDivider()
                                         SettingsRow(
                                             title = "Additional accounts",
-                                            description = "Add distinct Telegram accounts for multi-account download pooling.",
+                                            description = "Only the primary authorized account is active on this TV. Additional account login is not yet available on Android TV.",
+                                            badgeText = "Primary only",
+                                            badgeBg = p.bgSurfaceAlt,
+                                            badgeFg = p.textSecondary,
                                         ) {
-                                            Column(
-                                                horizontalAlignment = Alignment.End,
-                                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                                            ) {
-                                                TvSecondaryButton(
-                                                    label = "+ Add account",
-                                                    onClick = {},
-                                                    enabled = false,
-                                                    compact = true,
-                                                    accentColor = p.accentAmber,
-                                                )
-                                                Text(
-                                                    text = "Multi-account login coming soon",
-                                                    color = p.textMuted,
-                                                    fontSize = 12.sp,
-                                                )
-                                            }
+                                            TvSettingsValuePill(value = "1 connected")
                                         }
                                     }
                                 }
@@ -715,7 +705,25 @@ fun TvSettingsContent(
                                             TvSecondaryButton(
                                                 label = "Clear cache",
                                                 icon = Icons.Rounded.Delete,
-                                                onClick = onClearCache,
+                                                modifier = Modifier.focusRequester(clearCacheFocus),
+                                                onClick = {
+                                                    activeDrawer = TvSettingsDrawerSpec(
+                                                        title = "Clear temporary cache?",
+                                                        returnFocus = clearCacheFocus,
+                                                        options = listOf(
+                                                            TvDrawerOption(
+                                                                label = "Cancel",
+                                                                selected = true,
+                                                                onSelect = {},
+                                                            ),
+                                                            TvDrawerOption(
+                                                                label = "Clear cache",
+                                                                selected = false,
+                                                                onSelect = onClearCache,
+                                                            ),
+                                                        ),
+                                                    )
+                                                },
                                                 compact = true,
                                                 accentColor = p.danger,
                                             )
@@ -747,7 +755,7 @@ fun TvSettingsContent(
                                                 verticalArrangement = Arrangement.spacedBy(3.dp),
                                             ) {
                                                 Text(
-                                                    "~/Movies/Telegram_Cinema/",
+                                                    "Android TV offline storage",
                                                     color = p.textPrimary,
                                                     fontSize = 12.sp,
                                                     fontFamily = FontFamily.Monospace,
@@ -799,10 +807,10 @@ fun TvSettingsContent(
                                                     onClick = { onSaveLanConfig(lanUrl.trim(), lanToken.trim()) },
                                                     compact = true,
                                                 )
-                                                TvSecondaryButton(
-                                                    label = pairingCode?.let { "Local preview code: $it" } ?: "Generate local preview code",
-                                                    onClick = { pairingCode = ((100000..999999).random()).toString() },
-                                                    compact = true,
+                                                Text(
+                                                    text = "Applies to LAN sync on your local network.",
+                                                    color = p.textSecondary,
+                                                    fontSize = 12.sp,
                                                 )
                                             }
                                         }
@@ -1120,28 +1128,45 @@ fun TvSettingsContent(
                                         ) {
                                             TvSecondaryButton(
                                                 label = "Reset preferences",
+                                                modifier = Modifier.focusRequester(resetPrefsFocus),
                                                 onClick = {
-                                                    val defaultAudio = AUDIO_FALLBACK_OPTIONS.first()
-                                                    val defaultSub = SUBTITLE_FALLBACK_OPTIONS.first()
-                                                    audioLang = defaultAudio
-                                                    subtitleLang = defaultSub
-                                                    multiAccountEnabled = true
-                                                    saveCompletedVideos = false
-                                                    bufferingPreset = "Balanced (16 MB)"
-                                                    onAudioLangChange(defaultAudio)
-                                                    onSubtitleLangChange(defaultSub)
-                                                    onMultiAccountChange(true)
-                                                    onSaveCompletedChange(false)
-                                                    onSelectPlayerEngine?.invoke("libmpv")
-                                                    onSelectPlayer(false)
-                                                    onSelectTheme(TPotThemeMode.MIDNIGHT_EMERALD)
-                                                    onSelectDayTheme(TPotThemeMode.ONYX_DARK)
-                                                    onSelectNightTheme(TPotThemeMode.MIDNIGHT_EMERALD)
-                                                    onToggleAutoTimeTheme(false)
-                                                    onToggleAutoUpdate(true)
-                                                    onToggleMinorUpdates(false)
-                                                    onToggleBetaUpdates(false)
-                                                    onToggleTelemetry(true)
+                                                    activeDrawer = TvSettingsDrawerSpec(
+                                                        title = "Reset all preferences?",
+                                                        returnFocus = resetPrefsFocus,
+                                                        options = listOf(
+                                                            TvDrawerOption(
+                                                                label = "Cancel",
+                                                                selected = true,
+                                                                onSelect = {},
+                                                            ),
+                                                            TvDrawerOption(
+                                                                label = "Reset preferences",
+                                                                selected = false,
+                                                                onSelect = {
+                                                                    val defaultAudio = AUDIO_FALLBACK_OPTIONS.first()
+                                                                    val defaultSub = SUBTITLE_FALLBACK_OPTIONS.first()
+                                                                    audioLang = defaultAudio
+                                                                    subtitleLang = defaultSub
+                                                                    multiAccountEnabled = true
+                                                                    saveCompletedVideos = false
+                                                                    onAudioLangChange(defaultAudio)
+                                                                    onSubtitleLangChange(defaultSub)
+                                                                    onMultiAccountChange(true)
+                                                                    onSaveCompletedChange(false)
+                                                                    onSelectPlayerEngine?.invoke("libmpv")
+                                                                    onSelectPlayer(false)
+                                                                    onSelectTheme(TPotThemeMode.MIDNIGHT_EMERALD)
+                                                                    onSelectDayTheme(TPotThemeMode.ONYX_DARK)
+                                                                    onSelectNightTheme(TPotThemeMode.MIDNIGHT_EMERALD)
+                                                                    onToggleAutoTimeTheme(false)
+                                                                    onToggleAutoUpdate(true)
+                                                                    onToggleMinorUpdates(false)
+                                                                    onToggleBetaUpdates(false)
+                                                                    onToggleTelemetry(true)
+                                                                },
+                                                            ),
+                                                        ),
+                                                    )
                                                 },
                                                 compact = true,
                                                 accentColor = p.danger,

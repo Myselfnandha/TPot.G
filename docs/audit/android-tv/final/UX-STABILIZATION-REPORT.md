@@ -66,7 +66,19 @@ Independent read-only screenshot inspection (`baseline_cinema.png`, `baseline_he
 | Text Input | `TvDpadTextField` checked `!it.isFocused` instead of `!it.hasFocus` | Stay in edit mode while inner text field holds focus | Edit mode dropped prematurely on inner focus | Changed to `!it.hasFocus` (`TvComponents.kt`) | Verified in code + rebuild | **FIXED** |
 
 ### Remaining Known UX Items (Honest Disclosure)
-1. **Dropdown menu focus styling (`04_ok_open_settings.png`):** Trigger button retains its focus fill while the menu is open, and menu highlight uses a flat full-width band instead of an inset pill/border.
-2. **Non-wired Settings placeholders:** `bufferingPreset`, `"Generate local preview code"`, and disabled `"+ Add account"` remain un-wired/placeholder in `TvSettingsContent.kt`.
-3. **Settings destructive confirmations:** `"Log Out"` / `"Reset preferences"` still execute on one OK press without confirmation.
-4. **Hardware / Release:** Physical MediaTek Android TV QA (`./android/scripts/physical_tv_validate.sh`) and `<5%` jank release measurement remain pending connected hardware; version bump/push/tag remain approval-gated.
+1. **Top-right `@myself_nandha` profile chip resting outline (`09_open_settings.png`):** uses a crisp thin white border at rest that lightly competes with focused pills.
+2. **Physical MediaTek Android TV QA:** `./android/scripts/physical_tv_validate.sh` and `<5%` jank release measurement remain pending connected hardware; version bump/push/tag remain approval-gated.
+3. **Note on `10_settings_back_to_cinema`:** pressing `BACK` from `Settings` while the Settings sidebar was focused left `foc=[]` on the Settings screen in the latest trace; requires a follow-up check of `TvAppShell`'s tab-return `BackHandler` ordering vs `TvCinemaContent`'s hidden dock state.
+
+## 6. Product Quality Engineering Fixes & Acceptance Matrix (Post-`d4667c2`)
+
+| Item | Change | Evidence | Status |
+| :--- | :--- | :--- | :--- |
+| Dead `bufferingPreset` placeholder | Replaced with honest **Adaptive buffering (`Auto`)** reflecting Rust MTProto core tuning (`TvSettingsContent.kt`) | Visual QA (`09_open_settings.png`): cleanly rendered, zero truncation | **PASS** |
+| Dead `"+ Add account"` button | Replaced with read-only `"Primary only"` (`1 connected`) | Code + compile + unit tests | **PASS** |
+| Fake `"Generate local preview code"` button | Removed misleading random 6-digit generator; kept clear LAN sync note | Code + compile + unit tests | **PASS** |
+| Desktop storage path | Changed `"~/Movies/Telegram_Cinema/"` → `"Android TV offline storage"` | Code + compile + unit tests | **PASS** |
+| Destructive confirmations | Added slide-over confirmation drawers (`Cancel` first & initially focused; `BACK` cancels safely) for **Log Out**, **Clear cache**, and **Reset preferences** | Code + compile + unit tests | **PASS** |
+| Category & Sort dropdown focus | Added inset rounded pill styling (`2.dp` `p.accentBright` focus border, subtle `p.accentDim` active fill) in `TvCinemaContent.kt` | Code + compile + unit tests | **PASS** |
+| Nested value-pill borders | All 6 right-hand Settings value pills render as clean borderless inset dark pills | Visual QA (`09_open_settings.png`) | **PASS** |
+| Fresh automated tests | `:app:assembleTvDebug :app:testTvDebugUnitTest :app:testPhoneDebugUnitTest :tv-preview:compileKotlin` | `BUILD SUCCESSFUL in 1m 34s` (0 errors) | **PASS** |

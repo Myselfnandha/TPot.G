@@ -564,7 +564,26 @@ fun TvCinemaContent(
                                         ) {
                                             TvChatCategory.entries.forEach { cat ->
                                                 val active = chatCategory == cat
+                                                val itemInteraction = remember { MutableInteractionSource() }
+                                                val itemFocused by itemInteraction.collectIsFocusedAsState()
                                                 DropdownMenuItem(
+                                                    interactionSource = itemInteraction,
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                                    modifier = Modifier
+                                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(
+                                                            when {
+                                                                itemFocused -> p.bgSurfaceAlt
+                                                                active -> p.accentDim.copy(alpha = 0.45f)
+                                                                else -> Color.Transparent
+                                                            },
+                                                        )
+                                                        .border(
+                                                            width = if (itemFocused) 2.dp else 0.dp,
+                                                            color = if (itemFocused) p.accentBright else Color.Transparent,
+                                                            shape = RoundedCornerShape(8.dp),
+                                                        ),
                                                     text = {
                                                         Row(
                                                             verticalAlignment = Alignment.CenterVertically,
@@ -1060,7 +1079,26 @@ fun TvCinemaContent(
                                     ) {
                                         TvGridSort.entries.forEach { option ->
                                             val active = gridSort == option
+                                            val itemInteraction = remember { MutableInteractionSource() }
+                                            val itemFocused by itemInteraction.collectIsFocusedAsState()
                                             DropdownMenuItem(
+                                                interactionSource = itemInteraction,
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                                modifier = Modifier
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(
+                                                        when {
+                                                            itemFocused -> p.bgSurfaceAlt
+                                                            active -> p.accentDim.copy(alpha = 0.45f)
+                                                            else -> Color.Transparent
+                                                        },
+                                                    )
+                                                    .border(
+                                                        width = if (itemFocused) 2.dp else 0.dp,
+                                                        color = if (itemFocused) p.accentBright else Color.Transparent,
+                                                        shape = RoundedCornerShape(8.dp),
+                                                    ),
                                                 text = {
                                                     Row(
                                                         verticalAlignment = Alignment.CenterVertically,
