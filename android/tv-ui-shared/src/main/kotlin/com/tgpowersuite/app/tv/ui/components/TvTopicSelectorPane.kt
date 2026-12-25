@@ -54,6 +54,11 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.font.FontFamily
@@ -80,6 +85,7 @@ fun TvTopicSelectorPane(
     headerSubtitle: String = "Select Topic",
     initialFocusRequester: FocusRequester? = null,
     onBackToChats: (() -> Unit)? = null,
+    onFocusHeader: (() -> Unit)? = null,
 ) {
     val p = LocalTPotPalette.current
     val totalUnread = remember(topics) { topics.sumOf { it.unreadCount.coerceAtLeast(0).toLong() } }
@@ -132,6 +138,14 @@ fun TvTopicSelectorPane(
                     val backShape = RoundedCornerShape(999.dp)
                     Row(
                         modifier = Modifier
+                            .onPreviewKeyEvent { ev ->
+                                if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionUp && onFocusHeader != null) {
+                                    onFocusHeader()
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
                             .tvFocusCard(
                                 focused = backFocused,
                                 shape = backShape,
@@ -237,6 +251,14 @@ fun TvTopicSelectorPane(
                         pinned = false,
                         closed = false,
                         modifier = Modifier
+                            .onPreviewKeyEvent { ev ->
+                                if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionUp && onBackToChats == null && onFocusHeader != null) {
+                                    onFocusHeader()
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
                             .focusRequester(allTopicsFocusRequester)
                             .then(
                                 if (isSelected || topics.isEmpty()) Modifier.focusRequester(targetFocusRequester)

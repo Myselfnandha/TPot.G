@@ -455,7 +455,20 @@ fun TvSettingsContent(
                     // Right Detail Pane
                     LazyColumn(
                         state = detailState,
-                        modifier = Modifier.weight(1f).fillMaxHeight().focusGroup(),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .focusProperties {
+                                @Suppress("DEPRECATION")
+                                exit = { direction ->
+                                    if (direction == androidx.compose.ui.focus.FocusDirection.Left && !isCompact) {
+                                        categoryRequesters[category.ordinal]
+                                    } else {
+                                        FocusRequester.Default
+                                    }
+                                }
+                            }
+                            .focusGroup(),
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
@@ -876,7 +889,15 @@ fun TvSettingsContent(
                                             ) {
                                                 Column {
                                                     Text("Interface theme", color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                                    Text("Choose between Onyx Dark and Midnight Emerald. Press OK to apply.", color = p.textSecondary, fontSize = 13.sp)
+                                                    Text(
+                                                        text = if (autoTimeTheme) {
+                                                            "Choose between Onyx Dark and Midnight Emerald. Press OK to apply (turns off adaptive schedule)."
+                                                        } else {
+                                                            "Choose between Onyx Dark and Midnight Emerald. Press OK to apply."
+                                                        },
+                                                        color = p.textSecondary,
+                                                        fontSize = 13.sp,
+                                                    )
                                                 }
                                                 TvBadge("${currentTheme.displayName} (${currentTheme.subtitle})", p.bgSurfaceAlt, p.textPrimary)
                                             }

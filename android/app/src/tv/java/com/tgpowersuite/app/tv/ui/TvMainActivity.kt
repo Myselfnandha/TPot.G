@@ -26,6 +26,7 @@ class TvMainActivity : ComponentActivity() {
     private val sessionVm: MainSessionViewModel by viewModels()
     private var pendingVlcContext: PlaybackContext? = null
     private var dpadFocusRecoveryHandler: (() -> Boolean)? = null
+    private var backDownIntercepted = false
 
     private val vlcLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -82,6 +83,31 @@ class TvMainActivity : ComponentActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+            // Compose 1.7 focusGroup/FocusOwner can consume KEYCODE_BACK ACTION_DOWN to
+            // clear leaf focus without tracking the key, silently swallowing BackHandler on
+            // the first press (1-in-2 Back alternation). Route directly to OnBackPressedDispatcher
+            // whenever a Compose BackHandler is enabled.
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                if (event.repeatCount == 0 && onBackPressedDispatcher.hasEnabledCallbacks()) {
+                    backDownIntercepted = true
+                    if (com.tgpowersuite.app.BuildConfig.DEBUG) {
+                        android.util.Log.d("TvFocusTrace", "act_back_intercepted down")
+                    }
+                    return true
+                }
+                backDownIntercepted = false
+            } else if (event.action == KeyEvent.ACTION_UP && backDownIntercepted) {
+                backDownIntercepted = false
+                if (!event.isCanceled && onBackPressedDispatcher.hasEnabledCallbacks()) {
+                    if (com.tgpowersuite.app.BuildConfig.DEBUG) {
+                        android.util.Log.d("TvFocusTrace", "act_back_intercepted up->dispatch")
+                    }
+                    onBackPressedDispatcher.onBackPressed()
+                }
+                return true
+            }
+        }
         if (event.action == KeyEvent.ACTION_DOWN) {
             when (event.keyCode) {
                 KeyEvent.KEYCODE_DPAD_UP,

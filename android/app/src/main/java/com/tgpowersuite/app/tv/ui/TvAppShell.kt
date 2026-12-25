@@ -415,11 +415,25 @@ fun TvAppShell(
                                 }
 
                                 val activeHeaderFocus = remember { FocusRequester() }
+                                var previousActiveTab by remember { mutableStateOf(activeTab) }
                                 var onDownToContent by remember(activeTab) { mutableStateOf<(() -> Boolean)?>(null) }
                                 var rootHasFocus by remember { mutableStateOf(false) }
                                 var resumeTick by remember { mutableIntStateOf(0) }
                                 val isWindowFocused = LocalWindowInfo.current.isWindowFocused
                                 val lifecycleOwner = LocalLifecycleOwner.current
+
+                                LaunchedEffect(activeTab) {
+                                    val returningFromSettings =
+                                        previousActiveTab != TvNavTab.CINEMA && activeTab == TvNavTab.CINEMA
+                                    previousActiveTab = activeTab
+                                    if (returningFromSettings && activePlayer == null && !showUpdatePrompt) {
+                                        withFrameNanos { }
+                                        val ok = requestFocusWithRetry(activeHeaderFocus)
+                                        if (BuildConfig.DEBUG) {
+                                            Log.d("TvFocusTrace", "restore_header_on_cinema ok=$ok")
+                                        }
+                                    }
+                                }
 
                                 DisposableEffect(lifecycleOwner) {
                                     val observer = LifecycleEventObserver { _, event ->

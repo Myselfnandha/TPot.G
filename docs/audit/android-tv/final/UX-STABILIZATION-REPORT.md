@@ -66,9 +66,9 @@ Independent read-only screenshot inspection (`baseline_cinema.png`, `baseline_he
 | Text Input | `TvDpadTextField` checked `!it.isFocused` instead of `!it.hasFocus` | Stay in edit mode while inner text field holds focus | Edit mode dropped prematurely on inner focus | Changed to `!it.hasFocus` (`TvComponents.kt`) | Verified in code + rebuild | **FIXED** |
 
 ### Remaining Known UX Items (Honest Disclosure)
-1. **Top-right `@myself_nandha` profile chip resting outline (`09_open_settings.png`):** uses a crisp thin white border at rest that lightly competes with focused pills.
+1. **Top-right `@myself_nandha` profile chip resting outline:** softened in `162e747` (`alpha = 0.75f` → `0.28f`, background `0.65f` → `0.50f`).
 2. **Physical MediaTek Android TV QA:** `./android/scripts/physical_tv_validate.sh` and `<5%` jank release measurement remain pending connected hardware; version bump/push/tag remain approval-gated.
-3. **Note on `10_settings_back_to_cinema`:** pressing `BACK` from `Settings` while the Settings sidebar was focused left `foc=[]` on the Settings screen in the latest trace; requires a follow-up check of `TvAppShell`'s tab-return `BackHandler` ordering vs `TvCinemaContent`'s hidden dock state.
+3. **`10_settings_back_to_cinema` 1-in-2 `BACK` alternation — FIXED & VERIFIED (`30/30`):** Compose `1.7.x` `focusGroup`/`FocusOwner` consumed `KEYCODE_BACK` `ACTION_DOWN` (`handled=true`) while dropping leaf focus off `Playback` without tracking the key, silently swallowing `BackHandler` on every odd press. Resolved in `TvMainActivity.kt` (`dispatchKeyEvent` routes `KEYCODE_BACK` directly to `onBackPressedDispatcher` when `hasEnabledCallbacks()` is `true`), `TvAppShell.kt` (restores `activeHeaderFocus` when returning to `CINEMA` from `SETTINGS`), `TvTopicSelectorPane.kt` (`UP` from `"Chats"`/`"All Topics"` escapes to header), and `TvSettingsContent.kt` (`FocusDirection.Left` exit bound to active category chip + `autoTimeTheme` notice). Verified live on `TPotG-TV-Test` (`FOCUS-LIFECYCLE-30X.json`): **`30/30` consecutive `Settings → BACK → Cinema` cycles PASS** (`[805,37][941,107]`, `0` failures), **`Settings LEFT` spatial binding PASS** (`[71,238][370,304]`), and **`Topics` dock `← Chats` `UP` escape PASS** (`[805,37][941,107]`).
 
 ## 6. Product Quality Engineering Fixes & Acceptance Matrix (Post-`d4667c2`)
 

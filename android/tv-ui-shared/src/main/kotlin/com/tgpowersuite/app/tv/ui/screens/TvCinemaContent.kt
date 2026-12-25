@@ -496,6 +496,7 @@ fun TvCinemaContent(
                                 headerSubtitle = activeDialog.title,
                                 initialFocusRequester = topicFirstFocus,
                                 onBackToChats = handleBackToChats,
+                                onFocusHeader = onFocusHeader,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         } else {
