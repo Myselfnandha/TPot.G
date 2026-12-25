@@ -1381,7 +1381,7 @@ private fun TvFocusSwitch(
 ) {
     val p = LocalTPotPalette.current
     val trackColor by animateColorAsState(
-        targetValue = if (checked) p.accent else if (p.isDark) p.bgSurfaceAlt else Color(0xFFD4D4D8),
+        targetValue = if (checked) p.accent else if (p.isDark) p.bgSurfaceAlt else p.borderSubtle,
         label = "tvSwitchTrack",
     )
     val thumbColor by animateColorAsState(

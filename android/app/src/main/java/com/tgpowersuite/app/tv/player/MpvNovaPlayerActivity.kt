@@ -874,6 +874,7 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
         if (event.action == KeyEvent.ACTION_DOWN) {
             when (event.keyCode) {
                 KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                    if (event.repeatCount > 0) return true
                     flushPendingSeek()
                     engine?.togglePlayPause()
                     updatePlayPauseLabel()
@@ -881,6 +882,7 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
                     return true
                 }
                 KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                    if (event.repeatCount > 0) return true
                     flushPendingSeek()
                     engine?.play()
                     updatePlayPauseLabel()
@@ -888,6 +890,7 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
                     return true
                 }
                 KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                    if (event.repeatCount > 0) return true
                     flushPendingSeek()
                     engine?.pause()
                     updatePlayPauseLabel()
@@ -896,13 +899,15 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
                 }
                 KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
                     if (event.repeatCount > 0) seekRepeatSeen = true
-                    performSeekBy(SEEK_STEP_LONG_MS)
+                    val step = if (event.repeatCount > 0) SEEK_STEP_LONG_MS else SEEK_STEP_SHORT_MS
+                    performSeekBy(step)
                     showControls()
                     return true
                 }
                 KeyEvent.KEYCODE_MEDIA_REWIND -> {
                     if (event.repeatCount > 0) seekRepeatSeen = true
-                    performSeekBy(-SEEK_STEP_LONG_MS)
+                    val step = if (event.repeatCount > 0) SEEK_STEP_LONG_MS else SEEK_STEP_SHORT_MS
+                    performSeekBy(-step)
                     showControls()
                     return true
                 }
@@ -915,6 +920,13 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
                         activeDialog?.dismiss()
                         return true
                     }
+                    if (isSeekBarTracking) {
+                        isSeekBarTracking = false
+                        seekAccumulator.cancel()
+                        handler.removeCallbacks(flushSeekRunnable)
+                        resetAutoHide()
+                        return true
+                    }
                     if (controlsVisible && errorContainer.visibility != View.VISIBLE) {
                         hideControls()
                         return true
@@ -925,6 +937,10 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
                 KeyEvent.KEYCODE_DPAD_CENTER,
                 KeyEvent.KEYCODE_ENTER -> {
                     if (!controlsVisible && errorContainer.visibility != View.VISIBLE) {
+                        if (event.repeatCount > 0) return true
+                        flushPendingSeek()
+                        engine?.togglePlayPause()
+                        updatePlayPauseLabel()
                         showControls(focusPlayPause = true)
                         return true
                     }

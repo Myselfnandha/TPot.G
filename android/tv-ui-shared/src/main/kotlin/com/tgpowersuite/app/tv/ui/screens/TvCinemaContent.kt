@@ -238,7 +238,7 @@ fun TvCinemaContent(
     initialChatCategory: TvChatCategory? = null,
     onChatCategoryChange: (TvChatCategory) -> Unit = {},
     onBackToChats: () -> Unit = {},
-    playbackSummaryText: String = "Engine: libmpv · Decoder: HW+ · Subtitles: 24sp (#FFFFFF)",
+    playbackSummaryText: String = "mpvNova · HW+ · Subtitles 24",
     onFocusHeader: (() -> Unit)? = null,
     onRegisterDownFromHeader: ((() -> Boolean)?) -> Unit = {},
 ) {
@@ -1394,8 +1394,8 @@ private fun CinemaDetailHeroOverlay(
                     }
                 }
 
-                // Subtitle (filename)
-                if (video.filename.isNotBlank()) {
+                // Subtitle (filename) — skip when identical to title to avoid duplicate raw text
+                if (video.filename.isNotBlank() && !video.filename.equals(video.title, ignoreCase = true)) {
                     Text(
                         text = video.filename,
                         color = p.textSecondary,
@@ -1408,7 +1408,7 @@ private fun CinemaDetailHeroOverlay(
                 // Engine / decoder / subtitles summary line
                 Text(
                     text = playbackSummaryText,
-                    color = p.textMuted,
+                    color = p.textSecondary,
                     fontSize = 13.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1733,7 +1733,7 @@ private fun CinemaCardsArea(
                         }
                     }
                     Column(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Row(
@@ -1752,7 +1752,7 @@ private fun CinemaCardsArea(
                             )
                             Text(
                                 text = "···",
-                                color = p.textMuted,
+                                color = p.textSecondary,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(start = 6.dp),
@@ -1760,7 +1760,7 @@ private fun CinemaCardsArea(
                         }
                         Text(
                             text = meta.ifBlank { "Video" },
-                            color = p.textMuted,
+                            color = p.textSecondary,
                             fontSize = 13.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,

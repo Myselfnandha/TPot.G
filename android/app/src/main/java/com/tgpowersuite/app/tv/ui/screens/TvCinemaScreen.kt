@@ -155,7 +155,13 @@ fun TvCinemaScreen(
         }.getOrDefault(TvChatCategory.ALL)
     }
     val playbackSummaryText = remember(creds.tvPlayerEngine, creds.tvDecoderMode, creds.tvSubtitleSizeSp) {
-        "Engine: ${creds.tvPlayerEngine} · Decoder: ${creds.tvDecoderMode} · Subtitles: ${creds.tvSubtitleSizeSp}sp (#FFFFFF)"
+        val engineLabel = when (creds.tvPlayerEngine) {
+            "libmpv" -> "mpvNova"
+            "exoplayer" -> "ExoPlayer"
+            "external" -> "External"
+            else -> creds.tvPlayerEngine
+        }
+        "$engineLabel · ${creds.tvDecoderMode.uppercase()} · Subtitles ${creds.tvSubtitleSizeSp}"
     }
     val initialDockSearch = remember { tvPrefs.getString("dock_search", "") ?: "" }
     var continueItems by remember { mutableStateOf<List<TvContinueItem>>(emptyList()) }

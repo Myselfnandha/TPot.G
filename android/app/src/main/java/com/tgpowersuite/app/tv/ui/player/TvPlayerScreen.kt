@@ -654,13 +654,15 @@ fun TvPlayerScreen(
                     }
                     KeyEvent.KEYCODE_MEDIA_REWIND -> {
                         if (ev.nativeKeyEvent.repeatCount > 0) seekRepeatSeen = true
-                        queueDebouncedSeek(-10_000L)
+                        val step = if (ev.nativeKeyEvent.repeatCount > 0) -30_000L else -10_000L
+                        queueDebouncedSeek(step)
                         hudVisible = true
                         true
                     }
                     KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
                         if (ev.nativeKeyEvent.repeatCount > 0) seekRepeatSeen = true
-                        queueDebouncedSeek(10_000L)
+                        val step = if (ev.nativeKeyEvent.repeatCount > 0) 30_000L else 10_000L
+                        queueDebouncedSeek(step)
                         hudVisible = true
                         true
                     }
@@ -1683,7 +1685,7 @@ private fun SubtitlePickerDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFF0A1015))
+                            .background(p.bgSurfaceAlt)
                             .border(1.dp, p.borderSubtle.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
                             .padding(horizontal = 16.dp, vertical = 18.dp),
                     ) {

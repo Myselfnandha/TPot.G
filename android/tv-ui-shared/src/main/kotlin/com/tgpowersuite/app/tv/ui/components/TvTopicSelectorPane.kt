@@ -223,7 +223,11 @@ fun TvTopicSelectorPane(
                     val isSelected = selectedTopic == null
                     TvTopicCard(
                         title = "All Topics",
-                        metaText = if (topics.isEmpty()) "All messages & media" else "${topics.size} topics",
+                        metaText = when (topics.size) {
+                            0 -> "All messages & media"
+                            1 -> "1 topic"
+                            else -> "${topics.size} topics"
+                        },
                         dateText = formatTopicDate(latestDateSec),
                         unreadCount = totalUnread,
                         selected = isSelected,
