@@ -878,7 +878,7 @@ fun TvSettingsContent(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .padding(horizontal = 4.dp, vertical = 4.dp),
-                                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(20.dp),
                                             ) {
                                                 AVAILABLE_THEMES.forEach { mode ->
                                                     val preview = paletteFor(mode)
@@ -900,8 +900,8 @@ fun TvSettingsContent(
                                                                 pressed = pressed,
                                                                 shape = themeCardShape,
                                                                 scaleFactor = TvTokens.CardFocusScale,
-                                                                baseBorderWidth = if (active) 2.dp else 1.dp,
-                                                                baseBorderColor = if (active) p.accent else p.borderSubtle,
+                                                                baseBorderWidth = 1.dp,
+                                                                baseBorderColor = if (active) p.accent.copy(alpha = 0.55f) else p.borderSubtle,
                                                                 elevation = 0.dp,
                                                             )
                                                             .background(
@@ -939,7 +939,7 @@ fun TvSettingsContent(
                                                                 }
                                                             }
                                                         }
-                                                        Text(cardLabel, color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                                        Text(cardLabel, color = preview.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                                                         Text(
                                                             text = if (mode == TPotThemeMode.ONYX_DARK) {
                                                                 "Monochrome slate canvas with crisp focus rings and calm contrast."
@@ -1167,6 +1167,7 @@ fun TvSettingsContent(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = 0.56f))
+                    .focusProperties { canFocus = false }
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -1223,7 +1224,7 @@ private fun TvSettingsChoiceDrawer(
             .verticalScroll(rememberScrollState())
             .focusGroup()
             .onPreviewKeyEvent { ev ->
-                if (ev.type == KeyEventType.KeyDown && (ev.key == Key.Back || ev.key == Key.Escape)) {
+                if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape) {
                     onClose()
                     true
                 } else {
@@ -1347,11 +1348,6 @@ private fun TvSettingsValuePill(
             .widthIn(max = maxWidth)
             .clip(shape)
             .background(p.bgRoot.copy(alpha = 0.72f))
-            .border(
-                width = 1.dp,
-                color = p.borderSubtle,
-                shape = shape,
-            )
             .padding(horizontal = 14.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),

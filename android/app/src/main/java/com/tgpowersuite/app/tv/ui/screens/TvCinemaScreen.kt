@@ -130,6 +130,7 @@ fun TvCinemaScreen(
         )
     }
     var selectedChatName by remember { mutableStateOf(tvPrefs.getString("selected_chat_name", "Saved Messages") ?: "Saved Messages") }
+    var userClearedChat by remember { mutableStateOf(false) }
     val initialFilter = remember { TvCinemaFilter.ALL }
     val initialSort = remember {
         runCatching { TvCinemaSort.valueOf(tvPrefs.getString("cinema_sort", TvCinemaSort.NEWEST.name)!!) }.getOrDefault(TvCinemaSort.NEWEST)
@@ -262,20 +263,22 @@ fun TvCinemaScreen(
                 }
                 val targetId = selectedChatId?.takeIf { it != 0L }
                 if (targetId == null) {
-                    val me = dialogs.firstOrNull {
-                        it.kind == "saved_messages" || it.kind == "saved" || (selfUserId != null && it.chatId == selfUserId)
-                    }
-                    val resolvedId = me?.chatId?.takeIf { it != 0L } ?: selfUserId
-                    if (resolvedId != null) {
-                        val resolvedTitle = me?.title?.takeIf { it.isNotBlank() } ?: "Saved Messages"
-                        selectedChatId = resolvedId
-                        selectedChatName = resolvedTitle
-                        tvPrefs.edit()
-                            .putLong("selected_chat_id", resolvedId)
-                            .putString("selected_chat_name", resolvedTitle)
-                            .apply()
-                        // The effect keyed to the resolved ID owns the first fetch.
-                        return@launch
+                    if (!userClearedChat) {
+                        val me = dialogs.firstOrNull {
+                            it.kind == "saved_messages" || it.kind == "saved" || (selfUserId != null && it.chatId == selfUserId)
+                        }
+                        val resolvedId = me?.chatId?.takeIf { it != 0L } ?: selfUserId
+                        if (resolvedId != null) {
+                            val resolvedTitle = me?.title?.takeIf { it.isNotBlank() } ?: "Saved Messages"
+                            selectedChatId = resolvedId
+                            selectedChatName = resolvedTitle
+                            tvPrefs.edit()
+                                .putLong("selected_chat_id", resolvedId)
+                                .putString("selected_chat_name", resolvedTitle)
+                                .apply()
+                            // The effect keyed to the resolved ID owns the first fetch.
+                            return@launch
+                        }
                     }
                 } else if (selectedTopic == null && !showTopicPicker && topicsAttemptedChatId != targetId && dialogs.firstOrNull { it.chatId == targetId }?.isForum == true) {
                     loadTopics(targetId)
@@ -488,6 +491,7 @@ fun TvCinemaScreen(
             loadingTopics = false
             selectedTopic = null
             topics = emptyList()
+            userClearedChat = true
             selectedChatId = null
             rawMessages = emptyList()
             tvPrefs.edit()
@@ -497,6 +501,9 @@ fun TvCinemaScreen(
                 .apply()
         },
         onSelectChat = { id, name ->
+            if (id != null && id != 0L) {
+                userClearedChat = false
+            }
             val resolvedId = id?.takeIf { it != 0L }
                 ?: TgPowerApp.instance.credentialStore.getAccountMetadata(0)?.userId?.takeIf { it > 0L }
             val targetDialog = dialogs.firstOrNull { it.chatId == resolvedId }
@@ -524,6 +531,9 @@ fun TvCinemaScreen(
             } else {
                 selectedChatId = resolvedId
                 selectedChatName = name
+                if (targetDialog?.isForum == true && !showTopicPicker && resolvedId != null) {
+                    loadTopics(resolvedId)
+                }
             }
             tvPrefs.edit()
                 .putLong("selected_chat_id", resolvedId ?: -1L)

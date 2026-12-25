@@ -358,6 +358,16 @@ fun TvCinemaContent(
         onToggleChatDock(false)
     }
 
+    val dockSearchToggleFocus = remember { FocusRequester() }
+    var wasDockSearchExpanded by remember { mutableStateOf(dockSearchExpanded) }
+    LaunchedEffect(dockSearchExpanded) {
+        val closed = wasDockSearchExpanded && !dockSearchExpanded
+        wasDockSearchExpanded = dockSearchExpanded
+        if (closed && isVisible && showChatDock && !showingTopicsInDock) {
+            requestFocusWithRetry(dockSearchToggleFocus)
+        }
+    }
+
     val handleBackToChats: () -> Unit = {
         onBackToChats()
         onSelectChat(null, "")
@@ -365,30 +375,41 @@ fun TvCinemaContent(
         onToggleChatDock(true)
     }
 
-    LocalTvBackHandler.current(detailVideo != null) {
+    LocalTvBackHandler.current(isVisible && detailVideo != null) {
         detailVideo = null
     }
-    LocalTvBackHandler.current(detailVideo == null && dockSearchExpanded && showChatDock) {
+    LocalTvBackHandler.current(isVisible && detailVideo == null && dockSearchExpanded && showChatDock) {
+        if (dockSearch.isNotEmpty()) {
+            dockSearch = ""
+            onDockSearchChange("")
+        }
         dockSearchExpanded = false
     }
-    LocalTvBackHandler.current(detailVideo == null && !dockSearchExpanded && showingTopicsInDock) {
+    LocalTvBackHandler.current(isVisible && detailVideo == null && !dockSearchExpanded && showingTopicsInDock) {
         handleBackToChats()
     }
-    LocalTvBackHandler.current(detailVideo == null && !dockSearchExpanded && !showingTopicsInDock && !showChatDock) {
+    LocalTvBackHandler.current(isVisible && detailVideo == null && !dockSearchExpanded && !showingTopicsInDock && !showChatDock) {
+        if (selectedTopic != null || isSelectedSupergroup) {
+            onBackToTopics()
+        }
         showChatDock = true
         onToggleChatDock(true)
     }
 
-    DisposableEffect(showChatDock, showingTopicsInDock, selectedChatId, sortedFilteredVideos.size) {
-        onRegisterDownFromHeader {
-            when {
-                showChatDock && showingTopicsInDock -> topicFirstFocus.tryTvFocus()
-                showChatDock -> selectedChatFocus.tryTvFocus() || firstVisibleChatFocus.tryTvFocus()
-                sortedFilteredVideos.isNotEmpty() -> restoreMediaFocus.tryTvFocus() || firstMediaFocus.tryTvFocus() || reopenDockFocus.tryTvFocus()
-                else -> reopenDockFocus.tryTvFocus()
+    DisposableEffect(isVisible, showChatDock, showingTopicsInDock, selectedChatId, sortedFilteredVideos.size) {
+        if (isVisible) {
+            onRegisterDownFromHeader {
+                when {
+                    showChatDock && showingTopicsInDock -> topicFirstFocus.tryTvFocus()
+                    showChatDock -> selectedChatFocus.tryTvFocus() || firstVisibleChatFocus.tryTvFocus()
+                    sortedFilteredVideos.isNotEmpty() -> restoreMediaFocus.tryTvFocus() || firstMediaFocus.tryTvFocus() || reopenDockFocus.tryTvFocus()
+                    else -> reopenDockFocus.tryTvFocus()
+                }
             }
         }
-        onDispose { onRegisterDownFromHeader(null) }
+        onDispose {
+            if (isVisible) onRegisterDownFromHeader(null)
+        }
     }
 
     var wasShowChatDock by remember { mutableStateOf(showChatDock) }
@@ -507,6 +528,7 @@ fun TvCinemaContent(
                                         icon = if (dockSearchExpanded) Icons.Rounded.Close else Icons.Rounded.Search,
                                         contentDescription = "Search chats",
                                         compact = true,
+                                        modifier = Modifier.focusRequester(dockSearchToggleFocus),
                                         onClick = {
                                             if (dockSearchExpanded) {
                                                 dockSearch = ""
@@ -1147,8 +1169,15 @@ fun TvCinemaContent(
                                     firstPlayFocusRequester = firstMediaFocus,
                                     restoreFocusRequester = restoreMediaFocus,
                                     mediaAreaFocusRequester = mediaAreaFocus,
-                                    leftDockFocusRequester = if (showChatDock) selectedChatFocus else null,
-                                    leftDockFallbackFocusRequester = if (showChatDock) firstVisibleChatFocus else null,
+                                    leftDockFocusRequester = when {
+                                        !showChatDock -> null
+                                        showingTopicsInDock -> topicFirstFocus
+                                        else -> selectedChatFocus
+                                    },
+                                    leftDockFallbackFocusRequester = when {
+                                        !showChatDock || showingTopicsInDock -> null
+                                        else -> firstVisibleChatFocus
+                                    },
                                     onCardClick = { media -> detailVideo = media },
                                     onQuickPlay = { media, resumeMs -> onPlay(media, resumeMs) },
                                 )
@@ -1241,20 +1270,25 @@ private fun CinemaDetailHeroOverlay(
                 exit = { FocusRequester.Cancel }
             }
             .onPreviewKeyEvent { ev ->
-                if (ev.type == KeyEventType.KeyDown && (ev.key == Key.Back || ev.key == Key.Escape)) {
+                if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape) {
                     onDismiss()
                     true
                 } else {
                     false
                 }
             }
-            .background(p.bgRoot.copy(alpha = 0.94f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismiss,
-            ),
+            .background(p.bgRoot.copy(alpha = 0.94f)),
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .focusProperties { canFocus = false }
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
+                ),
+        )
         // Subtle dimmed backdrop artwork
         if (thumb != null) {
             Image(
@@ -1850,7 +1884,6 @@ private fun TvGatedSearchField(
                     Key.DirectionLeft -> {
                         if (!isEditing) {
                             focusManager.moveFocus(FocusDirection.Left)
-                            true
                         } else {
                             false
                         }

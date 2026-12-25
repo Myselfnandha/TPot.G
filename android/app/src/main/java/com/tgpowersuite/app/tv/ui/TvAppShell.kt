@@ -347,7 +347,8 @@ fun TvAppShell(
                         )
                     },
                 ) {
-                    Box(modifier = Modifier.fillMaxSize()) {
+                    var shellHasFocus by remember { mutableStateOf(false) }
+                    Box(modifier = Modifier.fillMaxSize().onFocusChanged { shellHasFocus = it.hasFocus }) {
                         when {
                             gateState is GateState.Checking || gateState is GateState.StartingCore -> {
                                 TvMtprotoBootingScreen(
@@ -444,11 +445,11 @@ fun TvAppShell(
                                 // Golden TV invariant: never leave 0 focused nodes after returning
                                 // from an external Activity (PackageInstaller/VLC), ON_RESUME, closing a modal,
                                 // or switching tabs — without ever stealing focus if something already has it.
-                                LaunchedEffect(activeTab, activePlayer == null, showUpdatePrompt, isWindowFocused, rootHasFocus, resumeTick) {
-                                    if (activePlayer == null && !showUpdatePrompt && isWindowFocused && !rootHasFocus) {
+                                LaunchedEffect(activeTab, activePlayer == null, showUpdatePrompt, isWindowFocused, shellHasFocus, resumeTick) {
+                                    if (activePlayer == null && !showUpdatePrompt && isWindowFocused && !shellHasFocus) {
                                         withFrameNanos { }
                                         delay(90L)
-                                        if (!rootHasFocus) {
+                                        if (!shellHasFocus) {
                                             if (!lastFocusHolder.restore()) {
                                                 if (!requestFocusWithRetry(activeHeaderFocus)) {
                                                     runCatching { focusManager.moveFocus(FocusDirection.Next) }
@@ -464,7 +465,7 @@ fun TvAppShell(
                                         .background(p.bgRoot)
                                         .onFocusChanged { rootHasFocus = it.hasFocus }
                                         .onPreviewKeyEvent { ev ->
-                                            if (ev.type == KeyEventType.KeyDown && !rootHasFocus &&
+                                            if (ev.type == KeyEventType.KeyDown && !shellHasFocus &&
                                                 activePlayer == null && !showUpdatePrompt &&
                                                 (ev.key == Key.DirectionUp || ev.key == Key.DirectionDown ||
                                                     ev.key == Key.DirectionLeft || ev.key == Key.DirectionRight)

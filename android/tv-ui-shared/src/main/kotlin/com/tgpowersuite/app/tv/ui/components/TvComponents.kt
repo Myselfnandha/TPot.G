@@ -724,7 +724,7 @@ fun TvDpadTextField(
         shape = RoundedCornerShape(TvTokens.CardRadiusSmall),
         modifier = modifier
             .fillMaxWidth()
-            .onFocusChanged { if (!it.isFocused) isEditing = false }
+            .onFocusChanged { if (!it.hasFocus) isEditing = false }
             .onPreviewKeyEvent { ev ->
                 if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 when (ev.key) {
@@ -1427,6 +1427,14 @@ fun TvTopHeader(
                             onClick = onClickUpdateBadge!!,
                             modifier = Modifier
                                 .focusRequester(updateFocus)
+                                .onPreviewKeyEvent { ev ->
+                                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown && onDownFromHeader != null) {
+                                        onDownFromHeader()
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
                                 .focusProperties {
                                     left = tabRequesters.last()
                                     right = if (hasRefresh) refreshFocus else FocusRequester.Cancel
@@ -1444,6 +1452,14 @@ fun TvTopHeader(
                             onClick = onRefresh!!,
                             modifier = Modifier
                                 .focusRequester(refreshFocus)
+                                .onPreviewKeyEvent { ev ->
+                                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown && onDownFromHeader != null) {
+                                        onDownFromHeader()
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
                                 .focusProperties {
                                     left = if (hasUpdate) updateFocus else tabRequesters.last()
                                     right = FocusRequester.Cancel
