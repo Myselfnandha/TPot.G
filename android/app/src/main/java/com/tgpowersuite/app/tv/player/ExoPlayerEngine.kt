@@ -10,6 +10,7 @@ import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -23,6 +24,7 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.MediaSession
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
@@ -45,6 +47,7 @@ class ExoPlayerEngine(
     private var container: FrameLayout? = null
     private var playerView: PlayerView? = null
     private var exoPlayer: ExoPlayer? = null
+    private var mediaSession: MediaSession? = null
     private var currentTracks: Tracks = Tracks.EMPTY
     private var pendingStartPosMs: Long = 0L
     private var currentDecoderMode: DecoderMode = DecoderMode.HW_PLUS
@@ -88,6 +91,8 @@ class ExoPlayerEngine(
     }
 
     private fun buildPlayer(url: String, authToken: String?) {
+        mediaSession?.release()
+        mediaSession = null
         exoPlayer?.release()
         exoPlayer = null
 
@@ -114,8 +119,13 @@ class ExoPlayerEngine(
         }
 
         val mediaSourceFactory = DefaultMediaSourceFactory(httpFactory)
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
 
         val player = ExoPlayer.Builder(context, renderersFactory)
+            .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setMediaSourceFactory(mediaSourceFactory)
             .build()
 
@@ -161,6 +171,11 @@ class ExoPlayerEngine(
 
         player.playbackParameters = PlaybackParameters(currentSpeed)
         exoPlayer = player
+        mediaSession = runCatching {
+            MediaSession.Builder(context, player)
+                .setId("ExoPlayerEngine-${System.identityHashCode(player)}")
+                .build()
+        }.getOrNull()
         playerView?.player = player
     }
 
@@ -342,6 +357,8 @@ class ExoPlayerEngine(
     override fun release() {
         isReleased = true
         stopPoller()
+        mediaSession?.release()
+        mediaSession = null
         exoPlayer?.release()
         exoPlayer = null
         playerView?.player = null

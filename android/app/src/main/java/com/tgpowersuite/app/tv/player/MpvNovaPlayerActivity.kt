@@ -82,10 +82,13 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
     private var isSeekBarTracking = false
     private var hasAttemptedFallback = false
     private var activeDialog: PickerDialog? = null
+    private val seekAccumulator = SeekAccumulator(debounceMs = SEEK_DEBOUNCE_MS)
+    private var seekRepeatSeen = false
 
     private val handler = Handler(Looper.getMainLooper())
     private val hideControlsRunnable = Runnable { hideControls() }
     private val hideToastRunnable = Runnable { toastBadge.visibility = View.GONE }
+    private val flushSeekRunnable = Runnable { flushPendingSeek() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -98,7 +101,8 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
 
         mediaUrl = intent.getStringExtra(EXTRA_MEDIA_URL).orEmpty().trim()
         mediaTitle = intent.getStringExtra(EXTRA_MEDIA_TITLE).orEmpty().trim()
-        mediaId = intent.getStringExtra(EXTRA_MEDIA_ID).orEmpty().trim().ifEmpty { mediaUrl }
+        val rawMediaId = intent.getStringExtra(EXTRA_MEDIA_ID).orEmpty().trim()
+        mediaId = if (rawMediaId.isNotEmpty()) rawMediaId else stripUrlQuery(mediaUrl)
         authToken = intent.getStringExtra(EXTRA_AUTH_TOKEN)?.takeIf { it.isNotBlank() }
 
         val explicitStart = intent.getLongExtra(EXTRA_START_POS_MS, 0L).coerceAtLeast(0L)
@@ -239,21 +243,24 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
         })
 
         seekBar.setOnKeyListener { _, keyCode, event ->
-            if (event.action == KeyEvent.ACTION_DOWN) {
-                val stepMs = if (event.repeatCount > 0) SEEK_STEP_LONG_MS else SEEK_STEP_SHORT_MS
-                when (keyCode) {
-                    KeyEvent.KEYCODE_DPAD_LEFT -> {
-                        performSeekBy(-stepMs)
+            when (keyCode) {
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    if (event.action == KeyEvent.ACTION_DOWN) {
+                        if (event.repeatCount > 0) seekRepeatSeen = true
+                        val stepMs = if (event.repeatCount > 0) SEEK_STEP_LONG_MS else SEEK_STEP_SHORT_MS
+                        performSeekBy(if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) -stepMs else stepMs)
                         true
-                    }
-                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                        performSeekBy(stepMs)
+                    } else if (event.action == KeyEvent.ACTION_UP) {
+                        if (seekRepeatSeen) {
+                            seekRepeatSeen = false
+                            flushPendingSeek()
+                        }
                         true
+                    } else {
+                        false
                     }
-                    else -> false
                 }
-            } else {
-                false
+                else -> false
             }
         }
     }
@@ -301,6 +308,9 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
     }
 
     private fun releaseEngine() {
+        handler.removeCallbacks(flushSeekRunnable)
+        seekAccumulator.cancel()
+        seekRepeatSeen = false
         engine?.listener = null
         engine?.release()
         engine = null
@@ -337,7 +347,7 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
         currentPosMs = positionMs
         if (durationMs > 0L) currentDurationMs = durationMs
 
-        if (!isSeekBarTracking) {
+        if (!isSeekBarTracking && !seekAccumulator.hasPending()) {
             tvPosition.text = StreamAuthHeaders.formatDurationMs(positionMs)
             tvDuration.text = StreamAuthHeaders.formatDurationMs(currentDurationMs)
             if (currentDurationMs > 0L) {
@@ -407,11 +417,33 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
 
     private fun performSeekBy(deltaMs: Long) {
         val e = engine ?: return
-        e.seekBy(deltaMs)
-        val sign = if (deltaMs >= 0) "+" else "-"
-        val secs = kotlin.math.abs(deltaMs) / 1000L
-        showToast("$sign${secs}s  ·  ${StreamAuthHeaders.formatDurationMs(e.getCurrentPositionMs())}")
+        val basePos = currentPosMs.coerceAtLeast(e.getCurrentPositionMs())
+        val dur = currentDurationMs.takeIf { it > 0L } ?: e.getDurationMs()
+        val target = seekAccumulator.addSeek(basePos, dur, deltaMs)
+        currentPosMs = target
+        tvPosition.text = StreamAuthHeaders.formatDurationMs(target)
+        if (dur > 0L) {
+            seekBar.progress = ((target * 1000L) / dur).toInt().coerceIn(0, 1000)
+        }
+        val totalDelta = seekAccumulator.pendingDeltaMs()
+        val sign = if (totalDelta >= 0L) "+" else "-"
+        val secs = kotlin.math.abs(totalDelta) / 1000L
+        showToast("$sign${secs}s  ·  ${StreamAuthHeaders.formatDurationMs(target)}")
+        handler.removeCallbacks(flushSeekRunnable)
+        handler.postDelayed(flushSeekRunnable, SEEK_DEBOUNCE_MS)
         resetAutoHide()
+    }
+
+    private fun flushPendingSeek() {
+        handler.removeCallbacks(flushSeekRunnable)
+        val target = seekAccumulator.flush() ?: return
+        currentPosMs = target
+        engine?.seekTo(target)
+    }
+
+    private fun stripUrlQuery(raw: String): String {
+        val trimmed = raw.trim()
+        return trimmed.substringBefore('?').substringBefore('#')
     }
 
     private fun showAudioPicker() {
@@ -713,16 +745,24 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
     }
 
     private fun saveResumePosition() {
-        if (mediaId.isBlank()) return
+        val key = mediaId.trim().let { if (it.startsWith("http://") || it.startsWith("https://")) stripUrlQuery(it) else it }
+        if (key.isBlank()) return
         val pos = engine?.getCurrentPositionMs() ?: currentPosMs
         val dur = engine?.getDurationMs() ?: currentDurationMs
         val raw = resumePrefs.getString(KEY_RESUME_MAP, null)
         val obj = if (raw != null) runCatching { JSONObject(raw) }.getOrDefault(JSONObject()) else JSONObject()
         val shouldClear = pos < 2_000L || (dur > 10_000L && pos >= (dur * 0.95).toLong())
-        if (shouldClear) {
-            obj.remove(mediaId)
-        } else {
-            obj.put(mediaId, pos)
+        obj.remove(key)
+        if (!shouldClear) {
+            obj.put(key, pos)
+            while (obj.length() > MAX_RESUME_ENTRIES) {
+                val iter = obj.keys()
+                if (iter.hasNext()) {
+                    obj.remove(iter.next())
+                } else {
+                    break
+                }
+            }
         }
         resumePrefs.edit().putString(KEY_RESUME_MAP, obj.toString()).apply()
     }
@@ -743,32 +783,50 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_UP) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_LEFT,
+                KeyEvent.KEYCODE_DPAD_RIGHT,
+                KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
+                KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                    if (seekRepeatSeen) {
+                        seekRepeatSeen = false
+                        flushPendingSeek()
+                    }
+                }
+            }
+        }
         if (event.action == KeyEvent.ACTION_DOWN) {
             when (event.keyCode) {
                 KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                    flushPendingSeek()
                     engine?.togglePlayPause()
                     updatePlayPauseLabel()
                     showControls()
                     return true
                 }
                 KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                    flushPendingSeek()
                     engine?.play()
                     updatePlayPauseLabel()
                     showControls()
                     return true
                 }
                 KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                    flushPendingSeek()
                     engine?.pause()
                     updatePlayPauseLabel()
                     showControls()
                     return true
                 }
                 KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                    if (event.repeatCount > 0) seekRepeatSeen = true
                     performSeekBy(SEEK_STEP_LONG_MS)
                     showControls()
                     return true
                 }
                 KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                    if (event.repeatCount > 0) seekRepeatSeen = true
                     performSeekBy(-SEEK_STEP_LONG_MS)
                     showControls()
                     return true
@@ -798,6 +856,7 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
                 }
                 KeyEvent.KEYCODE_DPAD_LEFT -> {
                     if (!controlsVisible && errorContainer.visibility != View.VISIBLE) {
+                        if (event.repeatCount > 0) seekRepeatSeen = true
                         val step = if (event.repeatCount > 0) SEEK_STEP_LONG_MS else SEEK_STEP_SHORT_MS
                         performSeekBy(-step)
                         return true
@@ -805,6 +864,7 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
                 }
                 KeyEvent.KEYCODE_DPAD_RIGHT -> {
                     if (!controlsVisible && errorContainer.visibility != View.VISIBLE) {
+                        if (event.repeatCount > 0) seekRepeatSeen = true
                         val step = if (event.repeatCount > 0) SEEK_STEP_LONG_MS else SEEK_STEP_SHORT_MS
                         performSeekBy(step)
                         return true
@@ -825,6 +885,7 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
 
     override fun onPause() {
         super.onPause()
+        flushPendingSeek()
         saveResumePosition()
         engine?.pause()
     }
@@ -863,6 +924,8 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
         private const val AUTO_HIDE_DELAY_MS = 4500L
         private const val SEEK_STEP_SHORT_MS = 10_000L
         private const val SEEK_STEP_LONG_MS = 30_000L
+        private const val SEEK_DEBOUNCE_MS = 260L
+        private const val MAX_RESUME_ENTRIES = 100
 
         const val EXTRA_MEDIA_URL = "MEDIA_URL"
         const val EXTRA_MEDIA_TITLE = "MEDIA_TITLE"

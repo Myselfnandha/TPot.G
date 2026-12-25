@@ -1,6 +1,9 @@
 package com.tgpowersuite.app.tv.player
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -45,6 +48,57 @@ class LibMpvEngine(
 
     private var lastPosMs: Long = 0L
     private var lastDurationMs: Long = 0L
+
+    private val audioManager: AudioManager? =
+        context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var hasAudioFocus = false
+    private var pausedByAudioFocus = false
+    private var isDucked = false
+    private var savedVolume: Double? = null
+
+    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        mainHandler.post {
+            if (isReleased) return@post
+            when (focusChange) {
+                AudioManager.AUDIOFOCUS_LOSS -> {
+                    hasAudioFocus = false
+                    pausedByAudioFocus = false
+                    if (!isPaused) {
+                        pauseInternal()
+                    }
+                }
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                    if (!isPaused) {
+                        pausedByAudioFocus = true
+                        pauseInternal()
+                    }
+                }
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                    if (!isDucked && isInitialized) {
+                        val currentVol = runCatching { MPVLib.getPropertyDouble("volume") ?: 100.0 }
+                            .getOrDefault(100.0)
+                        savedVolume = currentVol
+                        isDucked = true
+                        runCatching { MPVLib.setPropertyDouble("volume", (currentVol * DUCK_FACTOR).coerceAtLeast(10.0)) }
+                    }
+                }
+                AudioManager.AUDIOFOCUS_GAIN -> {
+                    hasAudioFocus = true
+                    if (isDucked && isInitialized) {
+                        val restore = savedVolume ?: 100.0
+                        isDucked = false
+                        savedVolume = null
+                        runCatching { MPVLib.setPropertyDouble("volume", restore) }
+                    }
+                    if (pausedByAudioFocus) {
+                        pausedByAudioFocus = false
+                        playInternal()
+                    }
+                }
+            }
+        }
+    }
 
     private data class PendingLoad(
         val url: String,
@@ -182,9 +236,11 @@ class LibMpvEngine(
 
             MPVLib.setPropertyDouble("speed", currentSpeed.toDouble())
             applyAspectRatioProperty(currentAspect)
+            requestAudioFocus()
             MPVLib.command(arrayOf("loadfile", url, "replace"))
             MPVLib.setPropertyBoolean("pause", false)
             isPaused = false
+            pausedByAudioFocus = false
             startPoller()
         }.onFailure { t ->
             Log.e(TAG, "Failed to load URL in libmpv: ${t.message}", t)
@@ -228,6 +284,13 @@ class LibMpvEngine(
 
     override fun play() {
         if (!isInitialized) return
+        pausedByAudioFocus = false
+        requestAudioFocus()
+        playInternal()
+    }
+
+    private fun playInternal() {
+        if (!isInitialized) return
         runCatching { MPVLib.setPropertyBoolean("pause", false) }
         isPaused = false
         startPoller()
@@ -235,9 +298,50 @@ class LibMpvEngine(
 
     override fun pause() {
         if (!isInitialized) return
+        pausedByAudioFocus = false
+        abandonAudioFocus()
+        pauseInternal()
+    }
+
+    private fun pauseInternal() {
+        if (!isInitialized) return
         runCatching { MPVLib.setPropertyBoolean("pause", true) }
         isPaused = true
         stopPoller()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun requestAudioFocus() {
+        val am = audioManager ?: return
+        if (hasAudioFocus) return
+        val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val req = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                        .build()
+                )
+                .setWillPauseWhenDucked(false)
+                .setOnAudioFocusChangeListener(audioFocusListener, mainHandler)
+                .build()
+                .also { audioFocusRequest = it }
+            am.requestAudioFocus(req)
+        } else {
+            am.requestAudioFocus(audioFocusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
+        }
+        hasAudioFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+    }
+
+    @Suppress("DEPRECATION")
+    private fun abandonAudioFocus() {
+        val am = audioManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            audioFocusRequest?.let { runCatching { am.abandonAudioFocusRequest(it) } }
+        } else {
+            runCatching { am.abandonAudioFocus(audioFocusListener) }
+        }
+        hasAudioFocus = false
     }
 
     override fun togglePlayPause() {
@@ -427,6 +531,8 @@ class LibMpvEngine(
                 "eof-reached" -> {
                     if (value) {
                         isPaused = true
+                        pausedByAudioFocus = false
+                        abandonAudioFocus()
                         stopPoller()
                         emitState(PlaybackState.ENDED)
                     }
@@ -468,6 +574,14 @@ class LibMpvEngine(
         if (isReleased) return
         isReleased = true
         stopPoller()
+        abandonAudioFocus()
+        if (isDucked && isInitialized) {
+            savedVolume?.let { restore ->
+                runCatching { MPVLib.setPropertyDouble("volume", restore) }
+            }
+            isDucked = false
+            savedVolume = null
+        }
         surfaceView?.holder?.removeCallback(this)
         if (isInitialized) {
             runCatching { MPVLib.removeObserver(this) }
@@ -482,5 +596,6 @@ class LibMpvEngine(
 
     companion object {
         private const val TAG = "LibMpvEngine"
+        private const val DUCK_FACTOR = 0.25
     }
 }

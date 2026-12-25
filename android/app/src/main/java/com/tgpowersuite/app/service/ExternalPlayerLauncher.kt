@@ -144,10 +144,14 @@ object ExternalPlayerLauncher {
         val effectivePkg = targetPackage?.takeIf {
             it.isNotBlank() && isPackageInstalled(context.packageManager, it)
         }
-        val effectiveHeaders = if (effectivePkg != null) {
+        val allowedPackages = setOf(
+            PKG_MPV_NOVA, PKG_MPV_JDTECH, PKG_MPV, PKG_JUST_PLAYER,
+            PKG_VLC, PKG_MX_FREE, PKG_MX_PRO,
+        )
+        val effectiveHeaders = if (effectivePkg != null && effectivePkg in allowedPackages) {
             headers
         } else {
-            // Never broadcast local X-Core-Token to arbitrary chooser apps.
+            // Never broadcast local X-Core-Token to non-allowlisted or chooser apps.
             headers.filterKeys { !it.equals("X-Core-Token", ignoreCase = true) }
         }
 

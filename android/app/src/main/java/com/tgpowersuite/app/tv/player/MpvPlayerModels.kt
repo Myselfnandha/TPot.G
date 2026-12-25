@@ -124,3 +124,79 @@ internal object StreamAuthHeaders {
         }
     }
 }
+
+/**
+ * Pure-Kotlin debounced D-pad seek accumulator (zero Android dependencies).
+ * Accumulates repeat presses in the same direction, cancels obsolete targets on
+ * direction reversal, clamps to [0, durationMs] when duration > 0, and exposes
+ * [flush] for committing the final target on debounce expiry, key release, or play.
+ */
+class SeekAccumulator(
+    val debounceMs: Long = 260L
+) {
+    private var basePositionMs: Long = 0L
+    private var pendingDeltaMs: Long = 0L
+    private var pendingTargetMs: Long? = null
+    private var lastDirection: Int = 0
+    private var lastInputTimeMs: Long = 0L
+
+    fun hasPending(): Boolean = pendingTargetMs != null
+
+    fun pendingTargetOrNull(): Long? = pendingTargetMs
+
+    fun pendingDeltaMs(): Long = pendingDeltaMs
+
+    fun addSeek(
+        currentPosMs: Long,
+        durationMs: Long,
+        deltaMs: Long,
+        nowMs: Long = System.nanoTime() / 1_000_000L
+    ): Long {
+        val dir = when {
+            deltaMs > 0L -> 1
+            deltaMs < 0L -> -1
+            else -> 0
+        }
+        val safeCurrent = currentPosMs.coerceAtLeast(0L)
+        if (dir == 0) {
+            return clampPosition(pendingTargetMs ?: safeCurrent, durationMs)
+        }
+
+        if (pendingTargetMs != null && dir == lastDirection) {
+            pendingDeltaMs += deltaMs
+        } else {
+            // Either first seek or direction reversal: cancel obsolete pending target
+            basePositionMs = safeCurrent
+            pendingDeltaMs = deltaMs
+        }
+
+        val clamped = clampPosition(basePositionMs + pendingDeltaMs, durationMs)
+        pendingDeltaMs = clamped - basePositionMs
+        pendingTargetMs = clamped
+        lastDirection = dir
+        lastInputTimeMs = nowMs
+        return clamped
+    }
+
+    fun shouldFlush(nowMs: Long = System.nanoTime() / 1_000_000L): Boolean {
+        return pendingTargetMs != null && (nowMs - lastInputTimeMs) >= debounceMs
+    }
+
+    fun flush(): Long? {
+        val target = pendingTargetMs
+        cancel()
+        return target
+    }
+
+    fun cancel() {
+        basePositionMs = 0L
+        pendingDeltaMs = 0L
+        pendingTargetMs = null
+        lastDirection = 0
+        lastInputTimeMs = 0L
+    }
+
+    private fun clampPosition(posMs: Long, durationMs: Long): Long {
+        return if (durationMs > 0L) posMs.coerceIn(0L, durationMs) else posMs.coerceAtLeast(0L)
+    }
+}

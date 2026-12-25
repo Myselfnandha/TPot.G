@@ -121,6 +121,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -135,10 +136,12 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.session.MediaSession
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import com.tgpowersuite.app.TgPowerApp
 import com.tgpowersuite.app.core.TelemetryClient
+import com.tgpowersuite.app.tv.player.SeekAccumulator
 import com.tgpowersuite.app.tv.ui.components.TvActionButton
 import com.tgpowersuite.app.tv.ui.components.TvBadge
 import com.tgpowersuite.app.tv.ui.components.TvPrimaryButton
@@ -283,7 +286,13 @@ fun TvPlayerScreen(
         val savedSubEnabled = tvPrefs.getBoolean("subtitle_enabled", !savedSubLabel.equals("Off", ignoreCase = true))
         val savedSubCodes = resolvePrefLangCodes(savedSubLabel)
 
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+
         ExoPlayer.Builder(context, renderersFactory)
+            .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory, extractorsFactory))
             .build()
@@ -314,6 +323,9 @@ fun TvPlayerScreen(
     var totalDurationMs by remember { mutableLongStateOf((request.durationSec * 1000L).coerceAtLeast(0L)) }
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubTargetMs by remember { mutableLongStateOf(request.resumePositionMs) }
+    val seekAccumulator = remember(request.streamUrl) { SeekAccumulator(debounceMs = 260L) }
+    var seekFlushTick by remember { mutableIntStateOf(0) }
+    var seekRepeatSeen by remember { mutableStateOf(false) }
     var hudVisible by remember { mutableStateOf(true) }
     var hudInteractionTick by remember { mutableIntStateOf(0) }
     var playbackSpeed by remember { mutableFloatStateOf(1f) }
@@ -356,6 +368,28 @@ fun TvPlayerScreen(
     fun seekBySafe(deltaMs: Long) {
         val base = if (isScrubbing) scrubTargetMs else currentPosMs.coerceAtLeast(player.currentPosition.coerceAtLeast(0L))
         seekToSafe(base + deltaMs)
+    }
+
+    fun queueDebouncedSeek(deltaMs: Long) {
+        val base = if (isScrubbing) scrubTargetMs else currentPosMs.coerceAtLeast(player.currentPosition.coerceAtLeast(0L))
+        val target = seekAccumulator.addSeek(base, effectiveDurationMs(), deltaMs)
+        currentPosMs = target
+        scrubTargetMs = target
+        seekFlushTick++
+    }
+
+    fun flushDebouncedSeek() {
+        val target = seekAccumulator.flush() ?: return
+        currentPosMs = target
+        scrubTargetMs = target
+        player.seekTo(target)
+    }
+
+    LaunchedEffect(seekFlushTick) {
+        if (seekFlushTick > 0 && seekAccumulator.hasPending()) {
+            delay(seekAccumulator.debounceMs)
+            flushDebouncedSeek()
+        }
     }
 
     fun snapshotPosAndDur(): Pair<Long, Long> {
@@ -414,6 +448,11 @@ fun TvPlayerScreen(
     }
 
     DisposableEffect(player) {
+        val mediaSession = runCatching {
+            MediaSession.Builder(context, player)
+                .setId("TvPlayer-${System.identityHashCode(player)}")
+                .build()
+        }.getOrNull()
         var streamReadyReported = false
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -469,8 +508,10 @@ fun TvPlayerScreen(
         }
         player.addListener(listener)
         onDispose {
+            flushDebouncedSeek()
             saveProgressNow()
             player.removeListener(listener)
+            mediaSession?.release()
             player.release()
         }
     }
@@ -479,6 +520,7 @@ fun TvPlayerScreen(
     DisposableEffect(lifecycleOwner, player) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                flushDebouncedSeek()
                 player.pause()
                 saveProgressNow()
             }
@@ -491,7 +533,7 @@ fun TvPlayerScreen(
 
     LaunchedEffect(player) {
         while (true) {
-            if (!isScrubbing) {
+            if (!isScrubbing && !seekAccumulator.hasPending()) {
                 val pos = player.currentPosition.coerceAtLeast(0L)
                 currentPosMs = pos
             }
@@ -569,6 +611,20 @@ fun TvPlayerScreen(
             }
             .focusable()
             .onPreviewKeyEvent { ev ->
+                if (ev.type == KeyEventType.KeyUp) {
+                    when (ev.nativeKeyEvent.keyCode) {
+                        KeyEvent.KEYCODE_DPAD_LEFT,
+                        KeyEvent.KEYCODE_DPAD_RIGHT,
+                        KeyEvent.KEYCODE_MEDIA_REWIND,
+                        KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                            if (seekRepeatSeen) {
+                                seekRepeatSeen = false
+                                flushDebouncedSeek()
+                            }
+                        }
+                    }
+                    return@onPreviewKeyEvent false
+                }
                 if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 hudInteractionTick++
                 when (ev.nativeKeyEvent.keyCode) {
@@ -580,32 +636,39 @@ fun TvPlayerScreen(
                     }
                     KeyEvent.KEYCODE_DPAD_LEFT -> {
                         if (!hudVisible && playbackError == null) {
-                            seekBySafe(-10_000L)
+                            if (ev.nativeKeyEvent.repeatCount > 0) seekRepeatSeen = true
+                            val step = if (ev.nativeKeyEvent.repeatCount > 0) -30_000L else -10_000L
+                            queueDebouncedSeek(step)
                             hudVisible = true
                             true
                         } else false
                     }
                     KeyEvent.KEYCODE_DPAD_RIGHT -> {
                         if (!hudVisible && playbackError == null) {
-                            seekBySafe(10_000L)
+                            if (ev.nativeKeyEvent.repeatCount > 0) seekRepeatSeen = true
+                            val step = if (ev.nativeKeyEvent.repeatCount > 0) 30_000L else 10_000L
+                            queueDebouncedSeek(step)
                             hudVisible = true
                             true
                         } else false
                     }
                     KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                        seekBySafe(-10_000L)
+                        if (ev.nativeKeyEvent.repeatCount > 0) seekRepeatSeen = true
+                        queueDebouncedSeek(-10_000L)
                         hudVisible = true
                         true
                     }
                     KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                        seekBySafe(10_000L)
+                        if (ev.nativeKeyEvent.repeatCount > 0) seekRepeatSeen = true
+                        queueDebouncedSeek(10_000L)
                         hudVisible = true
                         true
                     }
-                    KeyEvent.KEYCODE_MEDIA_PLAY -> { player.play(); true }
-                    KeyEvent.KEYCODE_MEDIA_PAUSE -> { player.pause(); hudVisible = true; true }
+                    KeyEvent.KEYCODE_MEDIA_PLAY -> { flushDebouncedSeek(); player.play(); true }
+                    KeyEvent.KEYCODE_MEDIA_PAUSE -> { flushDebouncedSeek(); player.pause(); hudVisible = true; true }
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_SPACE -> {
                         if (ev.nativeKeyEvent.repeatCount > 0) return@onPreviewKeyEvent true
+                        flushDebouncedSeek()
                         if (player.isPlaying) player.pause() else player.play()
                         hudVisible = true
                         true
