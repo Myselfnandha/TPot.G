@@ -405,8 +405,9 @@ fun TvCinemaContent(
         }
     }
 
-    LaunchedEffect(isVisible, showChatDock, selectedChatId, sortedFilteredVideos.isNotEmpty()) {
-        if (isVisible && !didRequestInitialFocus && !cinemaHasFocus) {
+    LaunchedEffect(isVisible, showChatDock, selectedChatId, sortedFilteredVideos.isNotEmpty(), loading, loadingTopics) {
+        if (!isVisible) return@LaunchedEffect
+        if (!didRequestInitialFocus && !cinemaHasFocus) {
             val ok = when {
                 showChatDock && showingTopicsInDock -> requestFocusWithRetry(topicFirstFocus)
                 showChatDock -> requestFocusWithRetry(selectedChatFocus) || requestFocusWithRetry(firstVisibleChatFocus)
@@ -414,6 +415,8 @@ fun TvCinemaContent(
                 else -> requestFocusWithRetry(reopenDockFocus)
             }
             if (ok) didRequestInitialFocus = true
+        } else if (!showChatDock && !loading && !loadingTopics && sortedFilteredVideos.isEmpty() && !cinemaHasFocus) {
+            requestFocusWithRetry(reopenDockFocus)
         }
     }
 
@@ -454,19 +457,17 @@ fun TvCinemaContent(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         if (showingTopicsInDock) {
-                            val activeDialog = selectedDialog
-                            if (activeDialog != null) {
-                                TvTopicSelectorPane(
-                                    topics = topics,
-                                    selectedTopic = selectedTopic,
-                                    loading = loadingTopics,
-                                    onSelectTopic = handleSelectTopic,
-                                    headerSubtitle = activeDialog.title,
-                                    initialFocusRequester = topicFirstFocus,
-                                    onBackToChats = handleBackToChats,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                            }
+                            val activeDialog = requireNotNull(selectedDialog)
+                            TvTopicSelectorPane(
+                                topics = topics,
+                                selectedTopic = selectedTopic,
+                                loading = loadingTopics,
+                                onSelectTopic = handleSelectTopic,
+                                headerSubtitle = activeDialog.title,
+                                initialFocusRequester = topicFirstFocus,
+                                onBackToChats = handleBackToChats,
+                                modifier = Modifier.fillMaxSize(),
+                            )
                         } else {
                             // Header: read-only Chats (N) + Search icon + Category selector icon
                             Row(
@@ -1564,6 +1565,9 @@ private fun CinemaCardsArea(
         if (grouped) dateShelves(videos, now) else listOf(Shelf("flat", "", videos))
     }
     val progress = remember(history) { history.associateBy { it.chatId to it.messageId } }
+    val shortDateFmt = remember(now.timeZone) {
+        SimpleDateFormat("MMM d", Locale.getDefault()).apply { timeZone = now.timeZone }
+    }
     val grid = rememberLazyGridState()
     var anchor by remember(source) { mutableStateOf<String?>(null) }
     val first = shelves.firstOrNull()?.media?.firstOrNull()?.mediaKey
@@ -1604,9 +1608,9 @@ private fun CinemaCardsArea(
                 val watch = progress[video.chatId to video.messageId]
                 val duration = watch?.durationMs?.takeIf { it > 0 } ?: video.durationSecs * 1000L
                 val fraction = if (duration > 0) ((watch?.positionMs ?: 0L).toFloat() / duration).coerceIn(0f, 1f) else 0f
-                val dateLabel = remember(video.dateEpoch) {
+                val dateLabel = remember(video.dateEpoch, shortDateFmt) {
                     if (video.dateEpoch > 0L) {
-                        SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(video.dateEpoch * 1000L))
+                        shortDateFmt.format(Date(video.dateEpoch * 1000L))
                     } else null
                 }
                 val meta = listOfNotNull(
@@ -1630,7 +1634,7 @@ private fun CinemaCardsArea(
                             scaleFactor = TvTokens.CardFocusScale,
                         )
                         .onFocusChanged {
-                            nodeFocused = it.isFocused || it.hasFocus
+                            nodeFocused = it.isFocused
                             if (it.isFocused) {
                                 anchor = video.mediaKey
                                 lastFocus?.remember(restoreFocusRequester)
