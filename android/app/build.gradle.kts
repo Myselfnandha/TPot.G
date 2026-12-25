@@ -45,6 +45,18 @@ android {
         }
     }
 
+    val injectedAbis = project.findProperty("TPOT_ABI")
+        ?.toString()
+        ?.split(',')
+        ?.map { it.trim() }
+        ?.filter { it.isNotEmpty() }
+        ?.takeIf { it.isNotEmpty() }
+        ?: listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+    val abiSplitsEnabled = project.findProperty("TPOT_ABI_SPLITS")
+        ?.toString()
+        ?.toBooleanStrictOrNull()
+        ?: false
+
     defaultConfig {
         applicationId = "com.tgpowersuite.app"
         minSdk = 26
@@ -64,16 +76,19 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        val injectedAbis = project.findProperty("TPOT_ABI")
-            ?.toString()
-            ?.split(',')
-            ?.map { it.trim() }
-            ?.filter { it.isNotEmpty() }
-            ?.takeIf { it.isNotEmpty() }
-            ?: listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+        if (!abiSplitsEnabled) {
+            ndk {
+                abiFilters += injectedAbis
+            }
+        }
+    }
 
-        ndk {
-            abiFilters += injectedAbis
+    splits {
+        abi {
+            isEnable = abiSplitsEnabled
+            reset()
+            include(*injectedAbis.toTypedArray())
+            isUniversalApk = true
         }
     }
 
@@ -182,7 +197,15 @@ dependencies {
 val verifyReleaseJniLibs = tasks.register("verifyReleaseJniLibs") {
     group = "verification"
     description = "Verify that every ABI in abiFilters has a prebuilt libtg_core.so before release packaging."
-    val configuredAbis = android.defaultConfig.ndk.abiFilters.toList()
+    val configuredAbis = android.defaultConfig.ndk.abiFilters.toList().ifEmpty {
+        project.findProperty("TPOT_ABI")
+            ?.toString()
+            ?.split(',')
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.takeIf { it.isNotEmpty() }
+            ?: listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+    }
     val jniLibsDir = layout.projectDirectory.dir("src/main/jniLibs").asFile
     doLast {
         val missing = configuredAbis.filter { abi ->

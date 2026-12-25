@@ -35,6 +35,12 @@ object AppUpdater {
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 30_000
 
+    data class ApkAsset(
+        val name: String,
+        val downloadUrl: String,
+        val sizeBytes: Long = 0L,
+    )
+
     data class ReleaseInfo(
         val tagName: String,
         val versionName: String,
@@ -100,7 +106,7 @@ object AppUpdater {
 
     suspend fun checkForUpdates(context: Context): UpdateCheckResult = withContext(Dispatchers.IO) {
         val isTv = isTvDevice(context)
-        val expectedToken = if (isTv) "-android-tv-" else "-android-phone-"
+        val flavor = if (isTv) "tv" else "phone"
         val includeMinor = isMinorUpdatesEnabled(context)
         val includeBeta = false
         val localVersion = normalizeVersion(BuildConfig.VERSION_NAME)
@@ -166,38 +172,43 @@ object AppUpdater {
                     }
 
                     val assets = json.optJSONArray("assets")
-                    var matchedAsset: JSONObject? = null
+                    val apkCandidates = mutableListOf<ApkAsset>()
                     var sha256SumsUrl: String? = null
                     if (assets != null) {
                         for (i in 0 until assets.length()) {
                             val asset = assets.optJSONObject(i) ?: continue
-                            val name = asset.optString("name", "")
+                            val name = asset.optString("name", "").trim()
+                            val url = asset.optString("browser_download_url", "").trim()
                             if (name.equals("SHA256SUMS.txt", ignoreCase = true)) {
-                                sha256SumsUrl = asset.optString("browser_download_url", "").trim().ifEmpty { null }
-                            } else if (matchedAsset == null &&
-                                name.endsWith(".apk", ignoreCase = true) &&
-                                name.contains(expectedToken, ignoreCase = true)
-                            ) {
-                                matchedAsset = asset
+                                sha256SumsUrl = url.ifEmpty { null }
+                            } else if (name.endsWith(".apk", ignoreCase = true) && url.isNotEmpty()) {
+                                apkCandidates.add(
+                                    ApkAsset(
+                                        name = name,
+                                        downloadUrl = url,
+                                        sizeBytes = asset.optLong("size", 0L),
+                                    ),
+                                )
                             }
                         }
                     }
 
+                    val matchedAsset = selectBestApkAsset(
+                        assets = apkCandidates,
+                        flavor = flavor,
+                        supportedAbis = Build.SUPPORTED_ABIS?.toList().orEmpty(),
+                    )
                     if (matchedAsset == null) {
                         if (bestEligibleMissingAssetTag == null) bestEligibleMissingAssetTag = tagName
                         continue
                     }
 
-                    val downloadUrl = matchedAsset.optString("browser_download_url", "").trim()
-                    val assetName = matchedAsset.optString("name", "").trim()
-                    if (downloadUrl.isEmpty() || assetName.isEmpty()) continue
-
                     bestEligibleRelease = ReleaseInfo(
                         tagName = tagName,
                         versionName = remoteVersion,
-                        assetName = assetName,
-                        downloadUrl = downloadUrl,
-                        assetSizeBytes = matchedAsset.optLong("size", 0L),
+                        assetName = matchedAsset.name,
+                        downloadUrl = matchedAsset.downloadUrl,
+                        assetSizeBytes = matchedAsset.sizeBytes,
                         releaseNotes = json.optString("body", ""),
                         sha256SumsUrl = sha256SumsUrl,
                     )
@@ -379,6 +390,39 @@ object AppUpdater {
         } finally {
             conn.disconnect()
         }
+    }
+
+    internal fun selectBestApkAsset(
+        assets: List<ApkAsset>,
+        flavor: String,
+        supportedAbis: List<String> = emptyList(),
+    ): ApkAsset? {
+        val normalizedFlavor = flavor.trim().lowercase()
+        val expectedToken = "-android-$normalizedFlavor-"
+        val apkAssets = assets.filter { asset ->
+            val name = asset.name.trim()
+            name.endsWith(".apk", ignoreCase = true) &&
+                name.contains(expectedToken, ignoreCase = true) &&
+                asset.downloadUrl.isNotBlank()
+        }
+        if (apkAssets.isEmpty()) return null
+
+        // Prefer an exact device-ABI APK matching supportedAbis priority order.
+        for (abi in supportedAbis) {
+            val normalizedAbi = abi.trim().lowercase()
+            if (normalizedAbi.isEmpty()) continue
+            val abiSuffix = "$expectedToken$normalizedAbi.apk"
+            val exact = apkAssets.firstOrNull { it.name.trim().lowercase().endsWith(abiSuffix) }
+            if (exact != null) return exact
+        }
+
+        // Fall back cleanly to the universal APK for the target flavor.
+        val universalSuffix = "${expectedToken}universal.apk"
+        val universal = apkAssets.firstOrNull { it.name.trim().lowercase().endsWith(universalSuffix) }
+        if (universal != null) return universal
+
+        // Preserve backward compatibility with any other matching flavor APK name.
+        return apkAssets.firstOrNull()
     }
 
     internal fun parseSha256Sums(content: String, assetName: String): String? {
