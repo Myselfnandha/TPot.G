@@ -929,7 +929,7 @@ fun TvPlayerScreen(
                             Text(
                                 text = "Press OK to jump · Left/Right to scrub",
                                 color = playerPalette.accentBright,
-                                fontSize = 11.sp,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                             )
                         }
@@ -2012,7 +2012,7 @@ private fun YouTubeTimelineSeekBar(
                     Text(
                         text = "${formatPlayerMs(currentPosMs)}$deltaText",
                         color = Color.White,
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace,
                         maxLines = 1,

@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.widget.Toast
+import com.tgpowersuite.app.tv.player.StreamAuthHeaders
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -243,7 +244,7 @@ fun TvAppShell(
 
     fun launchMpvNova(req: TvPlayerRequest, forceEngine: String = CredentialStore.TV_ENGINE_LIBMPV) {
         pendingMpvRequest = req
-        val authToken = if (req.streamUrl.startsWith("http://127.0.0.1:")) RustCoreBridge.authToken else null
+        val authToken = if (StreamAuthHeaders.isLocalCoreUrl(req.streamUrl)) RustCoreBridge.authToken else null
         val intent = MpvNovaPlayerActivity.createIntent(
             context = context,
             mediaUrl = req.streamUrl,

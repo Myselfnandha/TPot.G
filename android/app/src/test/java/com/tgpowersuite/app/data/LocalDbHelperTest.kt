@@ -90,8 +90,8 @@ class LocalDbHelperTest {
     }
 
     @Test
-    fun databaseVersionIsV6AndCachePruneCutoffMathIsDeterministic() {
-        assertEquals(6, LocalDbHelper.DATABASE_VERSION)
+    fun databaseVersionIsV7AndCachePruneCutoffMathIsDeterministic() {
+        assertEquals(7, LocalDbHelper.DATABASE_VERSION)
         assertEquals(2000, LocalDbHelper.DEFAULT_LIBRARY_CACHE_MAX_ROWS)
         assertEquals(7L * 86_400_000L, LocalDbHelper.DEFAULT_LIBRARY_CACHE_MAX_AGE_MS)
 

@@ -787,6 +787,14 @@ class CoreApiClient(
                     error = "LAN URL is empty",
                 )
             }
+            if (com.tgpowersuite.app.data.CredentialStore.isCleartextLanUrl(base)) {
+                return@withContext BackendHealthResult(
+                    reachable = false,
+                    status = "cleartext_blocked",
+                    latencyMs = 0L,
+                    error = "Cleartext HTTP LAN URLs are blocked by network security policy. Use https:// instead.",
+                )
+            }
             val startNs = System.nanoTime()
             val conn = (URL("$base/api/system/health").openConnection() as HttpURLConnection)
             try {

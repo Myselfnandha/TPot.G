@@ -384,5 +384,20 @@ class CredentialStore(context: Context) {
                 "http://$trimmed"
             }
         }
+
+        /**
+         * Returns true when a configured LAN sync URL uses cleartext `http://`.
+         * Under release `network_security_config` (`cleartextTrafficPermitted="false"`),
+         * non-loopback `http://` URLs are blocked; callers should warn the user to use HTTPS.
+         */
+        fun isCleartextLanUrl(raw: String?): Boolean {
+            val normalized = normalizeLanUrl(raw)
+            if (normalized.isEmpty()) return false
+            val parsed = runCatching { java.net.URI(normalized) }.getOrNull() ?: return false
+            val scheme = parsed.scheme?.lowercase(java.util.Locale.ROOT) ?: return false
+            if (scheme != "http") return false
+            val host = parsed.host?.lowercase(java.util.Locale.ROOT) ?: return false
+            return host != "127.0.0.1" && host != "localhost"
+        }
     }
 }

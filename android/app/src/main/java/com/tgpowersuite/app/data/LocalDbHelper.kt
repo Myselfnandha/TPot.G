@@ -107,7 +107,7 @@ class LocalDbHelper(context: Context) :
                 duration_ms INTEGER NOT NULL DEFAULT 0,
                 updated_at INTEGER NOT NULL,
                 account_id TEXT NOT NULL DEFAULT '$LEGACY_ACCOUNT_ID',
-                PRIMARY KEY (chat_id, message_id)
+                PRIMARY KEY (account_id, chat_id, message_id)
             )
             """.trimIndent()
         )
@@ -195,6 +195,112 @@ class LocalDbHelper(context: Context) :
         }
         if (oldVersion < 6) {
             migrateAccountIdV6(db)
+        }
+        if (oldVersion < 7) {
+            migrateCompositePrimaryKeysV7(db)
+        }
+    }
+
+    /**
+     * Rebuilds `continue_watching` and `library_cache` so PRIMARY KEY includes `account_id`.
+     * Prevents cross-account row overwrites when two accounts share identical (chat_id, message_id).
+     */
+    private fun migrateCompositePrimaryKeysV7(db: SQLiteDatabase) {
+        db.beginTransaction()
+        try {
+            // 1. Rebuild continue_watching with PRIMARY KEY (account_id, chat_id, message_id)
+            val tmpContinue = "${TABLE_CONTINUE_WATCHING}_v7"
+            db.execSQL("DROP TABLE IF EXISTS $tmpContinue")
+            db.execSQL(
+                """
+                CREATE TABLE $tmpContinue (
+                    chat_id INTEGER NOT NULL,
+                    message_id INTEGER NOT NULL,
+                    title TEXT NOT NULL,
+                    filename TEXT NOT NULL,
+                    position_ms INTEGER NOT NULL DEFAULT 0,
+                    duration_ms INTEGER NOT NULL DEFAULT 0,
+                    updated_at INTEGER NOT NULL,
+                    account_id TEXT NOT NULL DEFAULT '$LEGACY_ACCOUNT_ID',
+                    PRIMARY KEY (account_id, chat_id, message_id)
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                INSERT OR REPLACE INTO $tmpContinue (
+                    chat_id, message_id, title, filename, position_ms, duration_ms, updated_at, account_id
+                )
+                SELECT chat_id, message_id, title, filename, position_ms, duration_ms, updated_at,
+                       COALESCE(NULLIF(TRIM(account_id), ''), '$LEGACY_ACCOUNT_ID')
+                FROM $TABLE_CONTINUE_WATCHING
+                """.trimIndent()
+            )
+            db.execSQL("DROP TABLE $TABLE_CONTINUE_WATCHING")
+            db.execSQL("ALTER TABLE $tmpContinue RENAME TO $TABLE_CONTINUE_WATCHING")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_continue_updated ON $TABLE_CONTINUE_WATCHING(updated_at DESC)")
+
+            // 2. Rebuild library_cache with PRIMARY KEY (account_id, chat_id, message_id)
+            val tmpCache = "${TABLE_LIBRARY_CACHE}_v7"
+            db.execSQL("DROP TABLE IF EXISTS $tmpCache")
+            db.execSQL(
+                """
+                CREATE TABLE $tmpCache (
+                    chat_id INTEGER NOT NULL,
+                    message_id INTEGER NOT NULL,
+                    chat_title TEXT NOT NULL DEFAULT '',
+                    document_id TEXT,
+                    filename TEXT NOT NULL DEFAULT '',
+                    title TEXT NOT NULL DEFAULT '',
+                    size_bytes INTEGER NOT NULL DEFAULT 0,
+                    duration_secs INTEGER NOT NULL DEFAULT 0,
+                    width INTEGER NOT NULL DEFAULT 0,
+                    height INTEGER NOT NULL DEFAULT 0,
+                    resolution TEXT,
+                    is_series INTEGER NOT NULL DEFAULT 0,
+                    series_name TEXT,
+                    season INTEGER,
+                    episode INTEGER,
+                    has_thumb INTEGER NOT NULL DEFAULT 0,
+                    thumb_url TEXT,
+                    stream_url TEXT,
+                    mime_type TEXT NOT NULL DEFAULT 'video/mp4',
+                    date_epoch_secs INTEGER NOT NULL DEFAULT 0,
+                    source_count INTEGER NOT NULL DEFAULT 1,
+                    scope TEXT NOT NULL DEFAULT 'all',
+                    category TEXT NOT NULL DEFAULT 'all',
+                    cached_at INTEGER NOT NULL DEFAULT 0,
+                    account_id TEXT NOT NULL DEFAULT '$LEGACY_ACCOUNT_ID',
+                    PRIMARY KEY (account_id, chat_id, message_id)
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                INSERT OR REPLACE INTO $tmpCache (
+                    chat_id, message_id, chat_title, document_id, filename, title, size_bytes,
+                    duration_secs, width, height, resolution, is_series, series_name, season,
+                    episode, has_thumb, thumb_url, stream_url, mime_type, date_epoch_secs,
+                    source_count, scope, category, cached_at, account_id
+                )
+                SELECT chat_id, message_id, chat_title, document_id, filename, title, size_bytes,
+                       duration_secs, width, height, resolution, is_series, series_name, season,
+                       episode, has_thumb, thumb_url, stream_url, mime_type, date_epoch_secs,
+                       source_count, scope, category, cached_at,
+                       COALESCE(NULLIF(TRIM(account_id), ''), '$LEGACY_ACCOUNT_ID')
+                FROM $TABLE_LIBRARY_CACHE
+                """.trimIndent()
+            )
+            db.execSQL("DROP TABLE $TABLE_LIBRARY_CACHE")
+            db.execSQL("ALTER TABLE $tmpCache RENAME TO $TABLE_LIBRARY_CACHE")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_library_cache_date ON $TABLE_LIBRARY_CACHE(date_epoch_secs DESC, cached_at DESC)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_library_cache_chat ON $TABLE_LIBRARY_CACHE(chat_id, date_epoch_secs DESC)")
+
+            createPerformanceIndexes(db)
+            createAccountIndexes(db)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
     }
 
@@ -323,7 +429,7 @@ class LocalDbHelper(context: Context) :
                 category TEXT NOT NULL DEFAULT 'all',
                 cached_at INTEGER NOT NULL DEFAULT 0,
                 account_id TEXT NOT NULL DEFAULT '$LEGACY_ACCOUNT_ID',
-                PRIMARY KEY (chat_id, message_id)
+                PRIMARY KEY (account_id, chat_id, message_id)
             )
             """.trimIndent()
         )
@@ -1090,7 +1196,7 @@ class LocalDbHelper(context: Context) :
 
     companion object {
         const val DATABASE_NAME = "tg_power_suite.db"
-        const val DATABASE_VERSION = 6
+        const val DATABASE_VERSION = 7
         const val LEGACY_ACCOUNT_ID = "legacy"
         const val DEFAULT_LIBRARY_CACHE_MAX_ROWS = 2000
         const val DEFAULT_LIBRARY_CACHE_MAX_AGE_MS = 7L * 86_400_000L

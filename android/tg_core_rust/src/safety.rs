@@ -92,15 +92,19 @@ impl AntiBanPacer {
         Ok(())
     }
 
-    pub async fn wait_for_slot(&self, slot: usize, chunk_size: usize, is_express: bool) {
+    pub async fn wait_for_slot(
+        &self,
+        slot: usize,
+        chunk_size: usize,
+        is_express: bool,
+    ) -> Result<(), u64> {
         let cap = if is_express {
             Some(EXPRESS_MAX_COOLDOWN_SLEEP)
         } else {
             None
         };
-        let _ = self
-            .wait_for_slot_bounded(slot, chunk_size, is_express, cap)
-            .await;
+        self.wait_for_slot_bounded(slot, chunk_size, is_express, cap)
+            .await
     }
 
     pub async fn report_success(&self, slot: usize, bytes: usize) {
@@ -258,13 +262,15 @@ mod tests {
         let rem = res.expect_err("expected remaining cooldown error");
         assert!(rem > 2, "expected remaining cooldown > 2s, got {rem}");
 
-        // wait_for_slot for express must also not sleep unboundedly
+        // wait_for_slot for express must return Err(rem_secs) rather than swallowing cooldown
         let start2 = Instant::now();
-        pacer.wait_for_slot(0, 512 * 1024, true).await;
+        let res2 = pacer.wait_for_slot(0, 512 * 1024, true).await;
         assert!(
             start2.elapsed() < Duration::from_millis(500),
             "express wait_for_slot must return promptly when cooldown exceeds cap"
         );
+        let rem2 = res2.expect_err("express wait_for_slot must propagate remaining cooldown");
+        assert!(rem2 > 2, "expected remaining cooldown > 2s, got {rem2}");
     }
 
     #[test]

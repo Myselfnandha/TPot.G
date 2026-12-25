@@ -436,7 +436,11 @@ async fn upload_part_with_retry(
             return Err("Upload cancelled".to_string());
         }
         tokio::select! {
-            _ = pacer.wait_for_slot(slot, bytes_len, false) => {}
+            res = pacer.wait_for_slot(slot, bytes_len, false) => {
+                if let Err(rem_secs) = res {
+                    return Err(format!("FLOOD_WAIT_{rem_secs}"));
+                }
+            }
             _ = cancel_rx.changed() => {
                 if entry.is_cancelled() {
                     return Err("Upload cancelled".to_string());
