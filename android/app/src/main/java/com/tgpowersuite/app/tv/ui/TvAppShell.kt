@@ -85,8 +85,10 @@ import com.tgpowersuite.app.data.CredentialStore
 import com.tgpowersuite.app.service.ExternalPlayerLauncher
 import com.tgpowersuite.app.tv.player.MpvNovaPlayerActivity
 import com.tgpowersuite.app.tv.ui.auth.TvAuthGateScreen
+import com.tgpowersuite.app.tv.ui.components.LocalTvLastFocus
 import com.tgpowersuite.app.tv.ui.components.TvFixedCanvas
 import com.tgpowersuite.app.tv.ui.components.TvIconButton
+import com.tgpowersuite.app.tv.ui.components.TvLastFocusHolder
 import com.tgpowersuite.app.tv.ui.components.TvMtprotoBootingScreen
 import com.tgpowersuite.app.tv.ui.components.TvNavTab
 import com.tgpowersuite.app.tv.ui.components.TvTopHeader
@@ -331,7 +333,12 @@ fun TvAppShell(
                 (maxWidth > maxHeight && (maxWidth.value * baseDensity.density) >= 1280f)
 
             val renderContent: @Composable () -> Unit = {
+                val lastFocusHolder = remember { TvLastFocusHolder() }
+                LaunchedEffect(activeTab) {
+                    lastFocusHolder.clear()
+                }
                 CompositionLocalProvider(
+                    LocalTvLastFocus provides lastFocusHolder,
                     LocalTvBackHandler provides { enabled, onBack ->
                         BackHandler(
                             enabled = enabled && activePlayer == null && !showUpdatePrompt,
@@ -406,14 +413,18 @@ fun TvAppShell(
 
                                 val focusManager = LocalFocusManager.current
                                 val recoverFocus: () -> Boolean = {
-                                    val focusedHeader = runCatching {
-                                        activeHeaderFocus.requestFocus()
-                                        true
-                                    }.getOrDefault(false)
-                                    if (focusedHeader) {
+                                    if (lastFocusHolder.restore()) {
                                         true
                                     } else {
-                                        runCatching { focusManager.moveFocus(FocusDirection.Next) }.getOrDefault(false)
+                                        val focusedHeader = runCatching {
+                                            activeHeaderFocus.requestFocus()
+                                            true
+                                        }.getOrDefault(false)
+                                        if (focusedHeader) {
+                                            true
+                                        } else {
+                                            runCatching { focusManager.moveFocus(FocusDirection.Next) }.getOrDefault(false)
+                                        }
                                     }
                                 }
 
@@ -436,7 +447,11 @@ fun TvAppShell(
                                         withFrameNanos { }
                                         delay(90L)
                                         if (!rootHasFocus) {
-                                            requestFocusWithRetry(activeHeaderFocus)
+                                            if (!lastFocusHolder.restore()) {
+                                                if (!requestFocusWithRetry(activeHeaderFocus)) {
+                                                    runCatching { focusManager.moveFocus(FocusDirection.Next) }
+                                                }
+                                            }
                                         }
                                     }
                                 }

@@ -30,10 +30,11 @@ object TvTokens {
     val AvatarSizeMedium = 36.dp
 
     val BorderThin = 1.dp
-    val FocusRingWidth = 3.dp
-    val FocusRingWidthFilled = 3.dp
+    val FocusRingWidth = 2.5.dp
+    val FocusRingWidthFilled = 2.5.dp
+    val FocusInnerRingWidth = 2.dp
     val FocusElevation = 10.dp
-    const val FocusScale = 1.035f
+    const val FocusScale = 1.03f
     const val PressScale = 0.96f
-    const val CardFocusScale = 1.06f
+    const val CardFocusScale = 1.045f
 }

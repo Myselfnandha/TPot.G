@@ -57,6 +57,7 @@ import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -155,11 +156,33 @@ private fun RoundRect.insetBy(delta: Float): RoundRect {
     )
 }
 
+class TvLastFocusHolder {
+    var lastRequester: FocusRequester? = null
+
+    fun remember(requester: FocusRequester) {
+        lastRequester = requester
+    }
+
+    fun clear() {
+        lastRequester = null
+    }
+
+    fun restore(): Boolean {
+        val req = lastRequester ?: return false
+        return runCatching {
+            req.requestFocus()
+            true
+        }.getOrDefault(false)
+    }
+}
+
+val LocalTvLastFocus = compositionLocalOf<TvLastFocusHolder?> { null }
+
 /**
- * Unified Apple TV / Leanback focus treatment:
- * smooth animated scale, theme-matched subtle uniform glow fill, and crisp inset border
- * drawn 100% inside node bounds — without altering child text color or producing clipped
- * GPU shadow bands across sibling rows.
+ * Unified Apple TV / Leanback "color sandwich" focus treatment:
+ * smooth animated scale, gentle uniform tint sheen, inner high-contrast separator ring,
+ * and crisp outer border drawn 100% inset inside node bounds — without altering child text
+ * color or clipping inside scrolling containers.
  */
 @Composable
 fun Modifier.tvFocusCard(
@@ -173,7 +196,7 @@ fun Modifier.tvFocusCard(
     baseBorderColor: Color = Color.Transparent,
     focusedBorderColor: Color? = null,
     glowTintColor: Color? = null,
-    glowAlpha: Float = 0.16f,
+    glowAlpha: Float = 0.08f,
     elevation: Dp = TvTokens.FocusElevation,
     zIndexFocused: Float = 2f,
     applyBackgroundTint: Boolean = true,
@@ -216,6 +239,8 @@ fun Modifier.tvFocusCard(
         animationSpec = animSpec,
         label = "tvFocusCardGlowA",
     )
+    val innerSeparatorColor = if (p.isDark) p.bgRoot else Color.White
+    val innerSeparatorWidth = TvTokens.FocusInnerRingWidth
 
     return this
         .zIndex(if (isFocused) zIndexFocused else 0f)
@@ -234,24 +259,33 @@ fun Modifier.tvFocusCard(
                 )
             }
             if (currentBorderWidth > 0.dp && currentBorderColor.alpha > 0f) {
-                val strokePx = currentBorderWidth.toPx()
-                val half = strokePx / 2f
-                val insetOutline = when (outline) {
-                    is Outline.Rounded -> Outline.Rounded(outline.roundRect.insetBy(half))
+                val outerStrokePx = currentBorderWidth.toPx()
+                val outerHalf = outerStrokePx / 2f
+                fun insetShape(delta: Float): Outline = when (outline) {
+                    is Outline.Rounded -> Outline.Rounded(outline.roundRect.insetBy(delta))
                     is Outline.Rectangle -> Outline.Rectangle(
                         Rect(
-                            left = outline.rect.left + half,
-                            top = outline.rect.top + half,
-                            right = (outline.rect.right - half).coerceAtLeast(outline.rect.left + half),
-                            bottom = (outline.rect.bottom - half).coerceAtLeast(outline.rect.top + half),
+                            left = outline.rect.left + delta,
+                            top = outline.rect.top + delta,
+                            right = (outline.rect.right - delta).coerceAtLeast(outline.rect.left + delta),
+                            bottom = (outline.rect.bottom - delta).coerceAtLeast(outline.rect.top + delta),
                         ),
                     )
                     is Outline.Generic -> outline
                 }
+                if (isFocused && innerSeparatorWidth > 0.dp && outline !is Outline.Generic) {
+                    val innerStrokePx = innerSeparatorWidth.toPx()
+                    val innerInset = outerStrokePx + innerStrokePx / 2f
+                    drawOutline(
+                        outline = insetShape(innerInset),
+                        color = innerSeparatorColor,
+                        style = Stroke(width = innerStrokePx),
+                    )
+                }
                 drawOutline(
-                    outline = insetOutline,
+                    outline = insetShape(outerHalf),
                     color = currentBorderColor,
-                    style = Stroke(width = strokePx),
+                    style = Stroke(width = outerStrokePx),
                 )
             }
         }
