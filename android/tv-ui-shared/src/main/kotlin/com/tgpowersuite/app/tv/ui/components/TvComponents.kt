@@ -1199,6 +1199,7 @@ fun TvTopHeader(
     accountAvatarBitmap: ImageBitmap? = null,
     updateVersion: String? = null,
     updateReadyToInstall: Boolean = false,
+    onDownFromHeader: (() -> Unit)? = null,
 ) {
     val p = LocalTPotPalette.current
     val resolvedAccount = accountBadge ?: TvAccountBadge(name = userLabel)
@@ -1294,6 +1295,14 @@ fun TvTopHeader(
                                         Modifier
                                     },
                                 )
+                                .onPreviewKeyEvent { ev ->
+                                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown && onDownFromHeader != null) {
+                                        onDownFromHeader()
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
                                 .focusProperties {
                                     left = if (idx > 0) tabRequesters[idx - 1] else FocusRequester.Cancel
                                     right = if (idx < TvNavTab.entries.lastIndex) tabRequesters[idx + 1] else FocusRequester.Cancel
@@ -1340,6 +1349,14 @@ fun TvTopHeader(
                                             Modifier
                                         },
                                     )
+                                    .onPreviewKeyEvent { ev ->
+                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown && onDownFromHeader != null) {
+                                            onDownFromHeader()
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
                                     .focusProperties {
                                         left = if (idx > 0) tabRequesters[idx - 1] else FocusRequester.Cancel
                                         right = when {

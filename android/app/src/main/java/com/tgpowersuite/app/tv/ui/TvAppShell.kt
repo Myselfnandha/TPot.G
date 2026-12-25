@@ -405,10 +405,15 @@ fun TvAppShell(
                                 }
 
                                 val focusManager = LocalFocusManager.current
-                                val recoverFocus: () -> Unit = {
-                                    val focusedHeader = runCatching { activeHeaderFocus.requestFocus() }.isSuccess
-                                    if (!focusedHeader || !rootHasFocus) {
-                                        runCatching { focusManager.moveFocus(FocusDirection.Next) }
+                                val recoverFocus: () -> Boolean = {
+                                    val focusedHeader = runCatching {
+                                        activeHeaderFocus.requestFocus()
+                                        true
+                                    }.getOrDefault(false)
+                                    if (focusedHeader) {
+                                        true
+                                    } else {
+                                        runCatching { focusManager.moveFocus(FocusDirection.Next) }.getOrDefault(false)
                                     }
                                 }
 
@@ -416,7 +421,6 @@ fun TvAppShell(
                                     onRegisterDpadFocusRecovery {
                                         if (activePlayer == null && !showUpdatePrompt && !rootHasFocus) {
                                             recoverFocus()
-                                            true
                                         } else {
                                             false
                                         }
@@ -478,6 +482,14 @@ fun TvAppShell(
                                         },
                                         updateVersion = availableRelease?.tagName,
                                         updateReadyToInstall = readyUpdate?.apkFile?.exists() == true,
+                                        onDownFromHeader = {
+                                            val moved = runCatching {
+                                                focusManager.moveFocus(FocusDirection.Down)
+                                            }.getOrDefault(false)
+                                            if (!moved) {
+                                                runCatching { focusManager.moveFocus(FocusDirection.Next) }
+                                            }
+                                        },
                                         onClickUpdateBadge = {
                                             val ready = readyUpdate
                                             if (ready != null && ready.apkFile.exists()) {
