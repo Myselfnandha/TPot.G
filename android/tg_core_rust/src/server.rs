@@ -91,7 +91,11 @@ impl AppState {
     /// Mints a short-lived, single-stream query token (`?st=<token>`) scoped strictly
     /// to `(chat_id, message_id)` so external/native players that ignore custom headers
     /// can stream without receiving the master `X-Core-Token` or process-wide `stream_token`.
-    pub fn mint_ephemeral_stream_token(&self, chat_id: i64, message_id: i32) -> Result<String, String> {
+    pub fn mint_ephemeral_stream_token(
+        &self,
+        chat_id: i64,
+        message_id: i32,
+    ) -> Result<String, String> {
         let token = random_hex_id(16)?;
         let now = std::time::Instant::now();
         let mut map = self
