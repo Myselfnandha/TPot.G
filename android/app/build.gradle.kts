@@ -61,15 +61,27 @@ android {
         applicationId = "com.tgpowersuite.app"
         minSdk = 26
         targetSdk = 35
+        val repoVersionFile = rootProject.file("../VERSION")
+        val fallbackVersionName = if (repoVersionFile.exists()) {
+            repoVersionFile.readText().trim().removePrefix("v").ifBlank { "1.1.0" }
+        } else {
+            "1.1.0"
+        }
+        val resolvedVersionName = (project.findProperty("VERSION_NAME")?.toString()
+            ?: System.getenv("VERSION_NAME"))
+            ?.takeIf { it.isNotBlank() }
+            ?: fallbackVersionName
+        val computedFallbackCode = Regex("^(\\d+)\\.(\\d+)\\.(\\d+)").find(resolvedVersionName)?.let { m ->
+            val major = m.groupValues[1].toIntOrNull() ?: 0
+            val minor = m.groupValues[2].toIntOrNull() ?: 0
+            val patch = m.groupValues[3].toIntOrNull() ?: 0
+            (major * 10000 + minor * 100 + patch).takeIf { it > 0 }
+        } ?: 2
         val resolvedVersionCode = (project.findProperty("VERSION_CODE")?.toString()
             ?: System.getenv("VERSION_CODE"))
             ?.toIntOrNull()
             ?.takeIf { it > 0 }
-            ?: 2
-        val resolvedVersionName = (project.findProperty("VERSION_NAME")?.toString()
-            ?: System.getenv("VERSION_NAME"))
-            ?.takeIf { it.isNotBlank() }
-            ?: "1.1.0"
+            ?: computedFallbackCode
 
         versionCode = resolvedVersionCode
         versionName = resolvedVersionName
@@ -192,6 +204,8 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }
 
 val verifyReleaseJniLibs = tasks.register("verifyReleaseJniLibs") {

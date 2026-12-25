@@ -150,8 +150,8 @@ fun TvAuthGateScreen(
         loadingMessage = if (gateState == GateState.Checking) "Initializing TPot.G..." else "Booting embedded Rust MTProto engine...",
         apiIdText = apiIdText,
         apiHashText = apiHashText,
-        onApiIdChange = { apiIdText = it },
-        onApiHashChange = { apiHashText = it },
+        onApiIdChange = { apiIdText = it; errorMsg = null },
+        onApiHashChange = { apiHashText = it; errorMsg = null },
         onSaveApiCreds = {
             errorMsg = null
             val parsed = apiIdText.trim().toIntOrNull()
@@ -170,7 +170,7 @@ fun TvAuthGateScreen(
         qrStatus = qrStatus,
         onRefreshQr = { qrRefreshTrigger++ },
         phoneText = phoneText,
-        onPhoneChange = { phoneText = it },
+        onPhoneChange = { phoneText = it; errorMsg = null },
         onSendPhoneCode = {
             if (busy) return@TvAuthGateContent
             val phone = phoneText.trim()

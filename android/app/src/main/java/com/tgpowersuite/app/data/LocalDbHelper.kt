@@ -80,10 +80,13 @@ data class SnifferDetection(
  * - Pre-v6 rows migrated from older installs remain explicitly scoped as `'legacy'` and are never
  *   silently reassigned to an arbitrary Telegram account.
  */
-class LocalDbHelper(context: Context) :
+class LocalDbHelper(
+    context: Context,
+    dbName: String = DATABASE_NAME,
+) :
     SQLiteOpenHelper(
         context.applicationContext,
-        DATABASE_NAME,
+        dbName,
         null,
         DATABASE_VERSION,
         createSafeErrorHandler(),
