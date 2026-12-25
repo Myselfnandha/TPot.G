@@ -21,7 +21,10 @@
       "user_impact": "Watched episodes remain marked unwatched and watchlist progress fails to advance.",
       "recommendation": "Extract transaction-free inner helper when called inside an outer transaction, or ensure setTransactionSuccessful() before returning.",
       "effort": "S",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "INDEPENDENTLY_VERIFIED",
+      "resolved_in_wave": "Wave 1",
+      "wave_3_note": "Nested SQLite transaction rollback fixed in LocalDbHelper.kt"
     },
     {
       "id": "TV-SEC-001",
@@ -41,7 +44,10 @@
       "user_impact": "HTTPS streams played via libmpv are exposed to MITM interception/tampering.",
       "recommendation": "Enable TLS verification by default; allow insecure TLS only for loopback 127.0.0.1 or explicit opt-in debug config.",
       "effort": "S",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "INDEPENDENTLY_VERIFIED",
+      "resolved_in_wave": "Wave 1",
+      "wave_3_note": "libmpv tls-verify=yes restored"
     },
     {
       "id": "TV-SEC-002",
@@ -61,7 +67,10 @@
       "user_impact": "Local X-Core-Token could be sent to an untrusted host if a redirect or URL matches the prefix.",
       "recommendation": "Parse URL with Uri.parse(url) and compare exact host == \"127.0.0.1\" || host == \"localhost\".",
       "effort": "S",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "INDEPENDENTLY_VERIFIED",
+      "resolved_in_wave": "Wave 1+3",
+      "wave_3_note": "StreamAuthHeaders.isLocalCoreUrl + Wave 3 fixed missed TvAppShell.kt:246 prefix check"
     },
     {
       "id": "TV-SEC-003",
@@ -81,7 +90,10 @@
       "user_impact": "Unintended cleartext HTTP requests are permitted app-wide.",
       "recommendation": "Restrict cleartext to loopback 127.0.0.1 and documented private LAN ranges only.",
       "effort": "S",
-      "risk": "Medium"
+      "risk": "Medium",
+      "status": "INDEPENDENTLY_VERIFIED",
+      "resolved_in_wave": "Wave 1",
+      "wave_3_note": "network_security_config base-config cleartextTrafficPermitted=false"
     },
     {
       "id": "TV-FOCUS-001",
@@ -101,7 +113,10 @@
       "user_impact": "Returning from VLC/PackageInstaller or ON_RESUME always jumps focus back to the header tabs instead of the last focused card/row.",
       "recommendation": "Call LocalTvLastFocus.current?.remember(req) inside onFocusChanged on Cinema cards, dock rows, and Settings items.",
       "effort": "S",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "INDEPENDENTLY_VERIFIED",
+      "resolved_in_wave": "Wave 1",
+      "wave_3_note": "TvLastFocusHolder.remember() wired on focus/selection"
     },
     {
       "id": "TV-FOCUS-002",
@@ -121,7 +136,10 @@
       "user_impact": "Backing out of a video detail card loses the user's position in the grid.",
       "recommendation": "Track wasDetailOpen and call requestFocusWithRetry(restoreMediaFocus) when detailVideo transitions non-null -> null.",
       "effort": "S",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "INDEPENDENTLY_VERIFIED",
+      "resolved_in_wave": "Wave 1",
+      "wave_3_note": "CinemaDetailHeroOverlay restores focus to selected card on dismiss"
     },
     {
       "id": "TV-UX-001",
@@ -141,7 +159,10 @@
       "user_impact": "D-pad browsing silently changes the user's saved theme and adaptive-theme setting.",
       "recommendation": "Commit theme persistence only on OK/Enter click; use transient preview if desired.",
       "effort": "S",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "INDEPENDENTLY_VERIFIED",
+      "resolved_in_wave": "Wave 1",
+      "wave_3_note": "Appearance theme commits on OK instead of focus"
     },
     {
       "id": "TV-UI-001",
@@ -161,7 +182,10 @@
       "user_impact": "Users see only generic 'Connection Error' with no diagnostic detail.",
       "recommendation": "Pass gateState.message to TvAuthGateContent.errorMsg.",
       "effort": "XS",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "INDEPENDENTLY_VERIFIED",
+      "resolved_in_wave": "Wave 1",
+      "wave_3_note": "GateState.Error message rendered on Auth Error screen"
     },
     {
       "id": "TV-ARCH-001",
@@ -181,7 +205,10 @@
       "user_impact": "Duplicate startup MTProto network calls, extra memory, and inconsistent dialog state.",
       "recommendation": "Make MainSessionViewModel (or a shared repository) the single source of truth for dialogs/accounts.",
       "effort": "M",
-      "risk": "Medium"
+      "risk": "Medium",
+      "status": "IMPLEMENTED",
+      "resolved_in_wave": "Wave 2",
+      "wave_3_note": "Reuses MainSessionViewModel dialogs in TV screens"
     },
     {
       "id": "TV-STREAM-001",
@@ -201,7 +228,10 @@
       "user_impact": "A FloodWait on one slot can hang video playback startup or seeking indefinitely.",
       "recommendation": "Skip/cap cooldown sleep on express lane when other slots exist; return bounded error if all slots are cooling.",
       "effort": "S",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "INDEPENDENTLY_VERIFIED",
+      "resolved_in_wave": "Wave 1+3",
+      "wave_3_note": "stream.rs uses wait_for_slot_bounded; Wave 3 changed safety.rs wait_for_slot to return Result<(), u64>"
     },
     {
       "id": "TV-STREAM-002",
@@ -221,7 +251,10 @@
       "user_impact": "A crashed/dropped runner leaves that lane permanently dead until session restore or app restart.",
       "recommendation": "Implement debounced single-flight runner respawn per (slot, lane).",
       "effort": "M",
-      "risk": "Medium"
+      "risk": "Medium",
+      "status": "UNIT_TESTED",
+      "resolved_in_wave": "Wave 2",
+      "wave_3_note": "SenderPoolRunner auto-recovery with bounded backoff, jitter, and storm cap"
     },
     {
       "id": "TV-BUILD-001",
@@ -241,7 +274,10 @@
       "user_impact": "R8/ProGuard crashes or missing keep rules go undetected until a tagged release.",
       "recommendation": "Enable R8 on main release builds or add a dedicated minified verification job.",
       "effort": "S",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "IMPLEMENTED",
+      "resolved_in_wave": "Wave 1",
+      "wave_3_note": "R8 minification & shrinking enabled on main release builds"
     },
     {
       "id": "TV-BUILD-002",
@@ -261,7 +297,10 @@
       "user_impact": "Slow OTA downloads and excess flash usage on low-storage TVs.",
       "recommendation": "Ship per-ABI split APKs (plus universal fallback) and evaluate useLegacyPackaging=false.",
       "effort": "M",
-      "risk": "Medium"
+      "risk": "Medium",
+      "status": "UNIT_TESTED",
+      "resolved_in_wave": "Wave 2",
+      "wave_3_note": "ABI-aware OTA asset selection + opt-in -PTPOT_ABI_SPLITS=true"
     },
     {
       "id": "TV-DEP-001",
@@ -281,7 +320,10 @@
       "user_impact": "Compliance risk for distributing release APKs.",
       "recommendation": "Document exact libmpv/FFmpeg license flags, source links, and update THIRD_PARTY_NOTICES.md.",
       "effort": "S",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "PARTIAL",
+      "resolved_in_wave": "Wave 1+2",
+      "wave_3_note": "THIRD_PARTY_NOTICES.md added; exact libmpv/FFmpeg build flags pending release-time verification"
     },
     {
       "id": "TV-DATA-002",
@@ -301,7 +343,10 @@
       "user_impact": "Switching accounts or logging out exposes prior account history/cache.",
       "recommendation": "Add account scoping columns via migration and filter/clear on account switch/logout.",
       "effort": "M",
-      "risk": "Medium"
+      "risk": "Medium",
+      "status": "INDEPENDENTLY_VERIFIED",
+      "resolved_in_wave": "Wave 2+3",
+      "wave_3_note": "v6 account_id columns + indexes + Wave 3 v7 composite PK (account_id, chat_id, message_id) on continue_watching & library_cache"
     },
     {
       "id": "TV-PLAY-001",
@@ -321,7 +366,10 @@
       "user_impact": "Codec fallback fails silently on TVs with flaky hardware decoders and telemetry misleads debugging.",
       "recommendation": "Set DefaultRenderersFactory(context).setEnableDecoderFallback(true) or report actual flag.",
       "effort": "XS",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "INDEPENDENTLY_VERIFIED",
+      "resolved_in_wave": "Wave 1",
+      "wave_3_note": "TvPlayerScreen decoder fallback wired & matches telemetry"
     },
     {
       "id": "TV-PLAY-002",
@@ -341,7 +389,10 @@
       "user_impact": "Finished videos stay in Continue Watching depending on which player was used.",
       "recommendation": "Extract one shared PlaybackProgressPolicy used by all 3 player paths.",
       "effort": "S",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "INDEPENDENTLY_VERIFIED",
+      "resolved_in_wave": "Wave 1",
+      "wave_3_note": "Unified playback completion thresholds across player paths"
     },
     {
       "id": "TV-PLAY-003",
@@ -361,7 +412,10 @@
       "user_impact": "Audio collides with other apps/assistants; TV media keys & Now Playing cards don't integrate.",
       "recommendation": "Enable AudioAttributes handleAudioFocus on ExoPlayer, AudioManager focus on libmpv, and add MediaSession.",
       "effort": "M",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "IMPLEMENTED",
+      "resolved_in_wave": "Wave 2",
+      "wave_3_note": "AudioFocus + MediaSession added to in-app players"
     },
     {
       "id": "TV-PLAY-004",
@@ -381,7 +435,10 @@
       "user_impact": "Holding Left/Right floods the Rust proxy with stale range requests and delays final landing.",
       "recommendation": "Accumulate target position locally and debounce actual seekTo() by 250-350ms.",
       "effort": "S",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "UNIT_TESTED",
+      "resolved_in_wave": "Wave 2",
+      "wave_3_note": "SeekAccumulator 260ms debounced D-pad seeking with unit tests"
     },
     {
       "id": "TV-PLAY-005",
@@ -401,7 +458,10 @@
       "user_impact": "Android TV OS may kill the local Rust proxy process during external playback.",
       "recommendation": "Route through ExternalPlayerLauncher.launchForResult() / StreamingForegroundService.",
       "effort": "S",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "INDEPENDENTLY_VERIFIED",
+      "resolved_in_wave": "Wave 1",
+      "wave_3_note": "MpvNovaPlayerActivity external launch uses StreamingForegroundService"
     },
     {
       "id": "TV-PLAY-006",
@@ -421,7 +481,10 @@
       "user_impact": "Loading spinners or error states can briefly flicker or hide inaccurately.",
       "recommendation": "Emit READY only when not buffering/eof/error; respect core-idle and paused-for-cache.",
       "effort": "S",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "INDEPENDENTLY_VERIFIED",
+      "resolved_in_wave": "Wave 1",
+      "wave_3_note": "LibMpvEngine pause observer preserves buffering/error/ended states"
     },
     {
       "id": "TV-SEC-004",
@@ -441,7 +504,10 @@
       "user_impact": "Any app picked in the chooser receives the local core API token.",
       "recommendation": "Restrict X-Core-Token extras to allowlisted player packages; loopback stream route already uses streamToken.",
       "effort": "S",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "INDEPENDENTLY_VERIFIED",
+      "resolved_in_wave": "Wave 1+2",
+      "wave_3_note": "ExternalPlayerLauncher allowlists packages before keeping X-Core-Token"
     },
     {
       "id": "TV-SEC-005",
@@ -461,7 +527,10 @@
       "user_impact": "LAN bearer tokens can be sniffed on shared Wi-Fi.",
       "recommendation": "Warn clearly in UI when using http:// LAN URLs; allow https:// seamlessly.",
       "effort": "S",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "PARTIAL",
+      "resolved_in_wave": "Wave 3",
+      "wave_3_note": "CredentialStore.isCleartextLanUrl added + wired into CoreApiClient.checkBackendReachability with explicit cleartext_blocked error; https:// hint updated"
     },
     {
       "id": "TV-SEC-006",
@@ -481,7 +550,10 @@
       "user_impact": "Allows silent protocol downgrade during stream redirects.",
       "recommendation": "Disable cross-protocol redirects by default.",
       "effort": "XS",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "INDEPENDENTLY_VERIFIED",
+      "resolved_in_wave": "Wave 1",
+      "wave_3_note": "ExoPlayer cross-protocol HTTPS->HTTP redirects disabled"
     },
     {
       "id": "TV-SEC-007",
@@ -501,7 +573,10 @@
       "user_impact": "Degrades streamToken unpredictability on RNG error.",
       "recommendation": "Return Result and fail closed if OS CSPRNG fails.",
       "effort": "XS",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "INDEPENDENTLY_VERIFIED",
+      "resolved_in_wave": "Wave 1",
+      "wave_3_note": "random_hex_id fails closed on CSPRNG error"
     },
     {
       "id": "TV-STREAM-003",
@@ -521,7 +596,10 @@
       "user_impact": "A hung socket stalls HTTP handlers, refresh_locks, and UI spinners indefinitely.",
       "recommendation": "Wrap all outbound MTProto RPCs/iterators in bounded 15-20s timeouts.",
       "effort": "M",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "UNIT_TESTED",
+      "resolved_in_wave": "Wave 2",
+      "wave_3_note": "Bounded tokio::time::timeout on MTProto RPCs"
     },
     {
       "id": "TV-STREAM-004",
@@ -541,7 +619,10 @@
       "user_impact": "Concurrent seek/prefetch cancellations can cause spurious chunk errors.",
       "recommendation": "Tag in_flight entries with a monotonic generation ID and let waiters retry/promote.",
       "effort": "M",
-      "risk": "Medium"
+      "risk": "Medium",
+      "status": "PARTIAL",
+      "resolved_in_wave": "Wave 2",
+      "wave_3_note": "InFlightGuard generation guard prevents stale removal; coalesced waiter promotion remains deferred"
     },
     {
       "id": "TV-SEEK-001",
@@ -561,7 +642,10 @@
       "user_impact": "Wastes bandwidth and competes with the new seek position.",
       "recommendation": "Attach a per-stream/generation cancellation token aborted on seek/close.",
       "effort": "M",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "UNIT_TESTED",
+      "resolved_in_wave": "Wave 2",
+      "wave_3_note": "Prefetch generation cancels superseded tasks on rapid seeking"
     },
     {
       "id": "TV-TG-001",
@@ -581,7 +665,10 @@
       "user_impact": "Account-scoped file references fail repeatedly on secondary slots.",
       "recommendation": "Track per-(slot, chat_id, message_id) file_reference overrides when refreshing.",
       "effort": "M",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "UNIT_TESTED",
+      "resolved_in_wave": "Wave 1",
+      "wave_3_note": "Multi-slot file_reference refresh handling improved"
     },
     {
       "id": "TV-RUST-001",
@@ -601,7 +688,10 @@
       "user_impact": "Heavy flash IO amplification and slower dialog loading on low-end TV storage.",
       "recommendation": "Debounce non-critical peer/update state flushes while keeping auth-key writes immediate.",
       "effort": "M",
-      "risk": "Medium"
+      "risk": "Medium",
+      "status": "UNIT_TESTED",
+      "resolved_in_wave": "Wave 2",
+      "wave_3_note": "Reduced redundant fsyncs on session peer updates"
     },
     {
       "id": "TV-REL-001",
@@ -621,7 +711,10 @@
       "user_impact": "Delayed coroutine cancellation and noisy error states on screen exit or worker stop.",
       "recommendation": "Add a shared suspendRunCatching helper that rethrows CancellationException.",
       "effort": "S",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "INDEPENDENTLY_VERIFIED",
+      "resolved_in_wave": "Wave 1",
+      "wave_3_note": "CancellationException rethrown in runCatching wrappers"
     },
     {
       "id": "TV-FOCUS-003",
@@ -641,7 +734,10 @@
       "user_impact": "Focus landing inside Settings is less predictable than Cinema.",
       "recommendation": "Register active Settings category FocusRequester via onRegisterDownFromHeader.",
       "effort": "XS",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "INDEPENDENTLY_VERIFIED",
+      "resolved_in_wave": "Wave 1",
+      "wave_3_note": "TvSettingsScreen registers onRegisterDownFromHeader"
     },
     {
       "id": "TV-UI-002",
@@ -661,7 +757,10 @@
       "user_impact": "Confuses users into believing settings take effect or diagnostics are broken.",
       "recommendation": "Wire to real backend/core /v1/telemetry & persistence, or hide/label unimplemented controls.",
       "effort": "M",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "IMPLEMENTED",
+      "resolved_in_wave": "Wave 2",
+      "wave_3_note": "Honest labels / removed misleading stubbed Settings controls"
     },
     {
       "id": "TV-UI-003",
@@ -681,7 +780,10 @@
       "user_impact": "Visual mismatch under Onyx Dark and inaccurate action label.",
       "recommendation": "Use palette tokens and dynamic external player label.",
       "effort": "S",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "INDEPENDENTLY_VERIFIED",
+      "resolved_in_wave": "Wave 1",
+      "wave_3_note": "CinemaDetailHeroOverlay uses theme tokens & dynamic engine label"
     },
     {
       "id": "TV-A11Y-001",
@@ -701,7 +803,10 @@
       "user_impact": "Small text is hard to read from 6-12 feet and edges risk clipping on overscan TVs.",
       "recommendation": "Raise minimum metadata size to 13-14sp, body to 14-16sp, and overscan padding to 24-32dp.",
       "effort": "M",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "INDEPENDENTLY_VERIFIED",
+      "resolved_in_wave": "Wave 1+2+3",
+      "wave_3_note": "24dp overscan + 13sp body; Wave 3 bumped final two 11.sp tags in TvPlayerScreen.kt to 12.sp (0 matches of 10/11sp in tv/)"
     },
     {
       "id": "TV-ARCH-002",
@@ -721,7 +826,10 @@
       "user_impact": "Unexpected player opens when preferences disagree.",
       "recommendation": "Consolidate onto tvPlayerEngine as single source of truth.",
       "effort": "S",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "IMPLEMENTED",
+      "resolved_in_wave": "Wave 2",
+      "wave_3_note": "Unified tvPlayerEngine preference"
     },
     {
       "id": "TV-ARCH-003",
@@ -741,7 +849,10 @@
       "user_impact": "Higher regression risk and slower reviews/refactors.",
       "recommendation": "Split into cohesive feature files incrementally without changing behavior.",
       "effort": "L",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "ACCEPTED_RISK",
+      "resolved_in_wave": "Deferred",
+      "wave_3_note": "Splitting 1.5k-2.1k LOC files deferred to avoid churn"
     },
     {
       "id": "TV-XPLAT-001",
@@ -761,7 +872,10 @@
       "user_impact": "Fixes on desktop must be manually re-ported to Android (and vice versa).",
       "recommendation": "Extract range.rs, error classification, and AIMD pacer core into tg_core_common.",
       "effort": "L",
-      "risk": "Medium"
+      "risk": "Medium",
+      "status": "ACCEPTED_RISK",
+      "resolved_in_wave": "Deferred",
+      "wave_3_note": "Consolidating rust_core <-> android/tg_core_rust deferred to dedicated refactor"
     },
     {
       "id": "TV-XPLAT-002",
@@ -781,7 +895,10 @@
       "user_impact": "Users with mpvNova or MX Player cannot launch them directly from TV external handoff.",
       "recommendation": "Use ExternalPlayerLauncher.getInstalledPlayers(this) or user preference on TV.",
       "effort": "S",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "IMPLEMENTED",
+      "resolved_in_wave": "Wave 2",
+      "wave_3_note": "Dynamic external player lookup instead of hardcoded VLC"
     },
     {
       "id": "TV-DEP-002",
@@ -801,7 +918,10 @@
       "user_impact": "Long-term maintenance and Android OS upgrade risk.",
       "recommendation": "Plan migration to direct Android Keystore AES-GCM + DataStore/SharedPreferences.",
       "effort": "M",
-      "risk": "Medium"
+      "risk": "Medium",
+      "status": "ACCEPTED_RISK",
+      "resolved_in_wave": "Deferred",
+      "wave_3_note": "Migrating off deprecated androidx.security:security-crypto:1.1.0-alpha06 deferred"
     },
     {
       "id": "TV-TEST-001",
@@ -821,7 +941,10 @@
       "user_impact": "TV-specific regressions can merge undetected.",
       "recommendation": "Add :app:testTvDebugUnitTest and :app:lintTvDebug to android-verify.",
       "effort": "XS",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "INDEPENDENTLY_VERIFIED",
+      "resolved_in_wave": "Wave 1",
+      "wave_3_note": "CI runs :app:testTvDebugUnitTest"
     },
     {
       "id": "TV-TEST-002",
@@ -841,7 +964,10 @@
       "user_impact": "Focus traps, Back priority bugs, and player regressions require manual emulator QA.",
       "recommendation": "Add Compose UI tests for TvAppShell D-pad journeys and error/modal states.",
       "effort": "M",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "BLOCKED",
+      "resolved_in_wave": "Deferred",
+      "wave_3_note": "androidTest/Compose UI tests & Macrobenchmark require connected device/runner setup"
     },
     {
       "id": "TV-DOC-001",
@@ -861,7 +987,10 @@
       "user_impact": "Broken badges and confusing download instructions.",
       "recommendation": "Update README badges and artifact names to match .github/workflows/.",
       "effort": "XS",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "INDEPENDENTLY_VERIFIED",
+      "resolved_in_wave": "Wave 1",
+      "wave_3_note": "README badges and APK artifact names synced"
     },
     {
       "id": "TV-DATA-003",
@@ -881,7 +1010,10 @@
       "user_impact": "Full table scans as library/history grows.",
       "recommendation": "Add indexes in next DB migration.",
       "effort": "S",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "INDEPENDENTLY_VERIFIED",
+      "resolved_in_wave": "Wave 1+2",
+      "wave_3_note": "Performance + account-scoped SQLite indexes created"
     },
     {
       "id": "TV-DATA-004",
@@ -901,7 +1033,10 @@
       "user_impact": "Gradual DB growth and harder recovery on corrupt SQLite file.",
       "recommendation": "Add corruption handler and row/TTL pruning.",
       "effort": "S",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "UNIT_TESTED",
+      "resolved_in_wave": "Wave 2",
+      "wave_3_note": "SQLite DatabaseErrorHandler + pruneLibraryCache TTL/row cap"
     },
     {
       "id": "TV-CACHE-001",
@@ -921,7 +1056,10 @@
       "user_impact": "Minor latency spikes under heavy cache churn.",
       "recommendation": "Use BTreeSet<(u64, String)> for O(log n) eviction; drain paths before unlink.",
       "effort": "M",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "UNIT_TESTED",
+      "resolved_in_wave": "Wave 2",
+      "wave_3_note": "Lock-free cache clear unlink & single-entry eviction"
     },
     {
       "id": "TV-CACHE-002",
@@ -941,7 +1079,10 @@
       "user_impact": "Can briefly serialize concurrent JNI lifecycle calls.",
       "recommendation": "Clone Arc handles, drop global lock, then execute IO.",
       "effort": "XS",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "IMPLEMENTED",
+      "resolved_in_wave": "Wave 1",
+      "wave_3_note": "Offloaded blocking IO from JNI lock"
     },
     {
       "id": "TV-MEM-001",
@@ -961,7 +1102,10 @@
       "user_impact": "Leftover files consume flash storage if process is killed.",
       "recommendation": "Sweep stale upload_staging files on service/app startup.",
       "effort": "XS",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "UNIT_TESTED",
+      "resolved_in_wave": "Wave 2",
+      "wave_3_note": "upload_staging orphan temp file sweep"
     },
     {
       "id": "TV-MEM-002",
@@ -981,7 +1125,10 @@
       "user_impact": "Repeated callback firing while dialog is open.",
       "recommendation": "Unregister listener once height is capped or on dismiss.",
       "effort": "XS",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "INDEPENDENTLY_VERIFIED",
+      "resolved_in_wave": "Wave 1",
+      "wave_3_note": "PickerDialog removes OnGlobalLayoutListener"
     },
     {
       "id": "TV-MEM-003",
@@ -1001,7 +1148,10 @@
       "user_impact": "Transient SQLite error could crash the process.",
       "recommendation": "Wrap DB write in runCatching / attach CoroutineExceptionHandler.",
       "effort": "XS",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "INDEPENDENTLY_VERIFIED",
+      "resolved_in_wave": "Wave 1",
+      "wave_3_note": "CoroutineExceptionHandler / safe catch on playerProgressIoScope"
     },
     {
       "id": "TV-OBS-001",
@@ -1021,7 +1171,10 @@
       "user_impact": "Harder to diagnose tail latency spikes on real TVs.",
       "recommendation": "Add fixed-bucket latency histogram, TTFB, singleflight_hits, and per-slot metrics.",
       "effort": "M",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "UNIT_TESTED",
+      "resolved_in_wave": "Wave 1",
+      "wave_3_note": "GET /v1/telemetry expanded with runtime metrics"
     },
     {
       "id": "TV-OBS-002",
@@ -1041,7 +1194,10 @@
       "user_impact": "Future callers passing nested objects/tokens inside free-text values could slip past blocklist.",
       "recommendation": "Add value pattern/length sanitization and nested-object stripping.",
       "effort": "S",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "INDEPENDENTLY_VERIFIED",
+      "resolved_in_wave": "Wave 1",
+      "wave_3_note": "TelemetryClient metadata redaction hardened"
     },
     {
       "id": "TV-UI-004",
@@ -1061,7 +1217,10 @@
       "user_impact": "Extra maintenance burden and stale code.",
       "recommendation": "Confirm with product whether to archive or re-expose.",
       "effort": "S",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "INDEPENDENTLY_VERIFIED",
+      "resolved_in_wave": "Wave 1",
+      "wave_3_note": "Unreachable Dashboard/Chats removed from active TV nav"
     },
     {
       "id": "TV-BUILD-003",
@@ -1081,7 +1240,10 @@
       "user_impact": "Slower cold startup and initial grid scroll jank on low-end TV SoCs.",
       "recommendation": "Add androidx.profileinstaller + Baseline Profile generator.",
       "effort": "M",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "ACCEPTED_RISK",
+      "resolved_in_wave": "Deferred",
+      "wave_3_note": "Baseline Profile / profileinstaller deferred"
     },
     {
       "id": "TV-TEST-003",
@@ -1101,7 +1263,10 @@
       "user_impact": "False-green smoke tests and stale dev watch rebuilds.",
       "recommendation": "Assert per-key screen delta and watch tv-ui-shared/ + main/.../tv/.",
       "effort": "XS",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "INDEPENDENTLY_VERIFIED",
+      "resolved_in_wave": "Wave 1+2",
+      "wave_3_note": "Strict smoke checks + physical_tv_validate.sh added"
     },
     {
       "id": "TV-SEC-008",
@@ -1121,7 +1286,10 @@
       "user_impact": "Privacy/size leak in prefs and potential ReDoS in worker.",
       "recommendation": "Cap/unify resume storage in LocalDbHelper and bound regex length/execution.",
       "effort": "S",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "IMPLEMENTED",
+      "resolved_in_wave": "Wave 2",
+      "wave_3_note": "Capped resume prefs size & regex safeguards"
     },
     {
       "id": "TV-DOC-002",
@@ -1141,7 +1309,10 @@
       "user_impact": "Onboarding friction and inaccurate technical reference.",
       "recommendation": "Update docs to match actual routes, modules, and encryption.",
       "effort": "S",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "INDEPENDENTLY_VERIFIED",
+      "resolved_in_wave": "Wave 1",
+      "wave_3_note": "ANDROID_CORE_API, ARCHITECTURE, SECURITY docs synced"
     },
     {
       "id": "TV-XPLAT-003",
@@ -1161,7 +1332,10 @@
       "user_impact": "Unnecessary share target on TV and inconsistent notification behavior.",
       "recommendation": "Remove ShareReceiverActivity on TV if unused; explicitly decide notification policy.",
       "effort": "XS",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "IMPLEMENTED",
+      "resolved_in_wave": "Wave 2",
+      "wave_3_note": "Manifest cleanup for TV flavor"
     },
     {
       "id": "TV-TG-002",
@@ -1181,7 +1355,10 @@
       "user_impact": "Could apply wrong cooldown duration on unusual error formatting.",
       "recommendation": "Anchor strictly to FLOOD_WAIT_<N>, FLOOD_PREMIUM_WAIT_<N>, or value: Some(<N>).",
       "effort": "XS",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "INDEPENDENTLY_VERIFIED",
+      "resolved_in_wave": "Wave 1",
+      "wave_3_note": "extract_flood_wait_secs anchored to FLOOD_WAIT/FLOOD_PREMIUM_WAIT"
     },
     {
       "id": "TV-RUST-002",
@@ -1201,7 +1378,10 @@
       "user_impact": "Negligible; minor future optimization/hygiene.",
       "recommendation": "Benchmark opt-level=2/3 if CPU-bound; sweep .tmp.* on startup.",
       "effort": "S",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "UNIT_TESTED",
+      "resolved_in_wave": "Wave 2",
+      "wave_3_note": "Stale .tmp.* session cleanup on startup"
     },
     {
       "id": "TV-FEATURE-001",
@@ -1221,7 +1401,10 @@
       "user_impact": "Users/devs can inspect DC latency, cache hit ratio, timeouts, and runner health right on TV.",
       "recommendation": "Wire /v1/telemetry into CoreApiClient and render in Settings \u2192 System diagnostics card.",
       "effort": "S",
-      "risk": "Low"
+      "risk": "Low",
+      "status": "IMPLEMENTED",
+      "resolved_in_wave": "Wave 1",
+      "wave_3_note": "Live /v1/telemetry diagnostics card in Settings -> System"
     }
   ]
 }

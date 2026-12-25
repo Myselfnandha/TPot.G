@@ -1,93 +1,42 @@
 {
   "base_commit": "1fcef4b2df169dae46b15e7eabbf61e7ebbef4c6",
   "wave_1_head": "ddec8f8",
+  "wave_2_head": "25b195b",
   "date": "2026-12-25",
-  "mode": "IMPLEMENTATION_WAVE_2",
-  "status": "COMPLETE_WAVE_2",
+  "mode": "IMPLEMENTATION_WAVE_3",
+  "status": "COMPLETE_WAVE_3",
   "pushed_to_remote": false,
   "original_findings_total": 61,
-  "wave_1_verified_full": 24,
-  "wave_1_partial": 11,
-  "wave_1_incorrect": 0,
-  "wave_2_resolved_or_hardened": [
-    "TV-STREAM-002",
-    "TV-STREAM-003",
-    "TV-SEEK-001",
-    "TV-CACHE-001",
-    "TV-RUST-001",
-    "TV-DATA-002",
-    "TV-DATA-004",
-    "TV-PLAY-003",
-    "TV-PLAY-004",
-    "TV-SEC-004",
-    "TV-SEC-008",
-    "TV-ARCH-001",
-    "TV-ARCH-002",
-    "TV-XPLAT-002",
-    "TV-XPLAT-003",
-    "TV-A11Y-001",
-    "TV-UI-002",
-    "TV-MEM-001",
-    "TV-BUILD-002"
-  ],
-  "deferred_or_blocked": [
-    {
-      "id": "TV-STREAM-001-WRAPPER",
-      "reason": "safety.rs:95 wait_for_slot() discards Err(rem_secs) for express callers (stream.rs uses wait_for_slot_bounded properly; upload.rs passes is_express=false)."
-    },
-    {
-      "id": "TV-SEC-005",
-      "reason": "LAN sync URLs default to http://; blocked by network_security_config base-config=false (documented tradeoff \u2014 HTTPS recommended for LAN sync)."
-    },
-    {
-      "id": "TV-ARCH-003",
-      "reason": "Splitting 1.5k-2.1k LOC files deferred to avoid noisy churn."
-    },
-    {
-      "id": "TV-XPLAT-001",
-      "reason": "Large rust_core <-> android/tg_core_rust consolidation deferred to dedicated refactor."
-    },
-    {
-      "id": "TV-DEP-002",
-      "reason": "Migrating off deprecated androidx.security:security-crypto:1.1.0-alpha06 deferred."
-    },
-    {
-      "id": "TV-TEST-002",
-      "reason": "androidTest / Compose UI tests & Macrobenchmark require connected test runner setup."
-    },
-    {
-      "id": "PHYSICAL_TV_QA",
-      "reason": "Blocked \u2014 no physical Xiaomi/Redmi MediaTek Android TV connected. Executable script added at android/scripts/physical_tv_validate.sh."
-    }
+  "findings_reconciled": 61,
+  "status_breakdown": {
+    "INDEPENDENTLY_VERIFIED": 31,
+    "UNIT_TESTED": 12,
+    "IMPLEMENTED": 10,
+    "PARTIAL": 3,
+    "ACCEPTED_RISK": 4,
+    "BLOCKED": 1
+  },
+  "weighted_score": 78.2,
+  "verdict": "READY FOR PHYSICAL TV VALIDATION",
+  "wave_3_fixes": [
+    "LocalDbHelper v6->v7 composite PRIMARY KEY (account_id, chat_id, message_id) on continue_watching and library_cache",
+    "TvAppShell.kt:247 exact URI host check via StreamAuthHeaders.isLocalCoreUrl (TV-SEC-002)",
+    "safety.rs wait_for_slot returns Result<(), u64> and upload.rs handles Err(rem_secs) (TV-STREAM-001)",
+    "TvPlayerScreen.kt lines 932 and 2015 bumped 11.sp -> 12.sp (TV-A11Y-001)",
+    "CredentialStore.isCleartextLanUrl wired into CoreApiClient.checkBackendReachability + https:// hint + unit tests (TV-SEC-005)",
+    "All 61/61 findings reconciled in docs/audit/android-tv/FINDINGS.json"
   ],
   "verification": {
     "android_tg_core_rust_fmt": "PASS",
     "android_tg_core_rust_clippy": "PASS (-D warnings)",
-    "android_tg_core_rust_tests": {
-      "passed": 47,
-      "failed": 0,
-      "before_wave_1": 40,
-      "after_wave_1": 44
-    },
-    "tg_core_common_tests": {
-      "passed": 1,
-      "failed": 0
-    },
-    "gradle_tvDebug_unit_tests": {
-      "suites": 9,
-      "passed": 44,
-      "failed": 0,
-      "before_wave_1": 29,
-      "after_wave_1": 32
-    },
-    "gradle_phoneDebug_unit_tests": {
-      "suites": 9,
-      "passed": 44,
-      "failed": 0,
-      "before_wave_1": 29,
-      "after_wave_1": 32
-    },
+    "android_tg_core_rust_tests": { "passed": 47, "failed": 0 },
+    "tg_core_common_tests": { "passed": 1, "failed": 0 },
+    "gradle_tvDebug_unit_tests": { "suites": 10, "passed": 46, "failed": 0, "errors": 0, "skipped": 0 },
+    "gradle_phoneDebug_unit_tests": { "suites": 10, "passed": 46, "failed": 0, "errors": 0, "skipped": 0 },
     "tv_preview_compile": "PASS",
-    "physical_tv_validate_sh": "PASS (--no-launch on emulator-5554, v16.8.0 API 36 x86_64)"
+    "assemble_tv_debug_apk": { "status": "PASS", "size": "89M", "path": "android/app/build/outputs/apk/tv/debug/app-tv-debug.apk" },
+    "track_l_independent_review": { "issues": 0, "risks_initial": 2, "risks_mitigated": 2 },
+    "emulator_runtime_check": "UNAVAILABLE (emulator-5554 disconnected)",
+    "physical_tv_qa": "BLOCKED (no physical Xiaomi/Redmi TV connected)"
   }
 }
