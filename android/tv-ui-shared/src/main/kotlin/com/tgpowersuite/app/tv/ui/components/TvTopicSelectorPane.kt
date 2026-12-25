@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -84,13 +85,27 @@ fun TvTopicSelectorPane(
     val totalUnread = remember(topics) { topics.sumOf { it.unreadCount.coerceAtLeast(0).toLong() } }
     val latestDateSec = remember(topics) { topics.maxOfOrNull { it.lastDateSec } ?: 0L }
     val fallbackFocusRequester = remember { FocusRequester() }
+    val allTopicsFocusRequester = remember { FocusRequester() }
     val targetFocusRequester = initialFocusRequester ?: fallbackFocusRequester
+    val listState = rememberLazyListState()
     var didRequestInitialFocus by remember { mutableStateOf(false) }
 
-    LaunchedEffect(loading, topics.isNotEmpty()) {
+    LaunchedEffect(loading, topics.isNotEmpty(), selectedTopic?.id) {
         if (!didRequestInitialFocus && (!loading || topics.isNotEmpty())) {
             didRequestInitialFocus = true
-            runCatching { targetFocusRequester.requestFocus() }
+            val selectedIndex = if (selectedTopic != null) {
+                topics.indexOfFirst { it.id == selectedTopic.id }
+            } else {
+                -1
+            }
+            if (selectedIndex >= 0) {
+                runCatching { listState.scrollToItem(selectedIndex + 1) }
+            }
+            val focused = requestFocusWithRetry(targetFocusRequester)
+            if (!focused) {
+                runCatching { listState.scrollToItem(0) }
+                requestFocusWithRetry(allTopicsFocusRequester)
+            }
         }
     }
 
@@ -197,10 +212,11 @@ fun TvTopicSelectorPane(
             }
         } else {
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
-                contentPadding = PaddingValues(vertical = 2.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 item(key = "all_topics") {
@@ -216,7 +232,12 @@ fun TvTopicSelectorPane(
                         iconTint = p.accentBright,
                         pinned = false,
                         closed = false,
-                        modifier = if (isSelected || topics.isEmpty()) Modifier.focusRequester(targetFocusRequester) else Modifier,
+                        modifier = Modifier
+                            .focusRequester(allTopicsFocusRequester)
+                            .then(
+                                if (isSelected || topics.isEmpty()) Modifier.focusRequester(targetFocusRequester)
+                                else Modifier,
+                            ),
                         onClick = { onSelectTopic(null) },
                     )
                 }

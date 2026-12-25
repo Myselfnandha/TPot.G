@@ -692,18 +692,19 @@ fun TvAppShell(
                 }
             }
 
+            // Tab back navigation: return from DASHBOARD/SETTINGS to CINEMA
+            // Placed BEFORE renderContent() so drawer BackHandlers inside content take priority.
+            BackHandler(enabled = gateState is GateState.Ready && activePlayer == null && !showUpdatePrompt && activeTab != TvNavTab.CINEMA) {
+                activeTab = TvNavTab.CINEMA
+                uiPrefs.edit().putString("active_tab", TvNavTab.CINEMA.name).apply()
+            }
+
             if (shouldUseFixedCanvas) {
                 TvFixedCanvas(overscanPadding = 12.dp) {
                     renderContent()
                 }
             } else {
                 renderContent()
-            }
-
-            // Tab back navigation: return from DASHBOARD/SETTINGS to CINEMA
-            BackHandler(enabled = gateState is GateState.Ready && activePlayer == null && !showUpdatePrompt && activeTab != TvNavTab.CINEMA) {
-                activeTab = TvNavTab.CINEMA
-                uiPrefs.edit().putString("active_tab", TvNavTab.CINEMA.name).apply()
             }
 
             // Modal back navigation: dismiss update prompt

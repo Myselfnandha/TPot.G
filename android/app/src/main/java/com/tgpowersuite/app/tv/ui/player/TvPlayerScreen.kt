@@ -142,14 +142,18 @@ import com.tgpowersuite.app.tv.ui.components.TvActionButton
 import com.tgpowersuite.app.tv.ui.components.TvBadge
 import com.tgpowersuite.app.tv.ui.components.TvPrimaryButton
 import com.tgpowersuite.app.tv.ui.components.TvSecondaryButton
+import com.tgpowersuite.app.tv.ui.components.requestFocusWithRetry
 import com.tgpowersuite.app.tv.ui.theme.LocalTPotPalette
 import com.tgpowersuite.app.tv.ui.theme.TvTokens
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
+
+private val playerProgressIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
 data class TvPlayerRequest(
     val title: String,
@@ -326,6 +330,7 @@ fun TvPlayerScreen(
     val subtitlesFocus = remember { FocusRequester() }
     val speedFocus = remember { FocusRequester() }
     val qualityFocus = remember { FocusRequester() }
+    val retryFocus = remember { FocusRequester() }
     var pendingDialogReturnTarget by remember { mutableStateOf<FocusRequester?>(null) }
 
     fun effectiveDurationMs(): Long {
@@ -358,7 +363,7 @@ fun TvPlayerScreen(
 
     fun persistProgress(pos: Long, dur: Long) {
         if (dur > 0L) {
-            CoroutineScope(Dispatchers.IO).launch {
+            playerProgressIoScope.launch {
                 TgPowerApp.instance.localDb.upsertContinueWatching(
                     chatId = request.chatId,
                     messageId = request.messageId,
@@ -482,7 +487,7 @@ fun TvPlayerScreen(
         while (true) {
             delay(10_000L)
             val (pos, dur) = snapshotPosAndDur()
-            withContext(Dispatchers.IO) { persistProgress(pos, dur) }
+            persistProgress(pos, dur)
         }
     }
 
@@ -494,9 +499,16 @@ fun TvPlayerScreen(
         }
     }
 
+    // Focus error overlay Retry button when playback fails
+    LaunchedEffect(playbackError) {
+        if (playbackError != null) {
+            requestFocusWithRetry(retryFocus)
+        }
+    }
+
     // Transfer D-pad focus reliably when HUD visibility or track picker dialogs change
-    LaunchedEffect(hudVisible, showAudioDialog, showSubtitleDialog, showSpeed, showQuality) {
-        if (!showAudioDialog && !showSubtitleDialog && !showSpeed && !showQuality) {
+    LaunchedEffect(hudVisible, playbackError, showAudioDialog, showSubtitleDialog, showSpeed, showQuality) {
+        if (playbackError == null && !showAudioDialog && !showSubtitleDialog && !showSpeed && !showQuality) {
             val target = if (hudVisible) {
                 pendingDialogReturnTarget ?: playPauseFocus
             } else {
@@ -514,7 +526,9 @@ fun TvPlayerScreen(
     }
 
     BackHandler {
-        if (isScrubbing) {
+        if (playbackError != null) {
+            onClose()
+        } else if (isScrubbing) {
             isScrubbing = false
             scrubTargetMs = currentPosMs
         } else if (hudVisible) {
@@ -545,14 +559,14 @@ fun TvPlayerScreen(
                         } else false
                     }
                     KeyEvent.KEYCODE_DPAD_LEFT -> {
-                        if (!hudVisible) {
+                        if (!hudVisible && playbackError == null) {
                             seekBySafe(-10_000L)
                             hudVisible = true
                             true
                         } else false
                     }
                     KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                        if (!hudVisible) {
+                        if (!hudVisible && playbackError == null) {
                             seekBySafe(10_000L)
                             hudVisible = true
                             true
@@ -665,6 +679,7 @@ fun TvPlayerScreen(
                     TvPrimaryButton(
                         label = "Retry",
                         onClick = { retryPlayback() },
+                        modifier = Modifier.focusRequester(retryFocus),
                     )
                     TvSecondaryButton(
                         label = "Open in VLC",
@@ -691,6 +706,7 @@ fun TvPlayerScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .focusProperties { canFocus = hudVisible && playbackError == null }
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
@@ -1463,6 +1479,7 @@ private fun SubtitleStylePill(
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
+            .zIndex(if (focused) 1f else 0f)
             .scale(scale)
             .clip(shape)
             .background(bg)
@@ -1502,8 +1519,7 @@ private fun SubtitlePickerDialog(
         val first = remember { FocusRequester() }
         val slide = remember { Animatable(1f) }
         LaunchedEffect(Unit) {
-            withFrameNanos {}
-            runCatching { first.requestFocus() }
+            requestFocusWithRetry(first)
             slide.animateTo(0f, tween(200))
         }
         BoxWithConstraints(
@@ -1683,8 +1699,7 @@ private fun TrackPickerDialog(
         val first = remember { FocusRequester() }
         val slide = remember { Animatable(1f) }
         LaunchedEffect(Unit) {
-            withFrameNanos {}
-            runCatching { first.requestFocus() }
+            requestFocusWithRetry(first)
             slide.animateTo(0f, tween(200))
         }
         BoxWithConstraints(
@@ -1993,7 +2008,9 @@ private fun YouTubeTimelineSeekBar(
                             onScrubMove(next)
                             true
                         }
-                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                        KeyEvent.KEYCODE_DPAD_CENTER,
+                        KeyEvent.KEYCODE_ENTER,
+                        KeyEvent.KEYCODE_NUMPAD_ENTER -> {
                             if (isScrubbing) {
                                 onScrubCommit(currentPosMs)
                                 true

@@ -79,9 +79,13 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawOutline
@@ -108,6 +112,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tgpowersuite.app.tv.ui.models.TvAccountBadge
 import com.tgpowersuite.app.tv.ui.models.TvGridSort
+import com.tgpowersuite.app.tv.ui.screens.LocalTvBackHandler
 import com.tgpowersuite.app.tv.ui.theme.LocalTPotPalette
 import com.tgpowersuite.app.tv.ui.theme.TvTokens
 
@@ -129,10 +134,32 @@ suspend fun requestFocusWithRetry(
     return false
 }
 
+private fun RoundRect.insetBy(delta: Float): RoundRect {
+    val newLeft = left + delta
+    val newTop = top + delta
+    val newRight = (right - delta).coerceAtLeast(newLeft)
+    val newBottom = (bottom - delta).coerceAtLeast(newTop)
+    fun CornerRadius.shrink(): CornerRadius = CornerRadius(
+        x = (x - delta).coerceAtLeast(0f),
+        y = (y - delta).coerceAtLeast(0f),
+    )
+    return RoundRect(
+        left = newLeft,
+        top = newTop,
+        right = newRight,
+        bottom = newBottom,
+        topLeftCornerRadius = topLeftCornerRadius.shrink(),
+        topRightCornerRadius = topRightCornerRadius.shrink(),
+        bottomRightCornerRadius = bottomRightCornerRadius.shrink(),
+        bottomLeftCornerRadius = bottomLeftCornerRadius.shrink(),
+    )
+}
+
 /**
  * Unified Apple TV / Leanback focus treatment:
- * smooth animated scale, theme-matched ambient/spot glow shadow, subtle tint sheen,
- * and pronounced border fill — without altering child text color.
+ * smooth animated scale, theme-matched subtle uniform glow fill, and crisp inset border
+ * drawn 100% inside node bounds — without altering child text color or producing clipped
+ * GPU shadow bands across sibling rows.
  */
 @Composable
 fun Modifier.tvFocusCard(
@@ -170,14 +197,6 @@ fun Modifier.tvFocusCard(
         animationSpec = animSpec,
         label = "tvFocusCardScale",
     )
-    val shadowElev by animateDpAsState(
-        targetValue = if (isFocused) elevation else 0.dp,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMediumLow,
-        ),
-        label = "tvFocusCardElev",
-    )
     val currentBorderWidth by animateDpAsState(
         targetValue = if (isFocused) borderWidth else baseBorderWidth,
         animationSpec = spring(
@@ -197,18 +216,13 @@ fun Modifier.tvFocusCard(
         animationSpec = animSpec,
         label = "tvFocusCardGlowA",
     )
-    val shadowColor = resolvedGlowTint.copy(alpha = if (p.isDark) 0.55f else 0.40f)
 
     return this
         .zIndex(if (isFocused) zIndexFocused else 0f)
         .graphicsLayer {
             scaleX = scale
             scaleY = scale
-            shadowElevation = shadowElev.toPx()
-            this.shape = shape
             clip = false
-            ambientShadowColor = shadowColor
-            spotShadowColor = shadowColor
         }
         .drawWithContent {
             drawContent()
@@ -220,10 +234,24 @@ fun Modifier.tvFocusCard(
                 )
             }
             if (currentBorderWidth > 0.dp && currentBorderColor.alpha > 0f) {
+                val strokePx = currentBorderWidth.toPx()
+                val half = strokePx / 2f
+                val insetOutline = when (outline) {
+                    is Outline.Rounded -> Outline.Rounded(outline.roundRect.insetBy(half))
+                    is Outline.Rectangle -> Outline.Rectangle(
+                        Rect(
+                            left = outline.rect.left + half,
+                            top = outline.rect.top + half,
+                            right = (outline.rect.right - half).coerceAtLeast(outline.rect.left + half),
+                            bottom = (outline.rect.bottom - half).coerceAtLeast(outline.rect.top + half),
+                        ),
+                    )
+                    is Outline.Generic -> outline
+                }
                 drawOutline(
-                    outline = outline,
+                    outline = insetOutline,
                     color = currentBorderColor,
-                    style = Stroke(width = currentBorderWidth.toPx()),
+                    style = Stroke(width = strokePx),
                 )
             }
         }
@@ -307,14 +335,12 @@ private fun TvGlassInteractiveButton(
             .clip(shape)
             .then(if (isInteractive) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
             .clickable(
-                enabled = enabled,
+                enabled = isInteractive,
                 interactionSource = interactionSource,
                 indication = ripple(color = if (filled) p.onAccent else p.accentBright),
                 onClick = {
-                    if (!loading) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onClick()
-                    }
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
                 },
             ),
         shape = shape,
@@ -616,6 +642,18 @@ fun TvDpadTextField(
     val keyboard = LocalSoftwareKeyboardController.current
     var isEditing by remember { mutableStateOf(false) }
 
+    LocalTvBackHandler.current(isEditing) {
+        isEditing = false
+        keyboard?.hide()
+    }
+
+    LaunchedEffect(isEditing) {
+        if (isEditing) {
+            withFrameNanos { }
+            keyboard?.show()
+        }
+    }
+
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
@@ -649,7 +687,6 @@ fun TvDpadTextField(
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
                         if (!isEditing) {
                             isEditing = true
-                            keyboard?.show()
                             true
                         } else {
                             false
@@ -668,13 +705,11 @@ fun TvDpadTextField(
                         isEditing = false
                         keyboard?.hide()
                         focusManager.moveFocus(FocusDirection.Down)
-                        true
                     }
                     Key.DirectionUp -> {
                         isEditing = false
                         keyboard?.hide()
                         focusManager.moveFocus(FocusDirection.Up)
-                        true
                     }
                     Key.DirectionLeft -> {
                         if (!isEditing) {
@@ -1408,11 +1443,10 @@ fun TvUpdatePromptDialog(
 ) {
     val p = LocalTPotPalette.current
     val downloadFocus = remember { FocusRequester() }
-    LaunchedEffect(downloadPercent) {
-        if (downloadPercent == null) {
-            androidx.compose.runtime.withFrameNanos { }
-            runCatching { downloadFocus.requestFocus() }
-        }
+    val hideFocus = remember { FocusRequester() }
+    val isDownloading = downloadPercent != null
+    LaunchedEffect(isDownloading) {
+        requestFocusWithRetry(if (isDownloading) hideFocus else downloadFocus)
     }
     Box(
         modifier = Modifier
@@ -1469,14 +1503,23 @@ fun TvUpdatePromptDialog(
                 Text(errorMessage, color = p.danger, fontSize = 11.sp)
             }
             if (downloadPercent != null) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    androidx.compose.material3.LinearProgressIndicator(
-                        progress = { (downloadPercent / 100f).coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)),
-                        color = p.accent,
-                        trackColor = p.bgSurfaceAlt,
-                    )
-                    Text("Downloading APK... $downloadPercent%", color = p.accentBright, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        androidx.compose.material3.LinearProgressIndicator(
+                            progress = { (downloadPercent / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)),
+                            color = p.accent,
+                            trackColor = p.bgSurfaceAlt,
+                        )
+                        Text("Downloading APK... $downloadPercent%", color = p.accentBright, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TvSecondaryButton(
+                            label = "Hide",
+                            onClick = onDismiss,
+                            modifier = Modifier.focusRequester(hideFocus),
+                        )
+                    }
                 }
             } else {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
@@ -1586,14 +1629,28 @@ fun TvConfirmButton(
     accentColor: Color? = null,
 ) {
     val confirming = remember(label, prompt) { androidx.compose.runtime.mutableStateOf(false) }
-    TvSecondaryButton(label, { confirming.value = true }, icon = icon, compact = compact, accentColor = accentColor)
+    val wasOpen = remember { androidx.compose.runtime.mutableStateOf(false) }
+    val origin = remember { FocusRequester() }
+    LaunchedEffect(confirming.value) {
+        if (wasOpen.value && !confirming.value) {
+            requestFocusWithRetry(origin)
+        }
+        wasOpen.value = confirming.value
+    }
+    TvSecondaryButton(
+        label = label,
+        onClick = { confirming.value = true },
+        modifier = Modifier.focusRequester(origin),
+        icon = icon,
+        compact = compact,
+        accentColor = accentColor,
+    )
     if (confirming.value) {
         val cancel = remember { FocusRequester() }
         val p = LocalTPotPalette.current
         androidx.compose.ui.window.Dialog(onDismissRequest = { confirming.value = false }) {
             LaunchedEffect(Unit) {
-                androidx.compose.runtime.withFrameNanos { }
-                runCatching { cancel.requestFocus() }
+                requestFocusWithRetry(cancel)
             }
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(p.bgSurfaceAlt)
                 .verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -1620,8 +1677,7 @@ fun TvSidePanel(title: String, dismiss: () -> Unit, showBack: Boolean = true, ac
         val first = remember { FocusRequester() }
         val slide = remember { androidx.compose.animation.core.Animatable(1f) }
         LaunchedEffect(Unit) {
-            androidx.compose.runtime.withFrameNanos { }
-            runCatching { first.requestFocus() }
+            requestFocusWithRetry(first)
             slide.animateTo(0f, androidx.compose.animation.core.tween(200))
         }
         BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.28f))) {
@@ -1646,8 +1702,7 @@ fun TvChoice(title: String, current: String, choices: List<String>, select: (Str
     val close = { panelOpen.value = false }
     LaunchedEffect(panelOpen.value) {
         if (wasOpen.value && !panelOpen.value) {
-            androidx.compose.runtime.withFrameNanos { }
-            runCatching { origin.requestFocus() }
+            requestFocusWithRetry(origin)
         }
         wasOpen.value = panelOpen.value
     }

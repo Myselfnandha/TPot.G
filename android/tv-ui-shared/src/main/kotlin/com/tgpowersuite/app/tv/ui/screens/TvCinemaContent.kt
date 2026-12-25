@@ -73,6 +73,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
@@ -264,7 +265,7 @@ fun TvCinemaContent(
         )
     }
 
-    var detailKey by remember(selectedChatId, selectedTopic?.id) { mutableStateOf<String?>(null) }
+    var detailVideo by remember(selectedChatId, selectedTopic?.id) { mutableStateOf<TvMediaItem?>(null) }
 
     val dockListState = rememberLazyListState()
     val selectedDialog = remember(dialogs, selectedChatId) {
@@ -343,16 +344,16 @@ fun TvCinemaContent(
         onToggleChatDock(true)
     }
 
-    LocalTvBackHandler.current(detailKey != null) {
-        detailKey = null
+    LocalTvBackHandler.current(detailVideo != null) {
+        detailVideo = null
     }
-    LocalTvBackHandler.current(detailKey == null && dockSearchExpanded && showChatDock) {
+    LocalTvBackHandler.current(detailVideo == null && dockSearchExpanded && showChatDock) {
         dockSearchExpanded = false
     }
-    LocalTvBackHandler.current(detailKey == null && !dockSearchExpanded && showingTopicsInDock) {
+    LocalTvBackHandler.current(detailVideo == null && !dockSearchExpanded && showingTopicsInDock) {
         handleBackToChats()
     }
-    LocalTvBackHandler.current(detailKey == null && !dockSearchExpanded && !showingTopicsInDock && !showChatDock) {
+    LocalTvBackHandler.current(detailVideo == null && !dockSearchExpanded && !showingTopicsInDock && !showChatDock) {
         showChatDock = true
         onToggleChatDock(true)
     }
@@ -381,18 +382,14 @@ fun TvCinemaContent(
     }
 
     LaunchedEffect(isVisible, showChatDock, selectedChatId, sortedFilteredVideos.isNotEmpty()) {
-        if (isVisible && !didRequestInitialFocus) {
-            didRequestInitialFocus = true
-            withFrameNanos { }
-            if (!cinemaHasFocus) {
-                val ok = when {
-                    showChatDock && showingTopicsInDock -> topicFirstFocus.tryTvFocus()
-                    showChatDock -> selectedChatFocus.tryTvFocus() || firstVisibleChatFocus.tryTvFocus()
-                    sortedFilteredVideos.isNotEmpty() -> firstMediaFocus.tryTvFocus()
-                    else -> reopenDockFocus.tryTvFocus()
-                }
-                if (!ok) didRequestInitialFocus = false
+        if (isVisible && !didRequestInitialFocus && !cinemaHasFocus) {
+            val ok = when {
+                showChatDock && showingTopicsInDock -> requestFocusWithRetry(topicFirstFocus)
+                showChatDock -> requestFocusWithRetry(selectedChatFocus) || requestFocusWithRetry(firstVisibleChatFocus)
+                sortedFilteredVideos.isNotEmpty() -> requestFocusWithRetry(firstMediaFocus)
+                else -> requestFocusWithRetry(reopenDockFocus)
             }
+            if (ok) didRequestInitialFocus = true
         }
     }
 
@@ -408,7 +405,7 @@ fun TvCinemaContent(
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .focusProperties { canFocus = detailKey == null },
+                .focusProperties { canFocus = detailVideo == null },
         ) {
             // Left 30% Chat Dock (folds smoothly to hidden when chat or topic is selected)
             AnimatedVisibility(
@@ -560,6 +557,7 @@ fun TvCinemaContent(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .padding(horizontal = 4.dp, vertical = 2.dp)
                                         .height(38.dp)
                                         .tvFocusCard(
                                             focused = dockSearchFocused,
@@ -567,10 +565,13 @@ fun TvCinemaContent(
                                             scaleFactor = TvTokens.FocusScale,
                                             baseBorderWidth = 1.dp,
                                             baseBorderColor = p.borderSubtle,
+                                            elevation = 0.dp,
                                             applyBackgroundTint = false,
                                         )
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(p.bgRoot.copy(alpha = if (p.isDark) 0.78f else 0.94f))
+                                        .background(
+                                            p.bgRoot.copy(alpha = if (p.isDark) 0.78f else 0.94f),
+                                            RoundedCornerShape(10.dp),
+                                        )
                                         .padding(horizontal = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -676,7 +677,7 @@ fun TvCinemaContent(
                                 LazyColumn(
                                     state = dockListState,
                                     modifier = Modifier.weight(1f).fillMaxWidth().focusGroup(),
-                                    contentPadding = PaddingValues(vertical = 2.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
                                     if (showSavedInDock) {
@@ -696,9 +697,12 @@ fun TvCinemaContent(
                                                         pressed = rowPressed,
                                                         shape = RoundedCornerShape(12.dp),
                                                         scaleFactor = TvTokens.FocusScale,
+                                                        elevation = 0.dp,
                                                     )
-                                                    .clip(RoundedCornerShape(12.dp))
-                                                    .background(if (savedIsSelected) p.accentDim else Color.Transparent)
+                                                    .background(
+                                                        if (savedIsSelected) p.accentDim else Color.Transparent,
+                                                        RoundedCornerShape(12.dp),
+                                                    )
                                                     .clickable(interactionSource = rowInteraction, indication = null) {
                                                         onSelectChat(resolvedSavedChatId, savedDialog?.title ?: "Saved Messages")
                                                         showChatDock = false
@@ -769,9 +773,12 @@ fun TvCinemaContent(
                                                     pressed = pressed,
                                                     shape = RoundedCornerShape(12.dp),
                                                     scaleFactor = TvTokens.FocusScale,
+                                                    elevation = 0.dp,
                                                 )
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(if (isSelected) p.accentDim else Color.Transparent)
+                                                .background(
+                                                    if (isSelected) p.accentDim else Color.Transparent,
+                                                    RoundedCornerShape(12.dp),
+                                                )
                                                 .clickable(interactionSource = interaction, indication = null) {
                                                     handleSelectDialog(dlg)
                                                 }
@@ -866,7 +873,17 @@ fun TvCinemaContent(
 
                         // Top Bar: Reopen dock button (left) + Search input & Sort by pill (right)
                         Row(
-                            modifier = Modifier.fillMaxWidth().focusGroup(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusGroup()
+                                .onPreviewKeyEvent { ev ->
+                                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionUp && onFocusHeader != null) {
+                                        onFocusHeader()
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                },
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
@@ -1052,7 +1069,7 @@ fun TvCinemaContent(
                                     mediaAreaFocusRequester = mediaAreaFocus,
                                     leftDockFocusRequester = if (showChatDock) selectedChatFocus else null,
                                     leftDockFallbackFocusRequester = if (showChatDock) firstVisibleChatFocus else null,
-                                    onCardClick = { media -> detailKey = media.mediaKey },
+                                    onCardClick = { media -> detailVideo = media },
                                     onQuickPlay = { media, resumeMs -> onPlay(media, resumeMs) },
                                 )
                             }
@@ -1063,18 +1080,16 @@ fun TvCinemaContent(
         }
 
         // Full-screen Hero Detail Overlay (media_1798196915727_df69e112.png)
-        val detailVideo = remember(sortedFilteredVideos, detailKey) {
-            detailKey?.let { key -> sortedFilteredVideos.firstOrNull { it.mediaKey == key } }
-        }
-        if (detailVideo != null && isVisible) {
+        val activeDetail = detailVideo
+        if (activeDetail != null && isVisible) {
             val watch = continueItems.firstOrNull {
-                it.chatId == detailVideo.chatId && it.messageId == detailVideo.messageId
+                it.chatId == activeDetail.chatId && it.messageId == activeDetail.messageId
             }
             val resumeMs = watch?.let {
                 if (it.durationMs <= 0 || it.positionMs < it.durationMs) it.positionMs.coerceAtLeast(0L) else 0L
             } ?: 0L
-            val nextEp = remember(sortedFilteredVideos, detailVideo) {
-                detailVideo.episodeInfo?.let { ep ->
+            val nextEp = remember(sortedFilteredVideos, activeDetail) {
+                activeDetail.episodeInfo?.let { ep ->
                     sortedFilteredVideos
                         .filter { c ->
                             c.episodeInfo?.let {
@@ -1085,23 +1100,23 @@ fun TvCinemaContent(
                 }
             }
             CinemaDetailHeroOverlay(
-                video = detailVideo,
+                video = activeDetail,
                 chatName = selectedChatName,
                 resumeMs = resumeMs,
                 playbackSummaryText = playbackSummaryText,
                 nextEpisode = nextEp,
                 thumbProvider = thumbProvider,
-                onDismiss = { detailKey = null },
+                onDismiss = { detailVideo = null },
                 onPlay = { ms ->
-                    detailKey = null
-                    onPlay(detailVideo, ms)
+                    detailVideo = null
+                    onPlay(activeDetail, ms)
                 },
                 onPlayExternal = {
-                    detailKey = null
-                    onPlayVlc(detailVideo, resumeMs)
+                    detailVideo = null
+                    onPlayVlc(activeDetail, resumeMs)
                 },
                 onPlayNext = { next ->
-                    detailKey = null
+                    detailVideo = null
                     onPlay(next, 0L)
                 },
             )
@@ -1109,6 +1124,7 @@ fun TvCinemaContent(
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun CinemaDetailHeroOverlay(
     video: TvMediaItem,
@@ -1127,8 +1143,7 @@ private fun CinemaDetailHeroOverlay(
     val playFocus = remember { FocusRequester() }
 
     LaunchedEffect(video.mediaKey) {
-        withFrameNanos { }
-        playFocus.tryTvFocus()
+        requestFocusWithRetry(playFocus)
     }
 
     val formatExt = remember(video.filename) {
@@ -1140,6 +1155,18 @@ private fun CinemaDetailHeroOverlay(
         modifier = Modifier
             .fillMaxSize()
             .zIndex(20f)
+            .focusProperties {
+                @Suppress("DEPRECATION")
+                exit = { FocusRequester.Cancel }
+            }
+            .onPreviewKeyEvent { ev ->
+                if (ev.type == KeyEventType.KeyDown && (ev.key == Key.Back || ev.key == Key.Escape)) {
+                    onDismiss()
+                    true
+                } else {
+                    false
+                }
+            }
             .background(Color(0xFF0A1014).copy(alpha = 0.94f))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -1472,7 +1499,7 @@ private fun CinemaCardsArea(
     LazyVerticalGrid(
         columns = GridCells.Fixed(columns),
         state = grid,
-        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(TvTokens.CardGap),
         verticalArrangement = Arrangement.spacedBy(18.dp),
         modifier = Modifier.fillMaxSize().focusRequester(mediaAreaFocusRequester).focusGroup(),
@@ -1541,8 +1568,7 @@ private fun CinemaCardsArea(
                                 false
                             }
                         }
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(p.bgRoot)
+                        .background(p.bgRoot, RoundedCornerShape(10.dp))
                         .combinedClickable(
                             interactionSource = cardInteraction,
                             indication = null,
@@ -1666,6 +1692,18 @@ private fun TvGatedSearchField(
     val keyboard = LocalSoftwareKeyboardController.current
     var isEditing by remember { mutableStateOf(false) }
 
+    LocalTvBackHandler.current(isEditing) {
+        isEditing = false
+        keyboard?.hide()
+    }
+
+    LaunchedEffect(isEditing) {
+        if (isEditing) {
+            withFrameNanos { }
+            keyboard?.show()
+        }
+    }
+
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
@@ -1685,7 +1723,6 @@ private fun TvGatedSearchField(
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
                         if (!isEditing) {
                             isEditing = true
-                            keyboard?.show()
                             true
                         } else {
                             false
@@ -1704,13 +1741,11 @@ private fun TvGatedSearchField(
                         isEditing = false
                         keyboard?.hide()
                         focusManager.moveFocus(FocusDirection.Down)
-                        true
                     }
                     Key.DirectionUp -> {
                         isEditing = false
                         keyboard?.hide()
                         focusManager.moveFocus(FocusDirection.Up)
-                        true
                     }
                     Key.DirectionLeft -> {
                         if (!isEditing) {

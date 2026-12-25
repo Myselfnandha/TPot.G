@@ -13,6 +13,7 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -255,6 +256,7 @@ fun TvChatsContent(
                 } else {
                     LazyColumn(
                         modifier = Modifier.weight(1f).fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         items(filteredDialogs, key = { it.chatId }) { dlg ->
@@ -278,9 +280,12 @@ fun TvChatsContent(
                                         focused = focused,
                                         shape = RoundedCornerShape(12.dp),
                                         scaleFactor = TvTokens.FocusScale,
+                                        elevation = 0.dp,
                                     )
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(if (isSelected) p.accentDim else Color.Transparent)
+                                    .background(
+                                        if (isSelected) p.accentDim else Color.Transparent,
+                                        RoundedCornerShape(12.dp),
+                                    )
                                     .clickable(interactionSource = interaction, indication = null) {
                                         onSelectDialog(dlg)
                                     }
@@ -391,18 +396,23 @@ fun TvChatsContent(
                             modifier = Modifier.align(Alignment.Center),
                         )
                     } else {
-                        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), reverseLayout = true) {
+                        LazyColumn(
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            reverseLayout = true,
+                        ) {
                             items(messages, key = { it.messageId }) { msg ->
                                 var reading by remember { mutableStateOf(false) }
                                 TvSurfaceCard(
                                     cornerRadius = TvTokens.CardRadiusSmall,
-                                    selected = reading,
+                                    selected = false,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .tvFocusCard(
                                             focused = reading,
                                             shape = RoundedCornerShape(TvTokens.CardRadiusSmall),
-                                            scaleFactor = TvTokens.FocusScale,
+                                            scaleFactor = 1.0f,
+                                            elevation = 0.dp,
                                         )
                                         .onFocusChanged { reading = it.isFocused }
                                         .focusable(),

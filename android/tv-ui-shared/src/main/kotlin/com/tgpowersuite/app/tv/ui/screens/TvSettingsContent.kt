@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -221,8 +222,7 @@ fun TvSettingsContent(
     val advancedFocus = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {
-        withFrameNanos { }
-        runCatching { categoryRequesters[category.ordinal].requestFocus() }
+        requestFocusWithRetry(categoryRequesters[category.ordinal])
     }
 
     var audioLang by remember(initialAudioLang) { mutableStateOf(initialAudioLang) }
@@ -338,19 +338,20 @@ fun TvSettingsContent(
                             category = cat
                         }
                     }
+                    val categoryShape = RoundedCornerShape(999.dp)
                     Row(
                         modifier = chipModifier
                             .tvFocusCard(
                                 focused = focused,
                                 pressed = pressed,
-                                shape = RoundedCornerShape(999.dp),
+                                shape = categoryShape,
                                 scaleFactor = TvTokens.FocusScale,
                                 baseBorderWidth = if (selected) 1.dp else 0.dp,
                                 baseBorderColor = if (selected) p.borderSubtle else Color.Transparent,
+                                elevation = 0.dp,
                                 applyBackgroundTint = true,
                             )
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(if (selected) p.bgSurfaceAlt else Color.Transparent)
+                            .background(if (selected) p.bgSurfaceAlt else Color.Transparent, categoryShape)
                             .clickable(interactionSource = interaction, indication = null) { category = cat }
                             .padding(horizontal = 14.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -375,6 +376,7 @@ fun TvSettingsContent(
                 if (isCompact) {
                     LazyRow(
                         modifier = Modifier.fillMaxWidth().focusGroup(),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -398,6 +400,7 @@ fun TvSettingsContent(
                                 .width(235.dp)
                                 .fillMaxHeight()
                                 .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
                                 .focusGroup(),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
@@ -425,6 +428,7 @@ fun TvSettingsContent(
                     LazyColumn(
                         state = detailState,
                         modifier = Modifier.weight(1f).fillMaxHeight().focusGroup(),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         item {
@@ -833,7 +837,12 @@ fun TvSettingsContent(
                                             }
 
                                             // Exactly 2 theme cards side-by-side
-                                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                            ) {
                                                 AVAILABLE_THEMES.forEach { mode ->
                                                     val preview = paletteFor(mode)
                                                     val active = currentTheme == mode
@@ -850,19 +859,23 @@ fun TvSettingsContent(
                                                         TPotThemeMode.MIDNIGHT_EMERALD -> Icons.Rounded.Bolt
                                                     }
                                                     val cardLabel = "${mode.displayName} (${mode.subtitle})"
+                                                    val themeCardShape = RoundedCornerShape(TvTokens.CardRadius)
                                                     Column(
                                                         modifier = Modifier
                                                             .weight(1f)
                                                             .tvFocusCard(
                                                                 focused = focused,
                                                                 pressed = pressed,
-                                                                shape = RoundedCornerShape(TvTokens.CardRadius),
+                                                                shape = themeCardShape,
                                                                 scaleFactor = TvTokens.CardFocusScale,
                                                                 baseBorderWidth = if (active) 2.dp else 1.dp,
                                                                 baseBorderColor = if (active) p.accent else p.borderSubtle,
+                                                                elevation = 0.dp,
                                                             )
-                                                            .clip(RoundedCornerShape(TvTokens.CardRadius))
-                                                            .background(if (active) p.accentDim.copy(alpha = 0.50f) else preview.bgRoot.copy(alpha = 0.85f))
+                                                            .background(
+                                                                color = if (active) p.accentDim.copy(alpha = 0.50f) else preview.bgRoot.copy(alpha = 0.85f),
+                                                                shape = themeCardShape,
+                                                            )
                                                             .clickable(interactionSource = interaction, indication = null) { onSelectTheme(mode) }
                                                             .padding(16.dp),
                                                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1259,9 +1272,9 @@ private fun TvDrawerOptionPill(
                 baseBorderWidth = 1.dp,
                 baseBorderColor = if (selected) p.accent else p.borderSubtle,
                 focusedBorderColor = if (selected) Color.White.copy(alpha = 0.92f) else p.accentBright,
+                elevation = 0.dp,
             )
-            .clip(shape)
-            .background(bgColor)
+            .background(bgColor, shape)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 20.dp),
         contentAlignment = Alignment.Center,
@@ -1365,12 +1378,13 @@ private fun TvFocusSwitch(
 @Composable
 private fun SettingsGroupCard(content: @Composable ColumnScope.() -> Unit) {
     val p = LocalTPotPalette.current
+    val cardShape = RoundedCornerShape(TvTokens.CardRadius)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(TvTokens.CardRadius))
-            .background(p.bgSurface.copy(alpha = 0.78f))
-            .border(1.dp, p.borderSubtle, RoundedCornerShape(TvTokens.CardRadius)),
+            .background(p.bgSurface.copy(alpha = 0.78f), cardShape)
+            .border(1.dp, p.borderSubtle, cardShape)
+            .padding(horizontal = 4.dp, vertical = 4.dp),
         content = content,
     )
 }
@@ -1378,7 +1392,13 @@ private fun SettingsGroupCard(content: @Composable ColumnScope.() -> Unit) {
 @Composable
 private fun SettingsDivider() {
     val p = LocalTPotPalette.current
-    Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(p.borderSubtle))
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
+            .height(1.dp)
+            .background(p.borderSubtle),
+    )
 }
 
 @Composable
@@ -1401,16 +1421,16 @@ private fun SettingsRow(
     val interactiveModifier = if (onClick != null) {
         modifier
             .fillMaxWidth()
+            .padding(horizontal = 2.dp, vertical = 2.dp)
             .tvFocusCard(
                 focused = rowFocused,
                 pressed = rowPressed,
                 shape = rowShape,
-                scaleFactor = 1.015f,
+                scaleFactor = 1.0f,
                 borderWidth = TvTokens.FocusRingWidth,
-                elevation = TvTokens.FocusElevation,
+                elevation = 0.dp,
                 applyBackgroundTint = true,
             )
-            .clip(rowShape)
             .clickable(interactionSource = rowInteraction, indication = null, onClick = onClick)
     } else {
         modifier.fillMaxWidth()
