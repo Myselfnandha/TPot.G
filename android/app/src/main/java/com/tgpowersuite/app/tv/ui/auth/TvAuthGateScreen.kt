@@ -263,7 +263,7 @@ fun TvAuthGateScreen(
         onSwitchToPhone = { errorMsg = null; authStep = TvAuthStep.PHONE },
         onRetry = { sessionVm.evaluateStartupGate() },
         busy = busy,
-        errorMsg = errorMsg,
+        errorMsg = if (gateState is GateState.Error) gateState.message else errorMsg,
         brandIconAlpha = brandIconAlpha,
         onBrandIconPositioned = onBrandIconPositioned,
     )

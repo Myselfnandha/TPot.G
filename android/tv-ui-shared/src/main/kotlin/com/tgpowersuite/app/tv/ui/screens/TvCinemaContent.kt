@@ -104,6 +104,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.tgpowersuite.app.tv.ui.components.LocalTvLastFocus
 import com.tgpowersuite.app.tv.ui.components.TvActionButton
 import com.tgpowersuite.app.tv.ui.components.TvIconButton
 import com.tgpowersuite.app.tv.ui.components.TvSecondaryButton
@@ -242,6 +243,7 @@ fun TvCinemaContent(
     onRegisterDownFromHeader: ((() -> Boolean)?) -> Unit = {},
 ) {
     val p = LocalTPotPalette.current
+    val lastFocus = LocalTvLastFocus.current
 
     var gridSort by remember(initialGridSort, initialSort) {
         mutableStateOf(initialGridSort ?: initialSort.toGridSort())
@@ -268,6 +270,7 @@ fun TvCinemaContent(
     }
 
     var detailVideo by remember(selectedChatId, selectedTopic?.id) { mutableStateOf<TvMediaItem?>(null) }
+    var wasDetailOpen by remember { mutableStateOf(false) }
 
     val dockListState = rememberLazyListState()
     val selectedDialog = remember(dialogs, selectedChatId) {
@@ -278,6 +281,13 @@ fun TvCinemaContent(
 
     val firstMediaFocus = remember { FocusRequester() }
     val restoreMediaFocus = remember { FocusRequester() }
+    LaunchedEffect(detailVideo != null, isVisible) {
+        val closed = wasDetailOpen && detailVideo == null
+        wasDetailOpen = detailVideo != null
+        if (closed && isVisible) {
+            requestFocusWithRetry(restoreMediaFocus)
+        }
+    }
     val categoryMenuTriggerFocus = remember { FocusRequester() }
     val sortMenuTriggerFocus = remember { FocusRequester() }
     var wasCategoryMenuOpen by remember { mutableStateOf(false) }
@@ -645,7 +655,7 @@ fun TvCinemaContent(
                                         Text(
                                             text = chatCategory.label,
                                             color = p.accentBright,
-                                            fontSize = 11.sp,
+                                            fontSize = 12.sp,
                                             fontWeight = FontWeight.SemiBold,
                                         )
                                     }
@@ -701,11 +711,14 @@ fun TvCinemaContent(
                                             val rowInteraction = remember { MutableInteractionSource() }
                                             val rowFocused by rowInteraction.collectIsFocusedAsState()
                                             val rowPressed by rowInteraction.collectIsPressedAsState()
+                                            val rowFocus = remember { FocusRequester() }
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
+                                                    .focusRequester(rowFocus)
                                                     .then(if (attachFocus) Modifier.focusRequester(selectedChatFocus) else Modifier)
                                                     .then(if (attachFirstVisible) Modifier.focusRequester(firstVisibleChatFocus) else Modifier)
+                                                    .onFocusChanged { if (it.isFocused) lastFocus?.remember(rowFocus) }
                                                     .tvFocusCard(
                                                         focused = rowFocused,
                                                         pressed = rowPressed,
@@ -777,11 +790,14 @@ fun TvCinemaContent(
                                         val interaction = remember { MutableInteractionSource() }
                                         val focused by interaction.collectIsFocusedAsState()
                                         val pressed by interaction.collectIsPressedAsState()
+                                        val rowFocus = remember { FocusRequester() }
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
+                                                .focusRequester(rowFocus)
                                                 .then(if (attachFocus) Modifier.focusRequester(selectedChatFocus) else Modifier)
                                                 .then(if (attachFirstVisible) Modifier.focusRequester(firstVisibleChatFocus) else Modifier)
+                                                .onFocusChanged { if (it.isFocused) lastFocus?.remember(rowFocus) }
                                                 .tvFocusCard(
                                                     focused = focused,
                                                     pressed = pressed,
@@ -843,7 +859,7 @@ fun TvCinemaContent(
                                                     Text(
                                                         text = dlg.unreadCount.toString(),
                                                         color = Color.White,
-                                                        fontSize = 11.sp,
+                                                        fontSize = 12.sp,
                                                         fontWeight = FontWeight.Bold,
                                                     )
                                                 }
@@ -1181,7 +1197,7 @@ private fun CinemaDetailHeroOverlay(
                     false
                 }
             }
-            .background(Color(0xFF0A1014).copy(alpha = 0.94f))
+            .background(p.bgRoot.copy(alpha = 0.94f))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -1204,9 +1220,9 @@ private fun CinemaDetailHeroOverlay(
                     .background(
                         Brush.horizontalGradient(
                             colors = listOf(
-                                Color(0xFF080E12).copy(alpha = 0.96f),
-                                Color(0xFF080E12).copy(alpha = 0.80f),
-                                Color(0xFF080E12).copy(alpha = 0.88f),
+                                p.bgRoot.copy(alpha = 0.96f),
+                                p.bgRoot.copy(alpha = 0.80f),
+                                p.bgRoot.copy(alpha = 0.88f),
                             ),
                         ),
                     ),
@@ -1269,7 +1285,7 @@ private fun CinemaDetailHeroOverlay(
 
                 Text(
                     text = video.title,
-                    color = Color.White,
+                    color = p.textPrimary,
                     fontSize = 28.sp,
                     lineHeight = 34.sp,
                     fontWeight = FontWeight.ExtraBold,
@@ -1286,12 +1302,12 @@ private fun CinemaDetailHeroOverlay(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(Color.White.copy(alpha = 0.08f))
+                                .background(p.bgSurfaceAlt.copy(alpha = 0.85f))
                                 .padding(horizontal = 10.dp, vertical = 4.dp),
                         ) {
                             Text(
                                 text = TvFormatters.formatBytes(video.sizeBytes),
-                                color = Color(0xFFE2E8F0),
+                                color = p.textPrimary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
@@ -1314,12 +1330,12 @@ private fun CinemaDetailHeroOverlay(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(Color.White.copy(alpha = 0.08f))
+                                .background(p.bgSurfaceAlt.copy(alpha = 0.85f))
                                 .padding(horizontal = 10.dp, vertical = 4.dp),
                         ) {
                             Text(
                                 text = if (video.height >= 2160) "4K" else "${video.height}p",
-                                color = Color(0xFFE2E8F0),
+                                color = p.textPrimary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
@@ -1331,7 +1347,7 @@ private fun CinemaDetailHeroOverlay(
                 if (video.filename.isNotBlank()) {
                     Text(
                         text = video.filename,
-                        color = Color(0xFFB0BEC5),
+                        color = p.textSecondary,
                         fontSize = 14.sp,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -1341,7 +1357,7 @@ private fun CinemaDetailHeroOverlay(
                 // Engine / decoder / subtitles summary line
                 Text(
                     text = playbackSummaryText,
-                    color = Color(0xFF78909C),
+                    color = p.textMuted,
                     fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1349,7 +1365,7 @@ private fun CinemaDetailHeroOverlay(
 
                 Spacer(Modifier.height(4.dp))
 
-                // Action buttons row: Play (emerald focus glow) + Open in external mpvNova
+                // Action buttons row: Play + Open in external player
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1366,10 +1382,10 @@ private fun CinemaDetailHeroOverlay(
                                 shape = RoundedCornerShape(10.dp),
                                 scaleFactor = TvTokens.FocusScale,
                                 baseBorderWidth = 1.5.dp,
-                                baseBorderColor = p.accent.copy(alpha = 0.7f),
+                                baseBorderColor = p.accentBright.copy(alpha = 0.7f),
                             )
                             .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF10201D))
+                            .background(p.accent)
                             .clickable(interactionSource = playInteraction, indication = null) {
                                 onPlay(resumeMs)
                             }
@@ -1380,7 +1396,7 @@ private fun CinemaDetailHeroOverlay(
                         Icon(
                             imageVector = Icons.Rounded.PlayArrow,
                             contentDescription = null,
-                            tint = Color.White,
+                            tint = p.onAccent,
                             modifier = Modifier.size(18.dp),
                         )
                         Text(
@@ -1389,7 +1405,7 @@ private fun CinemaDetailHeroOverlay(
                             } else {
                                 "Play"
                             },
-                            color = Color.White,
+                            color = p.onAccent,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
                         )
@@ -1406,18 +1422,18 @@ private fun CinemaDetailHeroOverlay(
                                 shape = RoundedCornerShape(10.dp),
                                 scaleFactor = TvTokens.FocusScale,
                                 baseBorderWidth = 1.dp,
-                                baseBorderColor = Color.White.copy(alpha = 0.14f),
+                                baseBorderColor = p.borderSubtle,
                             )
                             .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF1A2227))
+                            .background(p.bgSurfaceAlt)
                             .clickable(interactionSource = extInteraction, indication = null) {
                                 onPlayExternal()
                             }
                             .padding(horizontal = 20.dp, vertical = 12.dp),
                     ) {
                         Text(
-                            text = "Open in external mpvNova",
-                            color = Color(0xFFE2E8F0),
+                            text = "Open in external player",
+                            color = p.textPrimary,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Medium,
                         )
@@ -1488,6 +1504,7 @@ private fun CinemaCardsArea(
     onQuickPlay: (TvMediaItem, Long) -> Unit,
 ) {
     val p = LocalTPotPalette.current
+    val lastFocus = LocalTvLastFocus.current
     val source = videos.firstOrNull()?.chatId
     var now by remember { mutableStateOf(Calendar.getInstance()) }
     LaunchedEffect(visible, grouped) {
@@ -1569,7 +1586,12 @@ private fun CinemaCardsArea(
                             shape = RoundedCornerShape(10.dp),
                             scaleFactor = TvTokens.CardFocusScale,
                         )
-                        .onFocusChanged { if (it.isFocused) anchor = video.mediaKey }
+                        .onFocusChanged {
+                            if (it.isFocused) {
+                                anchor = video.mediaKey
+                                lastFocus?.remember(restoreFocusRequester)
+                            }
+                        }
                         .onPreviewKeyEvent { event ->
                             if (event.type == KeyEventType.KeyDown &&
                                 event.key == Key.DirectionLeft &&
@@ -1624,7 +1646,7 @@ private fun CinemaCardsArea(
                                 Text(
                                     text = TvFormatters.formatDurationSecs(video.durationSecs),
                                     color = Color.White,
-                                    fontSize = 10.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
                                 )
                             }
@@ -1675,7 +1697,7 @@ private fun CinemaCardsArea(
                         Text(
                             text = meta.ifBlank { "Video" },
                             color = p.textMuted,
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )

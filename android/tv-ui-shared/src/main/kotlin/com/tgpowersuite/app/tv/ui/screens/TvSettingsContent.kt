@@ -61,6 +61,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -90,6 +91,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.tgpowersuite.app.tv.ui.components.LocalTvLastFocus
 import com.tgpowersuite.app.tv.ui.components.TvBadge
 import com.tgpowersuite.app.tv.ui.components.TvDpadTextField
 import com.tgpowersuite.app.tv.ui.components.TvFocusPill
@@ -208,8 +210,12 @@ fun TvSettingsContent(
     updateState: TvUpdateState? = null,
     updateReadyToInstall: Boolean = false,
     onInstallUpdate: (() -> Unit)? = null,
+    telemetryMetrics: List<Pair<String, String>> = emptyList(),
+    onEnterSystem: () -> Unit = {},
+    onRegisterDownFromHeader: ((() -> Boolean)?) -> Unit = {},
 ) {
     val p = LocalTPotPalette.current
+    val lastFocus = LocalTvLastFocus.current
     var category by remember { mutableStateOf(TvSettingsCategory.PLAYBACK) }
     val categoryRequesters = remember { List(TvSettingsCategory.entries.size) { FocusRequester() } }
     var activeDrawer by remember { mutableStateOf<TvSettingsDrawerSpec?>(null) }
@@ -223,6 +229,22 @@ fun TvSettingsContent(
 
     LaunchedEffect(Unit) {
         requestFocusWithRetry(categoryRequesters[category.ordinal])
+    }
+
+    LaunchedEffect(category) {
+        if (category == TvSettingsCategory.SYSTEM) {
+            onEnterSystem()
+        }
+    }
+
+    DisposableEffect(category) {
+        onRegisterDownFromHeader {
+            runCatching {
+                categoryRequesters[category.ordinal].requestFocus()
+                true
+            }.getOrDefault(false)
+        }
+        onDispose { onRegisterDownFromHeader(null) }
     }
 
     var audioLang by remember(initialAudioLang) { mutableStateOf(initialAudioLang) }
@@ -322,7 +344,7 @@ fun TvSettingsContent(
                         Text(
                             "Changes apply to this TV.",
                             color = p.textSecondary,
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                         )
                     }
                 }
@@ -341,6 +363,11 @@ fun TvSettingsContent(
                     val categoryShape = RoundedCornerShape(999.dp)
                     Row(
                         modifier = chipModifier
+                            .onFocusChanged {
+                                if (it.isFocused) {
+                                    lastFocus?.remember(categoryRequesters[cat.ordinal])
+                                }
+                            }
                             .tvFocusCard(
                                 focused = focused,
                                 pressed = pressed,
@@ -434,7 +461,7 @@ fun TvSettingsContent(
                         item {
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(category.label, color = p.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                                Text(category.subtitle, color = p.textSecondary, fontSize = 11.sp)
+                                Text(category.subtitle, color = p.textSecondary, fontSize = 12.sp)
                             }
                         }
 
@@ -712,12 +739,12 @@ fun TvSettingsContent(
                                                 Text(
                                                     "~/Movies/Telegram_Cinema/",
                                                     color = p.textPrimary,
-                                                    fontSize = 10.sp,
+                                                    fontSize = 12.sp,
                                                     fontFamily = FontFamily.Monospace,
                                                     fontWeight = FontWeight.Bold,
                                                 )
-                                                Text("• Movies/Title (Year)/Title.mp4", color = p.textSecondary, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
-                                                Text("• TV_Shows/Season XX/Episode.mp4", color = p.textSecondary, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                                                Text("• Movies/Title (Year)/Title.mp4", color = p.textSecondary, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                                                Text("• TV_Shows/Season XX/Episode.mp4", color = p.textSecondary, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
                                             }
                                         }
                                     }
@@ -741,7 +768,7 @@ fun TvSettingsContent(
                                                 Text(
                                                     lanUrl.ifBlank { "Not configured" },
                                                     color = p.textPrimary,
-                                                    fontSize = 11.sp,
+                                                    fontSize = 12.sp,
                                                     fontFamily = FontFamily.Monospace,
                                                 )
                                             }
@@ -831,7 +858,7 @@ fun TvSettingsContent(
                                             ) {
                                                 Column {
                                                     Text("Interface theme", color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                                    Text("Choose between Onyx Dark and Midnight Emerald. Changes apply immediately.", color = p.textSecondary, fontSize = 11.sp)
+                                                    Text("Choose between Onyx Dark and Midnight Emerald. Press OK to apply.", color = p.textSecondary, fontSize = 12.sp)
                                                 }
                                                 TvBadge("${currentTheme.displayName} (${currentTheme.subtitle})", p.bgSurfaceAlt, p.textPrimary)
                                             }
@@ -849,11 +876,6 @@ fun TvSettingsContent(
                                                     val interaction = remember { MutableInteractionSource() }
                                                     val focused by interaction.collectIsFocusedAsState()
                                                     val pressed by interaction.collectIsPressedAsState()
-                                                    LaunchedEffect(focused) {
-                                                        if (focused && !active) {
-                                                            onSelectTheme(mode)
-                                                        }
-                                                    }
                                                     val themeIcon = when (mode) {
                                                         TPotThemeMode.ONYX_DARK -> Icons.Rounded.DarkMode
                                                         TPotThemeMode.MIDNIGHT_EMERALD -> Icons.Rounded.Bolt
@@ -915,8 +937,8 @@ fun TvSettingsContent(
                                                                 "Deep obsidian-emerald canvas with cyber core glow accents."
                                                             },
                                                             color = p.textSecondary,
-                                                            fontSize = 10.sp,
-                                                            lineHeight = 14.sp,
+                                                            fontSize = 12.sp,
+                                                            lineHeight = 16.sp,
                                                         )
                                                     }
                                                 }
@@ -986,7 +1008,7 @@ fun TvSettingsContent(
                                                     Text(
                                                         text = availableUpdateNotes.take(400),
                                                         color = p.textSecondary,
-                                                        fontSize = 10.sp,
+                                                        fontSize = 12.sp,
                                                         fontFamily = FontFamily.Monospace,
                                                         modifier = Modifier
                                                             .fillMaxWidth()
@@ -1008,7 +1030,7 @@ fun TvSettingsContent(
                                                             Text(
                                                                 text = "Downloading APK... $resolvedDownloadPercent%",
                                                                 color = p.accentBright,
-                                                                fontSize = 10.sp,
+                                                                fontSize = 12.sp,
                                                                 fontFamily = FontFamily.Monospace,
                                                             )
                                                         }
@@ -1049,16 +1071,25 @@ fun TvSettingsContent(
                                     SettingsGroupCard {
                                         SettingsRow(
                                             title = "Last playback diagnostics",
-                                            description = "Breaks down where startup and seek delays occurred for the most recent stream.",
+                                            description = "Live Rust core telemetry for recent streaming chunks, latency, and cache hits.",
                                         ) {
                                             TvSecondaryButton(label = "Refresh", icon = Icons.Rounded.Refresh, onClick = onRunHealthCheck, compact = true)
                                         }
-                                        SettingsDivider()
-                                        DiagTimingRow("Play clicked -> first HTTP request", "—")
-                                        SettingsDivider()
-                                        DiagTimingRow("First request -> Time to first byte", "—")
-                                        SettingsDivider()
-                                        DiagTimingRow("Seek request -> first byte of new range", "—")
+                                        val diagRows = if (telemetryMetrics.isNotEmpty()) {
+                                            telemetryMetrics
+                                        } else {
+                                            listOf(
+                                                "Chunks served" to "—",
+                                                "Avg latency" to "—",
+                                                "Timeouts / Retries" to "—",
+                                                "Cache hits (RAM / Disk)" to "—",
+                                                "Active streams / Runner drops" to "—",
+                                            )
+                                        }
+                                        diagRows.forEach { (label, value) ->
+                                            SettingsDivider()
+                                            DiagTimingRow(label, value)
+                                        }
                                     }
                                 }
                                 item {
@@ -1413,15 +1444,19 @@ private fun SettingsRow(
     trailing: @Composable () -> Unit,
 ) {
     val p = LocalTPotPalette.current
+    val lastFocus = LocalTvLastFocus.current
     val resolvedBadgeFg = if (badgeFg == Color.Unspecified) p.textPrimary else badgeFg
     val rowInteraction = remember { MutableInteractionSource() }
     val rowFocused by rowInteraction.collectIsFocusedAsState()
     val rowPressed by rowInteraction.collectIsPressedAsState()
+    val rowFocus = remember { FocusRequester() }
     val rowShape = RoundedCornerShape(TvTokens.CardRadiusSmall)
     val interactiveModifier = if (onClick != null) {
         modifier
             .fillMaxWidth()
             .padding(horizontal = 2.dp, vertical = 2.dp)
+            .focusRequester(rowFocus)
+            .onFocusChanged { if (it.isFocused) lastFocus?.remember(rowFocus) }
             .tvFocusCard(
                 focused = rowFocused,
                 pressed = rowPressed,
@@ -1449,7 +1484,7 @@ private fun SettingsRow(
                             TvBadge(badgeText, badgeBg, resolvedBadgeFg)
                         }
                     }
-                    Text(description, color = p.textSecondary, fontSize = 11.sp)
+                    Text(description, color = p.textSecondary, fontSize = 12.sp)
                 }
                 trailing()
             }
@@ -1466,7 +1501,7 @@ private fun SettingsRow(
                             TvBadge(badgeText, badgeBg, resolvedBadgeFg)
                         }
                     }
-                    Text(description, color = p.textSecondary, fontSize = 11.sp)
+                    Text(description, color = p.textSecondary, fontSize = 12.sp)
                 }
                 trailing()
             }
@@ -1482,7 +1517,7 @@ private fun DiagTimingRow(label: String, value: String) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Text(label, color = p.textSecondary, fontSize = 11.sp)
-        Text(value, color = p.textPrimary, fontSize = 11.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold)
+        Text(label, color = p.textSecondary, fontSize = 12.sp)
+        Text(value, color = p.textPrimary, fontSize = 12.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold)
     }
 }

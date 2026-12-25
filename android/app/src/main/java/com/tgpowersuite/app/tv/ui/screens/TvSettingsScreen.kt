@@ -32,6 +32,7 @@ fun TvSettingsScreen(
     onToggleAutoTimeTheme: (Boolean) -> Unit = {},
     onSelectDayTheme: (TPotThemeMode) -> Unit = {},
     onSelectNightTheme: (TPotThemeMode) -> Unit = {},
+    onRegisterDownFromHeader: ((() -> Boolean)?) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -42,6 +43,34 @@ fun TvSettingsScreen(
     var decoderMode by remember { mutableStateOf(creds.tvDecoderMode) }
     var subtitleSizeSp by remember { mutableStateOf(creds.tvSubtitleSizeSp) }
     var diagStatus by remember { mutableStateOf("Ready") }
+    var telemetryMetrics by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+
+    fun refreshDiagnostics() {
+        scope.launch {
+            diagStatus = "Checking..."
+            val (health, telemetry) = withContext(Dispatchers.IO) {
+                val api = runCatching {
+                    TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrThrow()
+                }.getOrNull()
+                val h = api?.let { runCatching { it.getHealth() }.getOrNull() }
+                val t = api?.let { runCatching { it.getTelemetry() }.getOrNull() }
+                h to t
+            }
+            diagStatus = if (health != null) "Healthy · Active accounts: ${health.activeAccounts}" else "Core unreachable"
+            telemetryMetrics = if (telemetry != null) {
+                val totalCacheHits = telemetry.ramCacheHits + telemetry.diskCacheHits
+                listOf(
+                    "Chunks served" to "${telemetry.chunksServed} (${"%.1f".format(telemetry.bytesDeliveredMb)} MB)",
+                    "Avg latency" to "${"%.1f".format(telemetry.avgLatencyMs)} ms (last ${telemetry.lastLatencyMs} ms)",
+                    "Timeouts / Retries" to "${telemetry.timeouts} / ${telemetry.retries}",
+                    "Cache hits (RAM / Disk)" to "$totalCacheHits (${telemetry.ramCacheHits} / ${telemetry.diskCacheHits})",
+                    "Active streams / Runner drops" to "${telemetry.activeStreams} / ${telemetry.runnerDrops}",
+                )
+            } else {
+                emptyList()
+            }
+        }
+    }
     var autoUpdateEnabled by remember {
         mutableStateOf(creds.autoUpdateEnabled && AppUpdater.isAutoCheckEnabled(context))
     }
@@ -279,16 +308,9 @@ fun TvSettingsScreen(
             creds.backendAuthToken = token
             Toast.makeText(context, "LAN backend saved", Toast.LENGTH_SHORT).show()
         },
-        onRunHealthCheck = {
-            scope.launch {
-                diagStatus = "Checking..."
-                val health = withContext(Dispatchers.IO) {
-                    runCatching {
-                        TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrThrow().getHealth()
-                    }.getOrNull()
-                }
-                diagStatus = if (health != null) "Healthy · Active accounts: ${health.activeAccounts}" else "Core unreachable"
-            }
-        },
+        onRunHealthCheck = { refreshDiagnostics() },
+        onEnterSystem = { refreshDiagnostics() },
+        telemetryMetrics = telemetryMetrics,
+        onRegisterDownFromHeader = onRegisterDownFromHeader,
     )
 }

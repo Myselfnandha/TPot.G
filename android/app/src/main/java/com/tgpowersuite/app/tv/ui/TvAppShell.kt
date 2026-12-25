@@ -576,6 +576,9 @@ fun TvAppShell(
                                                         nightTheme = mode
                                                         uiPrefs.edit().putString("night_theme", mode.key).apply()
                                                     },
+                                                    onRegisterDownFromHeader = { handler ->
+                                                        onDownToContent = handler
+                                                    },
                                                 )
                                             }
                                         }
@@ -748,7 +751,7 @@ fun TvAppShell(
             }
 
             if (shouldUseFixedCanvas) {
-                TvFixedCanvas(overscanPadding = 12.dp) {
+                TvFixedCanvas(overscanPadding = 20.dp) {
                     renderContent()
                 }
             } else {

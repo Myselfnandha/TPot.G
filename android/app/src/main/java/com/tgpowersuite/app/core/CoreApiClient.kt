@@ -27,6 +27,25 @@ data class CoreHealth(
     val apiConfigured: Boolean = false,
 )
 
+data class CoreTelemetry(
+    val uptimeSecs: Long = 0L,
+    val chunksServed: Long = 0L,
+    val bytesDelivered: Long = 0L,
+    val bytesDeliveredMb: Double = 0.0,
+    val avgLatencyMs: Double = 0.0,
+    val lastLatencyMs: Long = 0L,
+    val timeouts: Long = 0L,
+    val retries: Long = 0L,
+    val errors: Long = 0L,
+    val runnerDrops: Long = 0L,
+    val dcDisconnects: Long = 0L,
+    val floodWaits: Long = 0L,
+    val ramCacheHits: Long = 0L,
+    val diskCacheHits: Long = 0L,
+    val cacheMisses: Long = 0L,
+    val activeStreams: Int = 0,
+)
+
 data class CoreAccount(
     val slot: Int,
     val connected: Boolean,
@@ -249,6 +268,28 @@ class CoreApiClient(
             diskCacheMaxMb = json.optSafeInt("disk_cache_max_mb", 512),
             throughputMbs = json.optSafeDouble("throughput_mbs", 0.0),
             apiConfigured = json.optBoolean("api_configured", false),
+        )
+    }
+
+    suspend fun getTelemetry(): CoreTelemetry = withContext(Dispatchers.IO) {
+        val json = requestJson("GET", "/v1/telemetry")
+        CoreTelemetry(
+            uptimeSecs = json.optSafeLong("uptime_secs", 0L),
+            chunksServed = json.optSafeLong("chunks_served", 0L),
+            bytesDelivered = json.optSafeLong("bytes_delivered", 0L),
+            bytesDeliveredMb = json.optSafeDouble("bytes_delivered_mb", 0.0),
+            avgLatencyMs = json.optSafeDouble("avg_latency_ms", 0.0),
+            lastLatencyMs = json.optSafeLong("last_latency_ms", 0L),
+            timeouts = json.optSafeLong("timeouts", 0L),
+            retries = json.optSafeLong("retries", 0L),
+            errors = json.optSafeLong("errors", 0L),
+            runnerDrops = json.optSafeLong("runner_drops", 0L),
+            dcDisconnects = json.optSafeLong("dc_disconnects", 0L),
+            floodWaits = json.optSafeLong("flood_waits", 0L),
+            ramCacheHits = json.optSafeLong("ram_cache_hits", 0L),
+            diskCacheHits = json.optSafeLong("disk_cache_hits", 0L),
+            cacheMisses = json.optSafeLong("cache_misses", 0L),
+            activeStreams = json.optSafeInt("active_streams", 0),
         )
     }
 
