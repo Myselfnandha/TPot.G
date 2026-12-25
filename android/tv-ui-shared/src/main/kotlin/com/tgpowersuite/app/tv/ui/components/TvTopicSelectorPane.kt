@@ -84,8 +84,10 @@ fun TvTopicSelectorPane(
     modifier: Modifier = Modifier,
     headerSubtitle: String = "Select Topic",
     initialFocusRequester: FocusRequester? = null,
+    backFocusRequester: FocusRequester? = null,
     onBackToChats: (() -> Unit)? = null,
     onFocusHeader: (() -> Unit)? = null,
+    onFocusRight: (() -> Boolean)? = null,
 ) {
     val p = LocalTPotPalette.current
     val totalUnread = remember(topics) { topics.sumOf { it.unreadCount.coerceAtLeast(0).toLong() } }
@@ -138,6 +140,7 @@ fun TvTopicSelectorPane(
                     val backShape = RoundedCornerShape(999.dp)
                     Row(
                         modifier = Modifier
+                            .then(if (backFocusRequester != null) Modifier.focusRequester(backFocusRequester) else Modifier)
                             .onPreviewKeyEvent { ev ->
                                 if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionUp && onFocusHeader != null) {
                                     onFocusHeader()
@@ -252,11 +255,16 @@ fun TvTopicSelectorPane(
                         closed = false,
                         modifier = Modifier
                             .onPreviewKeyEvent { ev ->
-                                if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionUp && onBackToChats == null && onFocusHeader != null) {
-                                    onFocusHeader()
-                                    true
-                                } else {
-                                    false
+                                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                when {
+                                    ev.key == Key.DirectionUp && onBackToChats == null && onFocusHeader != null -> {
+                                        onFocusHeader()
+                                        true
+                                    }
+                                    ev.key == Key.DirectionRight && onFocusRight != null -> {
+                                        onFocusRight()
+                                    }
+                                    else -> false
                                 }
                             }
                             .focusRequester(allTopicsFocusRequester)
@@ -315,7 +323,15 @@ fun TvTopicSelectorPane(
                             iconTint = resolvedColor,
                             pinned = topic.pinned,
                             closed = topic.closed,
-                            modifier = if (isSelected) Modifier.focusRequester(targetFocusRequester) else Modifier,
+                            modifier = Modifier
+                                .onPreviewKeyEvent { ev ->
+                                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight && onFocusRight != null) {
+                                        onFocusRight()
+                                    } else {
+                                        false
+                                    }
+                                }
+                                .then(if (isSelected) Modifier.focusRequester(targetFocusRequester) else Modifier),
                             onClick = { onSelectTopic(topic) },
                         )
                     }
