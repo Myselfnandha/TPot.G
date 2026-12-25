@@ -2,6 +2,7 @@ package com.tgpowersuite.app.tv.ui
 
 import android.app.Activity
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -22,6 +23,7 @@ class TvMainActivity : ComponentActivity() {
 
     private val sessionVm: MainSessionViewModel by viewModels()
     private var pendingVlcContext: PlaybackContext? = null
+    private var dpadFocusRecoveryHandler: (() -> Boolean)? = null
 
     private val vlcLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -67,8 +69,28 @@ class TvMainActivity : ComponentActivity() {
                 onLaunchExternalVlc = { msg, streamUrl, resumeMs ->
                     launchExternalVlc(msg, streamUrl, resumeMs)
                 },
+                onRegisterDpadFocusRecovery = { handler ->
+                    dpadFocusRecoveryHandler = handler
+                },
             )
         }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_UP,
+                KeyEvent.KEYCODE_DPAD_DOWN,
+                KeyEvent.KEYCODE_DPAD_LEFT,
+                KeyEvent.KEYCODE_DPAD_RIGHT,
+                -> {
+                    if (dpadFocusRecoveryHandler?.invoke() == true) {
+                        return true
+                    }
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     private fun launchExternalVlc(msg: CoreMessage, streamUrl: String, resumePositionMs: Long) {

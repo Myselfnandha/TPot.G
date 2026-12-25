@@ -55,7 +55,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
@@ -123,6 +125,7 @@ fun TvAppShell(
     applySystemBarInsets: Boolean,
     onLaunchExternalVlc: (msg: CoreMessage, streamUrl: String, resumePositionMs: Long) -> Unit,
     onSessionReady: () -> Unit = {},
+    onRegisterDpadFocusRecovery: ((() -> Boolean)?) -> Unit = {},
 ) {
     val context = LocalContext.current
     val updateScope = rememberCoroutineScope()
@@ -401,8 +404,24 @@ fun TvAppShell(
                                     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
                                 }
 
+                                val focusManager = LocalFocusManager.current
                                 val recoverFocus: () -> Unit = {
-                                    runCatching { activeHeaderFocus.requestFocus() }
+                                    val focusedHeader = runCatching { activeHeaderFocus.requestFocus() }.isSuccess
+                                    if (!focusedHeader || !rootHasFocus) {
+                                        runCatching { focusManager.moveFocus(FocusDirection.Next) }
+                                    }
+                                }
+
+                                DisposableEffect(Unit) {
+                                    onRegisterDpadFocusRecovery {
+                                        if (activePlayer == null && !showUpdatePrompt && !rootHasFocus) {
+                                            recoverFocus()
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                    onDispose { onRegisterDpadFocusRecovery(null) }
                                 }
 
                                 // Golden TV invariant: never leave 0 focused nodes after returning
