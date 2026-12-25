@@ -932,8 +932,8 @@ fun TvAccountBadgePill(
         modifier = modifier
             .widthIn(max = if (compact) 160.dp else 210.dp)
             .clip(RoundedCornerShape(999.dp))
-            .background(p.bgRoot.copy(alpha = 0.65f))
-            .border(1.dp, p.borderSubtle.copy(alpha = 0.75f), RoundedCornerShape(999.dp))
+            .background(p.bgRoot.copy(alpha = 0.50f))
+            .border(1.dp, p.borderSubtle.copy(alpha = 0.28f), RoundedCornerShape(999.dp))
             .padding(start = 4.dp, end = if (compact) 10.dp else 12.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),

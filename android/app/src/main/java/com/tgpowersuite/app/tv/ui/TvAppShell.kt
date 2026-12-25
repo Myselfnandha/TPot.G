@@ -3,7 +3,9 @@ package com.tgpowersuite.app.tv.ui
 import android.app.Activity
 import android.content.Context
 import android.graphics.BitmapFactory
+import android.util.Log
 import android.widget.Toast
+import com.tgpowersuite.app.BuildConfig
 import com.tgpowersuite.app.tv.player.StreamAuthHeaders
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -336,6 +338,9 @@ fun TvAppShell(
             val renderContent: @Composable () -> Unit = {
                 val lastFocusHolder = remember { TvLastFocusHolder() }
                 LaunchedEffect(activeTab) {
+                    if (BuildConfig.DEBUG) {
+                        Log.d("TvFocusTrace", "tab_changed tab=$activeTab")
+                    }
                     lastFocusHolder.clear()
                 }
                 CompositionLocalProvider(
@@ -343,12 +348,24 @@ fun TvAppShell(
                     LocalTvBackHandler provides { enabled, onBack ->
                         BackHandler(
                             enabled = enabled && activePlayer == null && !showUpdatePrompt,
-                            onBack = onBack,
+                            onBack = {
+                                if (BuildConfig.DEBUG) {
+                                    Log.d("TvFocusTrace", "local_back_invoked tab=$activeTab")
+                                }
+                                onBack()
+                            },
                         )
                     },
                 ) {
                     var shellHasFocus by remember { mutableStateOf(false) }
-                    Box(modifier = Modifier.fillMaxSize().onFocusChanged { shellHasFocus = it.hasFocus }) {
+                    Box(
+                        modifier = Modifier.fillMaxSize().onFocusChanged {
+                            shellHasFocus = it.hasFocus
+                            if (BuildConfig.DEBUG) {
+                                Log.d("TvFocusTrace", "shell_focus hasFocus=${it.hasFocus} tab=$activeTab")
+                            }
+                        },
+                    ) {
                         when {
                             gateState is GateState.Checking || gateState is GateState.StartingCore -> {
                                 TvMtprotoBootingScreen(
@@ -749,6 +766,9 @@ fun TvAppShell(
             // Tab back navigation: return from DASHBOARD/SETTINGS to CINEMA
             // Placed BEFORE renderContent() so drawer BackHandlers inside content take priority.
             BackHandler(enabled = gateState is GateState.Ready && activePlayer == null && !showUpdatePrompt && activeTab != TvNavTab.CINEMA) {
+                if (BuildConfig.DEBUG) {
+                    Log.d("TvFocusTrace", "tab_back_to_cinema from=$activeTab")
+                }
                 activeTab = TvNavTab.CINEMA
                 uiPrefs.edit().putString("active_tab", TvNavTab.CINEMA.name).apply()
             }

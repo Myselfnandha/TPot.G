@@ -1,0 +1,31 @@
+{
+  "probe_settings": {
+    "foc": [
+      {
+        "bounds": "[805,37][941,107]",
+        "text": ""
+      }
+    ],
+    "is_settings": false
+  },
+  "probe_after_back": {
+    "foc": [],
+    "is_settings": false
+  },
+  "passed": 0,
+  "total": 30,
+  "failures": [],
+  "traces_tail": [
+    "12-26 00:46:37.482 30407 30407 D TvFocusTrace: shell_focus hasFocus=false tab=CINEMA",
+    "12-26 00:46:37.736 30407 30407 D TvFocusTrace: tab_changed tab=CINEMA",
+    "12-26 00:46:38.859 30407 30407 D TvFocusTrace: shell_focus hasFocus=true tab=CINEMA",
+    "12-26 00:46:45.581 30407 30407 D TvFocusTrace: shell_focus hasFocus=false tab=CINEMA",
+    "12-26 00:46:45.587 30407 30407 D TvFocusTrace: shell_focus hasFocus=true tab=CINEMA",
+    "12-26 00:46:46.492 30407 30407 D TvFocusTrace: shell_focus hasFocus=false tab=CINEMA",
+    "12-26 00:46:46.495 30407 30407 D TvFocusTrace: shell_focus hasFocus=true tab=CINEMA",
+    "12-26 00:46:52.390 30407 30407 D TvFocusTrace: shell_focus hasFocus=false tab=CINEMA",
+    "12-26 00:46:52.391 30407 30407 D TvFocusTrace: shell_focus hasFocus=true tab=CINEMA",
+    "12-26 00:46:56.727 30407 30407 D TvFocusTrace: shell_focus hasFocus=true tab=CINEMA",
+    "12-26 00:47:00.359 30407 30407 D TvFocusTrace: shell_focus hasFocus=true tab=CINEMA"
+  ]
+}
