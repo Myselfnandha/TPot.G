@@ -79,6 +79,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
@@ -234,6 +235,7 @@ fun TvCinemaContent(
     onChatCategoryChange: (TvChatCategory) -> Unit = {},
     onBackToChats: () -> Unit = {},
     playbackSummaryText: String = "Engine: libmpv · Decoder: HW+ · Subtitles: 24sp (#FFFFFF)",
+    onFocusHeader: (() -> Unit)? = null,
 ) {
     val p = LocalTPotPalette.current
 
@@ -272,6 +274,23 @@ fun TvCinemaContent(
 
     val firstMediaFocus = remember { FocusRequester() }
     val restoreMediaFocus = remember { FocusRequester() }
+    val categoryMenuTriggerFocus = remember { FocusRequester() }
+    val sortMenuTriggerFocus = remember { FocusRequester() }
+    var wasCategoryMenuOpen by remember { mutableStateOf(false) }
+    var wasSortMenuOpen by remember { mutableStateOf(false) }
+
+    LaunchedEffect(categoryMenuOpen) {
+        if (wasCategoryMenuOpen && !categoryMenuOpen) {
+            requestFocusWithRetry(categoryMenuTriggerFocus)
+        }
+        wasCategoryMenuOpen = categoryMenuOpen
+    }
+    LaunchedEffect(sortMenuOpen) {
+        if (wasSortMenuOpen && !sortMenuOpen) {
+            requestFocusWithRetry(sortMenuTriggerFocus)
+        }
+        wasSortMenuOpen = sortMenuOpen
+    }
     val mediaAreaFocus = remember { FocusRequester() }
     val selectedChatFocus = remember { FocusRequester() }
     val firstVisibleChatFocus = remember { FocusRequester() }
@@ -326,10 +345,13 @@ fun TvCinemaContent(
     LocalTvBackHandler.current(detailKey != null) {
         detailKey = null
     }
-    LocalTvBackHandler.current(detailKey == null && showingTopicsInDock) {
+    LocalTvBackHandler.current(detailKey == null && dockSearchExpanded && showChatDock) {
+        dockSearchExpanded = false
+    }
+    LocalTvBackHandler.current(detailKey == null && !dockSearchExpanded && showingTopicsInDock) {
         handleBackToChats()
     }
-    LocalTvBackHandler.current(detailKey == null && !showingTopicsInDock && !showChatDock) {
+    LocalTvBackHandler.current(detailKey == null && !dockSearchExpanded && !showingTopicsInDock && !showChatDock) {
         showChatDock = true
         onToggleChatDock(true)
     }
@@ -382,7 +404,11 @@ fun TvCinemaContent(
         val totalWidth = maxWidth
         val dockWidth = (totalWidth * TvTokens.DockWidthFraction).coerceIn(260.dp, 380.dp)
 
-        Row(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .focusProperties { canFocus = detailKey == null },
+        ) {
             // Left 30% Chat Dock (folds smoothly to hidden when chat or topic is selected)
             AnimatedVisibility(
                 visible = showChatDock,
@@ -431,6 +457,14 @@ fun TvCinemaContent(
                                     maxLines = 1,
                                 )
                                 Row(
+                                    modifier = Modifier.onPreviewKeyEvent { ev ->
+                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionUp && onFocusHeader != null) {
+                                            onFocusHeader()
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    },
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
@@ -452,6 +486,7 @@ fun TvCinemaContent(
                                             contentDescription = "Filter chat category",
                                             compact = true,
                                             onClick = { categoryMenuOpen = true },
+                                            modifier = Modifier.focusRequester(categoryMenuTriggerFocus),
                                         )
                                         if (chatCategory != TvChatCategory.ALL) {
                                             Box(
@@ -563,23 +598,15 @@ fun TvCinemaContent(
                                         )
                                     }
                                     if (dockSearch.isNotEmpty()) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(20.dp)
-                                                .clip(CircleShape)
-                                                .clickable {
-                                                    dockSearch = ""
-                                                    onDockSearchChange("")
-                                                },
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Close,
-                                                contentDescription = "Clear search",
-                                                tint = p.textSecondary,
-                                                modifier = Modifier.size(13.dp),
-                                            )
-                                        }
+                                        TvIconButton(
+                                            icon = Icons.Rounded.Close,
+                                            contentDescription = "Clear search",
+                                            compact = true,
+                                            onClick = {
+                                                dockSearch = ""
+                                                onDockSearchChange("")
+                                            },
+                                        )
                                     }
                                 }
                             }
@@ -958,6 +985,7 @@ fun TvCinemaContent(
                                         sort = gridSort,
                                         selected = sortMenuOpen,
                                         onClick = { sortMenuOpen = true },
+                                        modifier = Modifier.focusRequester(sortMenuTriggerFocus),
                                     )
                                     DropdownMenu(
                                         expanded = sortMenuOpen,

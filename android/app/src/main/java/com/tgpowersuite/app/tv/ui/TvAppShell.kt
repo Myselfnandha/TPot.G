@@ -331,7 +331,7 @@ fun TvAppShell(
                 CompositionLocalProvider(
                     LocalTvBackHandler provides { enabled, onBack ->
                         BackHandler(
-                            enabled = enabled && activeTab == TvNavTab.CINEMA && activePlayer == null && !showUpdatePrompt,
+                            enabled = enabled && activePlayer == null && !showUpdatePrompt,
                             onBack = onBack,
                         )
                     },
@@ -496,6 +496,9 @@ fun TvAppShell(
                                                 onPlayMedia3 = { playByEnginePreference(it) },
                                                 onPlayExternalVlc = { msg, url, resumeMs ->
                                                     playOrFallbackToMedia3(msg, url, resumeMs)
+                                                },
+                                                onFocusHeader = {
+                                                    runCatching { activeHeaderFocus.requestFocus() }
                                                 },
                                             )
                                         }

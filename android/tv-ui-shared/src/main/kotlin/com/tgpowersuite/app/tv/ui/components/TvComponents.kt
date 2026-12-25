@@ -1176,7 +1176,7 @@ fun TvTopHeader(
                                     left = FocusRequester.Cancel
                                     right = if (hasRefresh) refreshFocus else FocusRequester.Cancel
                                     up = FocusRequester.Cancel
-                                    down = tabRequesters.last()
+                                    down = activeTabFocusRequester ?: tabRequesters[activeTab.ordinal]
                                 },
                         )
                     }
@@ -1193,7 +1193,7 @@ fun TvTopHeader(
                                     left = if (hasUpdate) updateFocus else FocusRequester.Cancel
                                     right = FocusRequester.Cancel
                                     up = FocusRequester.Cancel
-                                    down = tabRequesters.last()
+                                    down = activeTabFocusRequester ?: tabRequesters[activeTab.ordinal]
                                 },
                         )
                     }

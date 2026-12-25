@@ -243,11 +243,24 @@ fun TvSettingsContent(
     val resolvedReadyToInstall = updateState?.isReadyToInstall == true || updateReadyToInstall
     val resolvedChecking = updateState?.isChecking == true
 
+    var pendingReturnFocus by remember { mutableStateOf<FocusRequester?>(null) }
+
     val closeDrawer: () -> Unit = {
-        val backTarget = activeDrawer?.returnFocus
+        pendingReturnFocus = activeDrawer?.returnFocus
         activeDrawer = null
-        if (backTarget != null) {
-            runCatching { backTarget.requestFocus() }
+    }
+
+    LocalTvBackHandler.current(activeDrawer != null) {
+        closeDrawer()
+    }
+
+    LaunchedEffect(activeDrawer) {
+        if (activeDrawer == null) {
+            val target = pendingReturnFocus
+            pendingReturnFocus = null
+            if (target != null) {
+                requestFocusWithRetry(target)
+            }
         }
     }
 
@@ -267,6 +280,7 @@ fun TvSettingsContent(
                     .fillMaxSize()
                     .padding(horizontal = if (isCompact) 12.dp else TvTokens.ScreenPadding, vertical = 14.dp)
                     .focusProperties {
+                        canFocus = activeDrawer == null
                         @Suppress("DEPRECATION")
                         enter = {
                             if (activeDrawer != null) {

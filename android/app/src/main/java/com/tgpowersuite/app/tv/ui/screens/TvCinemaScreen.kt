@@ -87,6 +87,7 @@ fun TvCinemaScreen(
     isVisible: Boolean = true,
     onPlayMedia3: (TvPlayerRequest) -> Unit,
     onPlayExternalVlc: (CoreMessage, String, Long) -> Unit,
+    onFocusHeader: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -519,6 +520,7 @@ fun TvCinemaScreen(
             tvPrefs.edit().putString("chat_category", category.name).apply()
         },
         playbackSummaryText = playbackSummaryText,
+        onFocusHeader = onFocusHeader,
         onFilterChange = { tvPrefs.edit().putString("cinema_filter", it.name).apply() },
         onSortChange = { tvPrefs.edit().putString("cinema_sort", it.name).apply() },
         onViewModeChange = { tvPrefs.edit().putString("cinema_view_mode", it.name).apply() },
@@ -564,6 +566,9 @@ fun TvCinemaScreen(
                                 val bytes = api.fetchThumbnailBytes(chatId = chatId, messageId = messageId) ?: return@runCatching null
                                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
                             }
+                            attemptRes.exceptionOrNull()?.let { err ->
+                                if (err is kotlinx.coroutines.CancellationException) throw err
+                            }
                             result = attemptRes.getOrNull()
                             if (result != null) break
                             attemptRes.exceptionOrNull()?.let { err ->
@@ -590,7 +595,7 @@ fun TvCinemaScreen(
                 if (!isVisible || bmp != null || chatId == 0L) return@LaunchedEffect
                 val shouldRefresh = AndroidTvChatPhotoCache.consumeRefreshFlag(chatId)
                 val loaded = withContext(Dispatchers.IO) {
-                    runCatching {
+                    val photoRes = runCatching {
                         val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrNull() ?: return@runCatching null
                         val bytes = api.fetchChatPhotoBytes(
                             chatId = chatId,
@@ -598,7 +603,11 @@ fun TvCinemaScreen(
                             refresh = shouldRefresh,
                         ) ?: return@runCatching null
                         BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                    }.getOrNull()
+                    }
+                    photoRes.exceptionOrNull()?.let { err ->
+                        if (err is kotlinx.coroutines.CancellationException) throw err
+                    }
+                    photoRes.getOrNull()
                 }
                 if (loaded != null) {
                     AndroidTvChatPhotoCache.put(chatId, photoId, loaded)

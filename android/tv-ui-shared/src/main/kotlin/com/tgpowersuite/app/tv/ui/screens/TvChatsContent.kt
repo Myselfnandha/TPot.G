@@ -3,6 +3,7 @@ package com.tgpowersuite.app.tv.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -126,6 +127,7 @@ fun TvChatsContent(
             modifier = Modifier
                 .weight(TvTokens.DockWidthFraction)
                 .fillMaxHeight()
+                .focusGroup()
                 .background(p.bgSurface)
                 .padding(horizontal = 14.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
