@@ -8,6 +8,7 @@ import android.util.LruCache
 import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -19,6 +20,7 @@ import androidx.compose.ui.platform.LocalContext
 import com.tgpowersuite.app.TgPowerApp
 import com.tgpowersuite.app.core.CoreMessage
 import com.tgpowersuite.app.core.TelemetryClient
+import com.tgpowersuite.app.data.CredentialStore
 import com.tgpowersuite.app.data.LocalDbHelper
 import com.tgpowersuite.app.tv.ui.models.TvChatCategory
 import com.tgpowersuite.app.tv.ui.models.TvContinueItem
@@ -28,6 +30,7 @@ import com.tgpowersuite.app.tv.ui.models.TvForumTopicItem
 import com.tgpowersuite.app.tv.ui.models.TvGridSort
 import com.tgpowersuite.app.tv.ui.models.TvMediaItem
 import com.tgpowersuite.app.tv.ui.player.TvPlayerRequest
+import com.tgpowersuite.app.ui.MainSessionViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
@@ -89,14 +92,27 @@ fun TvCinemaScreen(
     onPlayExternalVlc: (CoreMessage, String, Long) -> Unit,
     onFocusHeader: (() -> Unit)? = null,
     onRegisterDownFromHeader: ((() -> Boolean)?) -> Unit = {},
+    sessionVm: MainSessionViewModel? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val tvPrefs = remember { context.getSharedPreferences("tv_ui_prefs", Context.MODE_PRIVATE) }
+    val sharedDialogs = if (sessionVm != null) sessionVm.dialogs.collectAsState().value else emptyList()
 
     var rawMessages by remember { mutableStateOf<List<CoreMessage>>(emptyList()) }
     var dialogs by remember { mutableStateOf<List<TvDialogItem>>(emptyList()) }
     var dialogPhotoIds by remember { mutableStateOf<Map<Long, String?>>(emptyMap()) }
+
+    LaunchedEffect(sharedDialogs) {
+        if (dialogs.isEmpty() && sharedDialogs.isNotEmpty()) {
+            val newPhotoIds = sharedDialogs.associate { it.chatId to it.photoId }
+            AndroidTvChatPhotoCache.invalidateIfChanged(dialogPhotoIds, newPhotoIds)
+            dialogPhotoIds = newPhotoIds
+            dialogs = sharedDialogs.map {
+                TvDialogItem(it.chatId, it.title, it.username, it.kind, it.unreadCount, isForum = it.isForum)
+            }.distinctBy { it.chatId }
+        }
+    }
     var photoRefreshEpoch by remember { mutableStateOf(0) }
     var topics by remember { mutableStateOf<List<TvForumTopicItem>>(emptyList()) }
     var selectedTopic by remember { mutableStateOf<TvForumTopicItem?>(null) }
@@ -204,6 +220,14 @@ fun TvCinemaScreen(
             try {
                 val db = TgPowerApp.instance.localDb
                 val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = forceRefresh).getOrNull()
+                if (dialogs.isEmpty() && !forceRefresh && sharedDialogs.isNotEmpty()) {
+                    val newPhotoIds = sharedDialogs.associate { it.chatId to it.photoId }
+                    AndroidTvChatPhotoCache.invalidateIfChanged(dialogPhotoIds, newPhotoIds)
+                    dialogPhotoIds = newPhotoIds
+                    dialogs = sharedDialogs.map {
+                        TvDialogItem(it.chatId, it.title, it.username, it.kind, it.unreadCount, isForum = it.isForum)
+                    }.distinctBy { it.chatId }
+                }
                 if (api != null && (dialogs.isEmpty() || forceRefresh)) {
                     val fetchedCoreDialogs = withContext(Dispatchers.IO) {
                         runCatching { api.getDialogs(limit = 500) }.getOrNull()
@@ -550,8 +574,8 @@ fun TvCinemaScreen(
             }
         },
         onPlay = { item, resumeMs ->
-            val preferVlc = TgPowerApp.instance.credentialStore.preferredPlayerPackage != null
-            launchStream(item, resumeMs, useVlc = preferVlc)
+            val useExternal = creds.tvPlayerEngine == CredentialStore.TV_ENGINE_EXTERNAL
+            launchStream(item, resumeMs, useVlc = useExternal)
         },
         onPlayVlc = { item, resumeMs -> launchStream(item, resumeMs, useVlc = true) },
         thumbProvider = { chatId, messageId ->

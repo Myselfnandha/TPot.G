@@ -611,7 +611,7 @@ fun TvCinemaContent(
                                             Text(
                                                 text = "Search chats...",
                                                 color = p.textMuted,
-                                                fontSize = 12.sp,
+                                                fontSize = 13.sp,
                                                 maxLines = 1,
                                             )
                                         }
@@ -621,7 +621,7 @@ fun TvCinemaContent(
                                                 dockSearch = it
                                                 onDockSearchChange(it)
                                             },
-                                            textStyle = TextStyle(color = p.textPrimary, fontSize = 12.sp),
+                                            textStyle = TextStyle(color = p.textPrimary, fontSize = 13.sp),
                                             cursorColor = p.accent,
                                             onFocusStateChange = { dockSearchFocused = it },
                                         )
@@ -897,7 +897,7 @@ fun TvCinemaContent(
                             Text(
                                 text = loadNotice,
                                 color = p.accentAmber,
-                                fontSize = 12.sp,
+                                fontSize = 13.sp,
                             )
                         }
 
@@ -1358,7 +1358,7 @@ private fun CinemaDetailHeroOverlay(
                 Text(
                     text = playbackSummaryText,
                     color = p.textMuted,
-                    fontSize = 12.sp,
+                    fontSize = 13.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1697,7 +1697,7 @@ private fun CinemaCardsArea(
                         Text(
                             text = meta.ifBlank { "Video" },
                             color = p.textMuted,
-                            fontSize = 12.sp,
+                            fontSize = 13.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )

@@ -548,6 +548,7 @@ fun TvAppShell(
                                                 onRegisterDownFromHeader = { handler ->
                                                     onDownToContent = handler
                                                 },
+                                                sessionVm = sessionVm,
                                             )
                                         }
                                         if (activeTab == TvNavTab.SETTINGS) {
@@ -751,7 +752,7 @@ fun TvAppShell(
             }
 
             if (shouldUseFixedCanvas) {
-                TvFixedCanvas(overscanPadding = 20.dp) {
+                TvFixedCanvas(overscanPadding = 24.dp) {
                     renderContent()
                 }
             } else {

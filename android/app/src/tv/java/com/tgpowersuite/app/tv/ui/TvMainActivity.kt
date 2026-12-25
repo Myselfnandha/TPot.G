@@ -17,6 +17,8 @@ import com.tgpowersuite.app.service.PlaybackContext
 import com.tgpowersuite.app.service.StreamingForegroundService
 import com.tgpowersuite.app.ui.GateState
 import com.tgpowersuite.app.ui.MainSessionViewModel
+import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 class TvMainActivity : ComponentActivity() {
@@ -46,6 +48,9 @@ class TvMainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) {
             TelemetryClient.track(this, "app_open")
+            lifecycleScope.launch(Dispatchers.IO) {
+                sweepOrphanedUploadStaging()
+            }
         }
         if (savedInstanceState != null && savedInstanceState.containsKey(KEY_VLC_MESSAGE_ID)) {
             pendingVlcContext = PlaybackContext(
@@ -104,6 +109,7 @@ class TvMainActivity : ComponentActivity() {
             knownDurationMs = (msg.media?.durationSecs ?: 0) * 1000L,
         )
         pendingVlcContext = pbCtx
+        val targetPackage = ExternalPlayerLauncher.getInstalledPlayers(this).firstOrNull()?.packageName
         ExternalPlayerLauncher.launchForResult(
             context = this,
             launcher = vlcLauncher,
@@ -111,8 +117,21 @@ class TvMainActivity : ComponentActivity() {
             playback = pbCtx,
             mimeType = msg.media?.mimeType,
             resumePositionMs = resumePositionMs,
-            targetPackage = "org.videolan.vlc",
+            targetPackage = targetPackage,
         )
+    }
+
+    private fun sweepOrphanedUploadStaging() {
+        runCatching {
+            val stagingDir = File(cacheDir, "upload_staging")
+            if (!stagingDir.exists() || !stagingDir.isDirectory) return
+            val cutoffMs = System.currentTimeMillis() - UPLOAD_STAGING_MAX_AGE_MS
+            stagingDir.listFiles()?.forEach { file ->
+                if (file.lastModified() < cutoffMs) {
+                    if (file.isDirectory) file.deleteRecursively() else file.delete()
+                }
+            }
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -132,5 +151,6 @@ class TvMainActivity : ComponentActivity() {
         private const val KEY_VLC_TITLE = "pending_vlc_title"
         private const val KEY_VLC_FILENAME = "pending_vlc_filename"
         private const val KEY_VLC_DURATION_MS = "pending_vlc_duration_ms"
+        private const val UPLOAD_STAGING_MAX_AGE_MS = 60L * 60L * 1000L
     }
 }

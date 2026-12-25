@@ -344,7 +344,7 @@ fun TvSettingsContent(
                         Text(
                             "Changes apply to this TV.",
                             color = p.textSecondary,
-                            fontSize = 12.sp,
+                            fontSize = 13.sp,
                         )
                     }
                 }
@@ -393,7 +393,7 @@ fun TvSettingsContent(
                         Text(
                             text = cat.label,
                             color = if (selected) p.textPrimary else p.textSecondary,
-                            fontSize = 12.sp,
+                            fontSize = 13.sp,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                             maxLines = 1,
                         )
@@ -461,7 +461,7 @@ fun TvSettingsContent(
                         item {
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(category.label, color = p.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                                Text(category.subtitle, color = p.textSecondary, fontSize = 12.sp)
+                                Text(category.subtitle, color = p.textSecondary, fontSize = 13.sp)
                             }
                         }
 
@@ -683,13 +683,23 @@ fun TvSettingsContent(
                                             title = "Additional accounts",
                                             description = "Add distinct Telegram accounts for multi-account download pooling.",
                                         ) {
-                                            TvSecondaryButton(
-                                                label = "+ Add account",
-                                                onClick = {},
-                                                enabled = false,
-                                                compact = true,
-                                                accentColor = p.accentAmber,
-                                            )
+                                            Column(
+                                                horizontalAlignment = Alignment.End,
+                                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                TvSecondaryButton(
+                                                    label = "+ Add account",
+                                                    onClick = {},
+                                                    enabled = false,
+                                                    compact = true,
+                                                    accentColor = p.accentAmber,
+                                                )
+                                                Text(
+                                                    text = "Multi-account login coming soon",
+                                                    color = p.textMuted,
+                                                    fontSize = 12.sp,
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -790,7 +800,7 @@ fun TvSettingsContent(
                                                     compact = true,
                                                 )
                                                 TvSecondaryButton(
-                                                    label = pairingCode?.let { "Code: $it" } ?: "Generate pairing code",
+                                                    label = pairingCode?.let { "Local preview code: $it" } ?: "Generate local preview code",
                                                     onClick = { pairingCode = ((100000..999999).random()).toString() },
                                                     compact = true,
                                                 )
@@ -821,7 +831,7 @@ fun TvSettingsContent(
                                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                                             ) {
                                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                    Text("Day Theme (06:00 – 18:00)", color = p.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                                    Text("Day Theme (06:00 – 18:00)", color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                         AVAILABLE_THEMES.forEach { mode ->
                                                             TvFocusPill(
@@ -833,7 +843,7 @@ fun TvSettingsContent(
                                                     }
                                                 }
                                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                    Text("Night Theme (18:00 – 06:00)", color = p.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                                    Text("Night Theme (18:00 – 06:00)", color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                         AVAILABLE_THEMES.forEach { mode ->
                                                             TvFocusPill(
@@ -858,7 +868,7 @@ fun TvSettingsContent(
                                             ) {
                                                 Column {
                                                     Text("Interface theme", color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                                    Text("Choose between Onyx Dark and Midnight Emerald. Press OK to apply.", color = p.textSecondary, fontSize = 12.sp)
+                                                    Text("Choose between Onyx Dark and Midnight Emerald. Press OK to apply.", color = p.textSecondary, fontSize = 13.sp)
                                                 }
                                                 TvBadge("${currentTheme.displayName} (${currentTheme.subtitle})", p.bgSurfaceAlt, p.textPrimary)
                                             }
@@ -937,8 +947,8 @@ fun TvSettingsContent(
                                                                 "Deep obsidian-emerald canvas with cyber core glow accents."
                                                             },
                                                             color = p.textSecondary,
-                                                            fontSize = 12.sp,
-                                                            lineHeight = 16.sp,
+                                                            fontSize = 13.sp,
+                                                            lineHeight = 18.sp,
                                                         )
                                                     }
                                                 }
@@ -1484,7 +1494,7 @@ private fun SettingsRow(
                             TvBadge(badgeText, badgeBg, resolvedBadgeFg)
                         }
                     }
-                    Text(description, color = p.textSecondary, fontSize = 12.sp)
+                    Text(description, color = p.textSecondary, fontSize = 13.sp)
                 }
                 trailing()
             }
@@ -1501,7 +1511,7 @@ private fun SettingsRow(
                             TvBadge(badgeText, badgeBg, resolvedBadgeFg)
                         }
                     }
-                    Text(description, color = p.textSecondary, fontSize = 12.sp)
+                    Text(description, color = p.textSecondary, fontSize = 13.sp)
                 }
                 trailing()
             }
@@ -1517,7 +1527,7 @@ private fun DiagTimingRow(label: String, value: String) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Text(label, color = p.textSecondary, fontSize = 12.sp)
+        Text(label, color = p.textSecondary, fontSize = 13.sp)
         Text(value, color = p.textPrimary, fontSize = 12.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold)
     }
 }
