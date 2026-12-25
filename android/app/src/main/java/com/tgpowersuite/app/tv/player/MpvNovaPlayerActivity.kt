@@ -151,6 +151,54 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
         showControls(focusPlayPause = true)
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        saveResumePosition()
+        val newUrl = intent.getStringExtra(EXTRA_MEDIA_URL).orEmpty().trim()
+        if (newUrl.isBlank()) {
+            showError("No media stream URL provided.")
+            return
+        }
+        val newTitle = intent.getStringExtra(EXTRA_MEDIA_TITLE).orEmpty().trim()
+        val rawMediaId = intent.getStringExtra(EXTRA_MEDIA_ID).orEmpty().trim()
+        val newMediaId = if (rawMediaId.isNotEmpty()) rawMediaId else stripUrlQuery(newUrl)
+        val newToken = intent.getStringExtra(EXTRA_AUTH_TOKEN)?.takeIf { it.isNotBlank() }
+        val explicitStart = intent.getLongExtra(EXTRA_START_POS_MS, 0L).coerceAtLeast(0L)
+        val requestedEngine = intent.getStringExtra(EXTRA_FORCE_ENGINE)
+            ?.takeIf { it.isNotBlank() }
+            ?.let { CredentialStore.normalizeTvPlayerEngine(it) }
+            ?: credentialStore.tvPlayerEngine
+
+        mediaUrl = newUrl
+        mediaTitle = newTitle
+        mediaId = newMediaId
+        authToken = newToken
+        startPosMs = if (explicitStart > 0L) explicitStart else getSavedResumePositionMs(mediaId)
+        currentPosMs = startPosMs
+        hasAttemptedFallback = false
+        playerTitle.text = mediaTitle.ifBlank { "Playing" }
+        errorContainer.visibility = View.GONE
+
+        if (requestedEngine == CredentialStore.TV_ENGINE_EXTERNAL) {
+            if (launchExternalPlayer()) {
+                finishWithResult()
+                return
+            }
+            showToast("No external player found — opening in-app")
+        }
+
+        startEngine(
+            engineType = if (requestedEngine == CredentialStore.TV_ENGINE_EXTERNAL) {
+                CredentialStore.TV_ENGINE_LIBMPV
+            } else {
+                requestedEngine
+            },
+            resumePosMs = startPosMs
+        )
+        showControls(focusPlayPause = true)
+    }
+
     private fun bindViews() {
         videoContainer = findViewById(R.id.video_container)
         loadingContainer = findViewById(R.id.loading_container)

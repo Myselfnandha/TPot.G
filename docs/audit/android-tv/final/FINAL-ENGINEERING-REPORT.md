@@ -1,7 +1,7 @@
 # TPot.G Android TV — Final Consolidated Engineering Report
 
 - **Date:** 2026-12-25
-- **Baseline commit:** `5d4748f` (local branch `main`, **not pushed**, **no tag/release published**)
+- **Baseline commit:** `890b31d` (local branch `main`, **not pushed**, **no tag/release published**)
 - **Environments verified:**
   - `TPotG-TV-Test` (`emulator-5554`, API 36, `1920x1080 @ 320dpi`, KVM) — authenticated debug session preserved intact
   - `TPotG-TV-R8` (`emulator-5554`, API 36, `1920x1080 @ 320dpi`, KVM) — isolated R8 release runtime
@@ -24,6 +24,7 @@
 | `:tv-preview:compileKotlin` | — | **PASS** | `0` warnings |
 | `:app:assembleTvDebug` | — | **PASS** | `0` warnings, `4/4` ABIs `13/13` libs `[OK]` |
 | `:app:assembleTvRelease` (R8, 4-ABI splits + universal) | — | **PASS** | `5` APKs signed & verified `13/13` libs `[OK]` ([abi-validation-final.json](abi-validation-final.json)) |
+| `MpvNovaPlayerActivity.onNewIntent()` fix (`compileTvDebugKotlin` + `testTvDebugUnitTest`) | **47 / 47** | **PASS** | `0` warnings, `BUILD SUCCESSFUL in 1m 10s` |
 | CI ABI gate (`.github/workflows/android.yml:291`) | negative fixture | **PASS** | Exits `1` when `libtg_core.so` missing / ELF mismatch |
 | On-device `LocalDbMigrationTest` (Wave 4/7) | **2 / 2** | **PASS** | `0.203s` on `TPotG-TV-Test` (DB v5/v6→v7 composite PKs) |
 
@@ -41,6 +42,23 @@ Executed independently via `tpotg-endurance.service` (`wave10_endurance.py 1800`
 - **Disclosures:**
   1. `/proc/3490/fd` returned `0` entries due to non-root Android SELinux restriction on `shell`.
   2. `ExoPlayerEngine` remained the active `MediaSession` throughout both halves of the soak (the `switch_to_libmpv` step sent `BACK` twice while `MpvNovaPlayerActivity` stayed resident; a separate `10×` `libmpv` open/close cycle test in Wave 8 verified `−0.5 MB` net PSS delta and `0.4 MB` native heap `+30s` post-exit).
+
+### 3.1 Dedicated 30-Minute `libmpv` Endurance Soak (`tpotg-libmpv-soak.service`)
+
+Executed independently via `systemd-run --user` (`libmpv_endurance.py 1800`) against synthetic H.264 720p/AAC MP4 over Range HTTP (`VO: [gpu] 1280x720 mediacodec`, `AO: [audiotrack] 44100Hz mono 1ch float`, `T7_FIRST_FRAME engine=libmpv dtSinceStartMs=2157`):
+- **Raw data:** [LIBMPV-ENDURANCE-SAMPLES.csv](LIBMPV-ENDURANCE-SAMPLES.csv) (`61` active samples, every 30s) & [LIBMPV-ENDURANCE-SUMMARY.json](LIBMPV-ENDURANCE-SUMMARY.json)
+- **Total elapsed:** **`1,922s`** (`1,800s` active soak + `+30s/+60s/+120s` post-exit recovery)
+- **Engine verification:** **`61 / 61`** active samples verified native `mpv` events; **`0`** unintended ExoPlayer fallbacks
+- **Process restarts:** **`0`** (same PID `6086` start to finish)
+- **Crashes / ANRs / Playback errors:** **`0 / 0 / 0`**
+- **PSS:** **`152.9–153.8 MB`** (`+0.3 MB` total drift over 30 min — flat plateau)
+- **RSS:** **`295.7–296.8 MB`** (`+1.0 MB` drift)
+- **Native Heap:** **`34.0–34.5 MB`** (`+0.4 MB` drift)
+- **Dalvik Heap:** **`3.0–3.4 MB`** (`−0.3 MB` drift)
+- **Threads:** **`50–51`** (`−1` drift)
+- **Post-exit recovery:** `+30s` `153.7 MB` (`34.5 MB` native, `50` thr) → `+60s` `153.7 MB` (`34.5 MB` native, `50` thr) → `+120s` `153.6 MB` (`34.4 MB` native, `50` thr)
+- **Defect discovered & fixed during setup:** `MpvNovaPlayerActivity` (`AndroidManifest.xml` `launchMode="singleTop"`) lacked `onNewIntent(intent: Intent)`, so relaunching with a new `MEDIA_URL` or `FORCE_ENGINE` while resident silently dropped the intent and kept the previous player instance alive. Fixed in `android/app/src/main/java/com/tgpowersuite/app/tv/player/MpvNovaPlayerActivity.kt` (`L151-L199`) and verified with `:app:compileTvDebugKotlin :app:testTvDebugUnitTest` (0 warnings).
+- **Disclosure:** `/proc/6086/fd` is unavailable on non-root Android `shell` due to SELinux.
 
 ## 4. Isolated R8 Release Runtime (`TPotG-TV-R8`)
 
@@ -68,7 +86,11 @@ Installed `app-tv-x86_64-release.apk` (`17.5 MB`, signed `CN=TG Power Suite, O=T
 
 - **Remote highest tag (`git ls-remote --tags origin`):** **`v16.8.0`** (`versionCode=160800`)
 - **Local `VERSION` file:** `16.0.0` (`versionCode=160000`)
-- **Action required before release (needs approval):** run `git fetch --tags` and bump `VERSION` past `16.8.0` (e.g., `16.9.0` / `160900`) so existing `v16.8.0` installs upgrade cleanly with zero data loss.
+- **Signing certificate SHA-256 mismatch (verified read-only):**
+  - Published GitHub release `v16.8.0` (`TPot.G-16.8.0-android-tv-universal.apk`, `66.5 MB`, `4/4` ABIs `13/13` `[OK]`): `CN=TPot.G, OU=Unknown, O=Unknown, L=Salem, ST=Tamil Nadu, C=IN`, SHA-256 `50fb4df9d4abcb8dba270c812b2f49cd44486b23be8d9d4d68d5aa51e1316d7b`
+  - Local release APK (`app-tv-universal-release.apk`, `54.1 MB`): `CN=TG Power Suite, O=TGPowerSuite, C=US`, SHA-256 `3b0695b0ec40fec7cdef7dbec2912f51ea315cb0c622076de973f40331ebc796`
+  - **Impact:** Local release APK cannot upgrade over published `v16.8.0` without `INSTALL_FAILED_UPDATE_INCOMPATIBLE`. Production upgrades must come from GitHub Actions builds signed with the real release keystore (`50fb4df9...`).
+- **Action required before release (needs approval):** run `git fetch --tags`, bump `VERSION` past `16.8.0` (e.g., `16.9.0` / `160900`), and push to `main` so GitHub Actions builds with the production keystore.
 
 ## 7. Remaining Hardware-Dependent / External Items
 

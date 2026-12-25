@@ -1,8 +1,14 @@
 {
   "verdict": "GO_FOR_PHYSICAL_TV_QA",
-  "baseline_commit": "5d4748f",
+  "baseline_commit": "890b31d",
   "remote_latest_tag": "v16.8.0",
   "local_version": "16.0.0",
+  "signing_compatibility": {
+    "published_v16_8_0_sha256": "50fb4df9d4abcb8dba270c812b2f49cd44486b23be8d9d4d68d5aa51e1316d7b",
+    "local_release_sha256": "3b0695b0ec40fec7cdef7dbec2912f51ea315cb0c622076de973f40331ebc796",
+    "compatible": false,
+    "note": "Local release APK cannot upgrade over published v16.8.0; production upgrades must be built by GitHub Actions with the production keystore."
+  },
   "fresh_unit_tests": {
     "rust_lib": { "passed": 47, "total": 47 },
     "tg_core_common": { "passed": 1, "total": 1 },
@@ -30,6 +36,23 @@
     "native_heap_mb_range": [17.0, 17.4],
     "threads_range": [54, 56],
     "post_exit_120s_pss_mb": 146.7
+  },
+  "libmpv_endurance_soak": {
+    "duration_s": 1922,
+    "samples": 61,
+    "mpv_verified_samples": 61,
+    "exo_fallback_count": 0,
+    "process_restarts": 0,
+    "crashes": 0,
+    "anrs": 0,
+    "playback_errors": 0,
+    "pss_mb_min": 152.9,
+    "pss_mb_max": 153.8,
+    "rss_mb_range": [295.7, 296.8],
+    "native_heap_mb_range": [34.0, 34.5],
+    "dalvik_heap_mb_range": [3.0, 3.4],
+    "threads_range": [50, 51],
+    "post_exit_120s_pss_mb": 153.6
   },
   "r8_isolated_runtime": {
     "avd": "TPotG-TV-R8",
