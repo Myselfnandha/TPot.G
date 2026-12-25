@@ -10,6 +10,7 @@ import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.Window
 import android.widget.TextView
 import androidx.core.content.ContextCompat
@@ -29,6 +30,9 @@ class PickerDialog(
     private val onChoiceSelected: (PickerChoice) -> Unit,
     private val onUserInteraction: (() -> Unit)? = null
 ) : Dialog(context) {
+
+    private var heightCapTarget: RecyclerView? = null
+    private var heightCapListener: ViewTreeObserver.OnGlobalLayoutListener? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -67,13 +71,19 @@ class PickerDialog(
 
         val dm = context.resources.displayMetrics
         val maxHeightPx = min((dm.heightPixels * 0.62f).toInt(), (420f * dm.density).toInt())
-        listView.viewTreeObserver.addOnGlobalLayoutListener {
-            if (listView.height > maxHeightPx) {
-                val lp = listView.layoutParams
-                lp.height = maxHeightPx
-                listView.layoutParams = lp
+        heightCapTarget = listView
+        val listener = object : ViewTreeObserver.OnGlobalLayoutListener {
+            override fun onGlobalLayout() {
+                if (listView.height > maxHeightPx) {
+                    val lp = listView.layoutParams
+                    lp.height = maxHeightPx
+                    listView.layoutParams = lp
+                    removeHeightCapListener()
+                }
             }
         }
+        heightCapListener = listener
+        listView.viewTreeObserver.addOnGlobalLayoutListener(listener)
 
         val layoutManager = LinearLayoutManager(context)
         listView.layoutManager = layoutManager
@@ -90,6 +100,21 @@ class PickerDialog(
             listView.findViewHolderForAdapterPosition(selectedIndex)?.itemView?.requestFocus()
                 ?: listView.getChildAt(0)?.requestFocus()
         }
+    }
+
+    private fun removeHeightCapListener() {
+        val listener = heightCapListener ?: return
+        val target = heightCapTarget
+        if (target != null && target.viewTreeObserver.isAlive) {
+            target.viewTreeObserver.removeOnGlobalLayoutListener(listener)
+        }
+        heightCapListener = null
+        heightCapTarget = null
+    }
+
+    override fun onStop() {
+        removeHeightCapListener()
+        super.onStop()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {

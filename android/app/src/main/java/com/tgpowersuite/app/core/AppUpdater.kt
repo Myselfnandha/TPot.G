@@ -10,6 +10,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.tgpowersuite.app.BuildConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -217,6 +218,8 @@ object AppUpdater {
             } finally {
                 conn.disconnect()
             }
+        }.onFailure { err ->
+            if (err is CancellationException) throw err
         }.getOrElse { err ->
             UpdateCheckResult.Error(err.message ?: "Failed to check for updates")
         }
@@ -319,6 +322,8 @@ object AppUpdater {
             } finally {
                 conn.disconnect()
             }
+        }.onFailure { err ->
+            if (err is CancellationException) throw err
         }
     }
 

@@ -130,6 +130,7 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -267,8 +268,10 @@ fun TvPlayerScreen(
     val playbackStartElapsedMs = remember(request.streamUrl) { SystemClock.elapsedRealtime() }
 
     val player = remember(request.streamUrl) {
+        val renderersFactory = DefaultRenderersFactory(context)
+            .setEnableDecoderFallback(true)
         val httpFactory = DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
+            .setAllowCrossProtocolRedirects(false)
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(30_000)
             .setDefaultRequestProperties(mapOf("Connection" to "close"))
@@ -280,7 +283,7 @@ fun TvPlayerScreen(
         val savedSubEnabled = tvPrefs.getBoolean("subtitle_enabled", !savedSubLabel.equals("Off", ignoreCase = true))
         val savedSubCodes = resolvePrefLangCodes(savedSubLabel)
 
-        ExoPlayer.Builder(context)
+        ExoPlayer.Builder(context, renderersFactory)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory, extractorsFactory))
             .build()
@@ -362,16 +365,33 @@ fun TvPlayerScreen(
     }
 
     fun persistProgress(pos: Long, dur: Long) {
-        if (dur > 0L) {
+        if (dur <= 0L) return
+        val completed = pos >= (dur * 90L) / 100L
+        if (completed) {
             playerProgressIoScope.launch {
-                TgPowerApp.instance.localDb.upsertContinueWatching(
-                    chatId = request.chatId,
-                    messageId = request.messageId,
-                    title = request.title,
-                    filename = request.title,
-                    positionMs = pos,
-                    durationMs = dur,
-                )
+                runCatching {
+                    val db = TgPowerApp.instance.localDb
+                    db.deleteContinueWatching(request.chatId, request.messageId)
+                    db.markPlaybackCompleted(
+                        chatId = request.chatId,
+                        messageId = request.messageId,
+                        title = request.title,
+                        filename = request.title,
+                    )
+                }
+            }
+        } else if (pos >= 2_000L) {
+            playerProgressIoScope.launch {
+                runCatching {
+                    TgPowerApp.instance.localDb.upsertContinueWatching(
+                        chatId = request.chatId,
+                        messageId = request.messageId,
+                        title = request.title,
+                        filename = request.title,
+                        positionMs = pos,
+                        durationMs = dur,
+                    )
+                }
             }
         }
     }

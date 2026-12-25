@@ -103,7 +103,7 @@ class ExoPlayerEngine(
         }
 
         val httpFactory = DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
+            .setAllowCrossProtocolRedirects(false)
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(30_000)
             .setUserAgent("tpotg-android-tv/1.0")

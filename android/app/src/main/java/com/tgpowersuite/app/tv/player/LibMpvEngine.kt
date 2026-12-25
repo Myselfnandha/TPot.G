@@ -34,6 +34,7 @@ class LibMpvEngine(
     private var isReleased = false
     private var isSurfaceReady = false
     private var isPaused = false
+    private var currentState: PlaybackState = PlaybackState.IDLE
     private var pendingLoad: PendingLoad? = null
     private var currentDecoderMode: DecoderMode = DecoderMode.HW_PLUS
     private var currentSpeed: Float = 1.0f
@@ -68,12 +69,17 @@ class LibMpvEngine(
         }
     }
 
+    private fun emitState(state: PlaybackState) {
+        currentState = state
+        listener?.onStateChanged(state)
+    }
+
     override fun attach(container: FrameLayout) {
         this.container = container
         container.removeAllViews()
 
         if (!initializeMpv()) {
-            listener?.onStateChanged(PlaybackState.ERROR)
+            emitState(PlaybackState.ERROR)
             listener?.onError("libmpv failed to initialize on this device", fatal = true)
             return
         }
@@ -109,7 +115,7 @@ class LibMpvEngine(
             MPVLib.setOptionString("keep-open", "yes")
             MPVLib.setOptionString("force-window", "no")
             MPVLib.setOptionString("idle", "yes")
-            MPVLib.setOptionString("tls-verify", "no")
+            MPVLib.setOptionString("tls-verify", "yes")
             MPVLib.setOptionString("cache", "yes")
             MPVLib.setOptionString("demuxer-max-bytes", "64MiB")
             MPVLib.setOptionString("demuxer-max-back-bytes", "32MiB")
@@ -151,12 +157,12 @@ class LibMpvEngine(
         }
         if (!isSurfaceReady) {
             pendingLoad = PendingLoad(url, authToken, startPositionMs)
-            listener?.onStateChanged(PlaybackState.BUFFERING)
+            emitState(PlaybackState.BUFFERING)
             return
         }
 
         pendingLoad = null
-        listener?.onStateChanged(PlaybackState.BUFFERING)
+        emitState(PlaybackState.BUFFERING)
 
         runCatching {
             val headers = StreamAuthHeaders.buildHeaderMap(url, authToken)
@@ -182,7 +188,7 @@ class LibMpvEngine(
             startPoller()
         }.onFailure { t ->
             Log.e(TAG, "Failed to load URL in libmpv: ${t.message}", t)
-            listener?.onStateChanged(PlaybackState.ERROR)
+            emitState(PlaybackState.ERROR)
             listener?.onError(t.message ?: "libmpv load failed", fatal = true)
         }
     }
@@ -408,16 +414,21 @@ class LibMpvEngine(
                 "pause" -> {
                     isPaused = value
                     if (value) stopPoller() else startPoller()
-                    listener?.onStateChanged(PlaybackState.READY)
+                    if (currentState != PlaybackState.BUFFERING &&
+                        currentState != PlaybackState.ERROR &&
+                        currentState != PlaybackState.ENDED
+                    ) {
+                        emitState(PlaybackState.READY)
+                    }
                 }
                 "paused-for-cache" -> {
-                    listener?.onStateChanged(if (value) PlaybackState.BUFFERING else PlaybackState.READY)
+                    emitState(if (value) PlaybackState.BUFFERING else PlaybackState.READY)
                 }
                 "eof-reached" -> {
                     if (value) {
                         isPaused = true
                         stopPoller()
-                        listener?.onStateChanged(PlaybackState.ENDED)
+                        emitState(PlaybackState.ENDED)
                     }
                 }
             }
@@ -432,12 +443,12 @@ class LibMpvEngine(
             when (eventId) {
                 MPVLib.MPV_EVENT_FILE_LOADED,
                 MPVLib.MPV_EVENT_PLAYBACK_RESTART -> {
-                    listener?.onStateChanged(PlaybackState.READY)
+                    emitState(PlaybackState.READY)
                     listener?.onTracksChanged()
                 }
                 MPVLib.MPV_EVENT_END_FILE -> {
                     if (lastDurationMs > 0L && lastPosMs >= (lastDurationMs - 2000L)) {
-                        listener?.onStateChanged(PlaybackState.ENDED)
+                        emitState(PlaybackState.ENDED)
                     }
                 }
             }

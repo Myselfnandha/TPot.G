@@ -21,6 +21,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.tgpowersuite.app.R
 import com.tgpowersuite.app.data.CredentialStore
 import com.tgpowersuite.app.service.ExternalPlayerLauncher
+import com.tgpowersuite.app.service.StreamingForegroundService
 import org.json.JSONObject
 
 /**
@@ -642,9 +643,17 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
             headers = headers
         )
         return runCatching {
+            StreamingForegroundService.startStreamingSession(
+                context = this,
+                title = mediaTitle,
+                filename = mediaTitle.ifBlank { "video.mp4" },
+            )
             startActivity(intent)
             true
-        }.getOrDefault(false)
+        }.getOrElse {
+            StreamingForegroundService.stopStreamingSession(this)
+            false
+        }
     }
 
     private fun showControls(focusPlayPause: Boolean = false) {

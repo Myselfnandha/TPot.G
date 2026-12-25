@@ -2,6 +2,8 @@ package com.tgpowersuite.app.tv.player
 
 import android.widget.FrameLayout
 import com.tgpowersuite.app.data.CredentialStore
+import java.net.URI
+import java.util.Locale
 
 data class TrackInfo(
     val id: String,
@@ -92,14 +94,18 @@ interface PlayerEngine {
 }
 
 internal object StreamAuthHeaders {
+    fun isLocalCoreUrl(url: String): Boolean {
+        val parsed = runCatching { URI(url.trim()) }.getOrNull() ?: return false
+        val scheme = parsed.scheme?.lowercase(Locale.ROOT) ?: return false
+        if (scheme != "http" && scheme != "https") return false
+        val host = parsed.host?.lowercase(Locale.ROOT) ?: return false
+        return host == "127.0.0.1" || host == "localhost"
+    }
+
     fun buildHeaderMap(url: String, authToken: String?): Map<String, String> {
         val token = authToken?.trim().orEmpty()
         if (token.isEmpty()) return emptyMap()
-        val isLocalCore = url.startsWith("http://127.0.0.1") ||
-            url.startsWith("http://localhost") ||
-            url.startsWith("https://127.0.0.1") ||
-            url.startsWith("https://localhost")
-        return if (isLocalCore) {
+        return if (isLocalCoreUrl(url)) {
             mapOf("X-Core-Token" to token)
         } else {
             mapOf("Authorization" to "Bearer $token")

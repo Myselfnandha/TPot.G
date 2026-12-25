@@ -141,21 +141,27 @@ object ExternalPlayerLauncher {
         chooserTitle: String? = null,
         headers: Map<String, String> = emptyMap(),
     ): Intent {
+        val effectivePkg = targetPackage?.takeIf {
+            it.isNotBlank() && isPackageInstalled(context.packageManager, it)
+        }
+        val effectiveHeaders = if (effectivePkg != null) {
+            headers
+        } else {
+            // Never broadcast local X-Core-Token to arbitrary chooser apps.
+            headers.filterKeys { !it.equals("X-Core-Token", ignoreCase = true) }
+        }
+
         val resolvedMime = resolveMimeType(filename, mimeType)
         val base = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(Uri.parse(streamUrl), resolvedMime)
             putExtra("title", title)
             addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            if (headers.isNotEmpty()) {
-                val headerArray = headers.entries.flatMap { (k, v) -> listOf(k, v) }.toTypedArray()
-                val headerLines = headers.entries.joinToString("\r\n") { (k, v) -> "$k: $v" }
+            if (effectiveHeaders.isNotEmpty()) {
+                val headerArray = effectiveHeaders.entries.flatMap { (k, v) -> listOf(k, v) }.toTypedArray()
+                val headerLines = effectiveHeaders.entries.joinToString("\r\n") { (k, v) -> "$k: $v" }
                 putExtra("headers", headerArray)
                 putExtra("http-header-fields", headerLines)
             }
-        }
-
-        val effectivePkg = targetPackage?.takeIf {
-            it.isNotBlank() && isPackageInstalled(context.packageManager, it)
         }
 
         return when (effectivePkg) {
