@@ -7,6 +7,7 @@ import android.content.SharedPreferences
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
 import android.view.View
@@ -84,6 +85,8 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
     private var activeDialog: PickerDialog? = null
     private val seekAccumulator = SeekAccumulator(debounceMs = SEEK_DEBOUNCE_MS)
     private var seekRepeatSeen = false
+    private var engineStartElapsedMs: Long = 0L
+    private var firstFrameLogged = false
 
     private val handler = Handler(Looper.getMainLooper())
     private val hideControlsRunnable = Runnable { hideControls() }
@@ -301,6 +304,9 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
 
         badgeEngine.text = newEngine.engineBadge
         btnEngineSwitch.text = if (engineType == CredentialStore.TV_ENGINE_LIBMPV) "Use Exo" else "Use mpv"
+        engineStartElapsedMs = SystemClock.elapsedRealtime()
+        firstFrameLogged = false
+        Log.i("PlaybackBench", "T1_ENGINE_START engine=$engineType resumePosMs=$resumePosMs t=$engineStartElapsedMs")
         newEngine.attach(videoContainer)
         if (engine === newEngine && errorContainer.visibility != View.VISIBLE) {
             newEngine.load(mediaUrl, authToken, resumePosMs)
@@ -362,6 +368,15 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
     override fun onVideoSizeChanged(width: Int, height: Int) {
         badgeResolution.text = "${width}×$height"
         badgeResolution.visibility = View.VISIBLE
+    }
+
+    override fun onFirstFrameRendered() {
+        if (!firstFrameLogged) {
+            firstFrameLogged = true
+            val now = SystemClock.elapsedRealtime()
+            val dt = if (engineStartElapsedMs > 0L) now - engineStartElapsedMs else -1L
+            Log.i("PlaybackBench", "T7_FIRST_FRAME engine=${engine?.engineName} dtSinceStartMs=$dt t=$now")
+        }
     }
 
     override fun onTracksChanged() {
@@ -436,7 +451,9 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
 
     private fun flushPendingSeek() {
         handler.removeCallbacks(flushSeekRunnable)
+        val deltaMs = seekAccumulator.pendingDeltaMs()
         val target = seekAccumulator.flush() ?: return
+        Log.i("PlaybackBench", "SEEK_FLUSH engine=${engine?.engineName} deltaMs=$deltaMs targetMs=$target t=${SystemClock.elapsedRealtime()}")
         currentPosMs = target
         engine?.seekTo(target)
     }

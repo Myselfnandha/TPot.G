@@ -98,4 +98,28 @@ class SeekAccumulatorTest {
         assertEquals(25_000L, acc.addSeek(15_000L, -1L, 10_000L, nowMs = 30L))
         assertEquals(25_000L, acc.flush())
     }
+
+    @Test
+    fun deterministicMillisecondSeekTargets() {
+        val acc = SeekAccumulator(debounceMs = 260L)
+
+        // 60,000 ms + 10,000 ms = 70,000 ms
+        assertEquals(70_000L, acc.addSeek(60_000L, 600_000L, 10_000L, nowMs = 0L))
+        assertEquals(70_000L, acc.flush())
+
+        // 60,000 ms + 3 × 10,000 ms = 90,000 ms
+        assertEquals(70_000L, acc.addSeek(60_000L, 600_000L, 10_000L, nowMs = 100L))
+        assertEquals(80_000L, acc.addSeek(60_000L, 600_000L, 10_000L, nowMs = 150L))
+        assertEquals(90_000L, acc.addSeek(60_000L, 600_000L, 10_000L, nowMs = 200L))
+        assertEquals(90_000L, acc.flush())
+
+        // 60,000 ms - 10,000 ms = 50,000 ms
+        assertEquals(50_000L, acc.addSeek(60_000L, 600_000L, -10_000L, nowMs = 500L))
+        assertEquals(50_000L, acc.flush())
+
+        // Formatter stays consistent in seconds (MM:SS)
+        assertEquals("01:10", StreamAuthHeaders.formatDurationMs(70_000L))
+        assertEquals("01:30", StreamAuthHeaders.formatDurationMs(90_000L))
+        assertEquals("00:50", StreamAuthHeaders.formatDurationMs(50_000L))
+    }
 }

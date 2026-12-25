@@ -157,6 +157,10 @@ class ExoPlayerEngine(
                 }
             }
 
+            override fun onRenderedFirstFrame() {
+                listener?.onFirstFrameRendered()
+            }
+
             override fun onTracksChanged(tracks: Tracks) {
                 currentTracks = tracks
                 listener?.onTracksChanged()

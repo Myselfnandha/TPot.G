@@ -453,17 +453,20 @@ fun TvCinemaContent(
                             .padding(horizontal = 14.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        if (showingTopicsInDock && selectedDialog != null) {
-                            TvTopicSelectorPane(
-                                topics = topics,
-                                selectedTopic = selectedTopic,
-                                loading = loadingTopics,
-                                onSelectTopic = handleSelectTopic,
-                                headerSubtitle = selectedDialog.title,
-                                initialFocusRequester = topicFirstFocus,
-                                onBackToChats = handleBackToChats,
-                                modifier = Modifier.fillMaxSize(),
-                            )
+                        if (showingTopicsInDock) {
+                            val activeDialog = selectedDialog
+                            if (activeDialog != null) {
+                                TvTopicSelectorPane(
+                                    topics = topics,
+                                    selectedTopic = selectedTopic,
+                                    loading = loadingTopics,
+                                    onSelectTopic = handleSelectTopic,
+                                    headerSubtitle = activeDialog.title,
+                                    initialFocusRequester = topicFirstFocus,
+                                    onBackToChats = handleBackToChats,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
                         } else {
                             // Header: read-only Chats (N) + Search icon + Category selector icon
                             Row(
@@ -1070,23 +1073,60 @@ fun TvCinemaContent(
 
                         // Grid body
                         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                            if (loading && sortedFilteredVideos.isEmpty()) {
-                                CinemaSkeletonGrid(columns = columns)
-                            } else if (sortedFilteredVideos.isEmpty()) {
-                                Column(
-                                    modifier = Modifier.align(Alignment.Center),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    Text(
-                                        text = if (loadNotice != null) "Library unavailable" else "No matching files",
-                                        color = p.textPrimary,
-                                        fontSize = 16.sp,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                    TvSecondaryButton("Refresh", onRefresh)
+                            when {
+                                (loading || loadingTopics) && sortedFilteredVideos.isEmpty() -> {
+                                    CinemaSkeletonGrid(columns = columns)
                                 }
-                            } else {
+                                showingTopicsInDock && sortedFilteredVideos.isEmpty() -> {
+                                    Column(
+                                        modifier = Modifier.align(Alignment.Center),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            text = "Select a topic to browse videos",
+                                            color = p.textPrimary,
+                                            fontSize = 16.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Text(
+                                            text = "Use the topic list on the left",
+                                            color = p.textMuted,
+                                            fontSize = 13.sp,
+                                        )
+                                    }
+                                }
+                                sortedFilteredVideos.isEmpty() -> {
+                                    val isSearchEmpty = searchQuery.isNotBlank()
+                                    Column(
+                                        modifier = Modifier.align(Alignment.Center),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Text(
+                                            text = when {
+                                                loadNotice != null -> "Library unavailable"
+                                                isSearchEmpty -> "No results for \"${searchQuery.trim()}\""
+                                                else -> "No videos in this chat yet"
+                                            },
+                                            color = p.textPrimary,
+                                            fontSize = 16.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        if (isSearchEmpty) {
+                                            TvSecondaryButton(
+                                                label = "Clear search",
+                                                onClick = {
+                                                    searchQuery = ""
+                                                    onSearchQueryChange("")
+                                                },
+                                            )
+                                        } else {
+                                            TvSecondaryButton("Refresh", onRefresh)
+                                        }
+                                    }
+                                }
+                                else -> {
                                 CinemaCardsArea(
                                     videos = sortedFilteredVideos,
                                     columns = columns,
@@ -1102,6 +1142,7 @@ fun TvCinemaContent(
                                     onCardClick = { media -> detailVideo = media },
                                     onQuickPlay = { media, resumeMs -> onPlay(media, resumeMs) },
                                 )
+                                }
                             }
                         }
                     }

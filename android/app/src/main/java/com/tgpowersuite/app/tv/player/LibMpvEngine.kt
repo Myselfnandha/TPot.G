@@ -16,6 +16,7 @@ import android.widget.FrameLayout
 import com.tgpowersuite.app.data.CredentialStore
 import dev.jdtech.mpv.MPVLib
 import org.json.JSONArray
+import java.util.Locale
 
 /**
  * Primary TV video engine backed by prebuilt `dev.jdtech.mpv:libmpv:0.5.1`.
@@ -48,6 +49,7 @@ class LibMpvEngine(
 
     private var lastPosMs: Long = 0L
     private var lastDurationMs: Long = 0L
+    private var firstFrameReported = false
 
     private val audioManager: AudioManager? =
         context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -229,11 +231,12 @@ class LibMpvEngine(
 
             if (startPositionMs > 1_000L) {
                 val sec = startPositionMs / 1000.0
-                MPVLib.setOptionString("start", String.format("%.3f", sec))
+                MPVLib.setOptionString("start", String.format(Locale.US, "%.3f", sec))
             } else {
                 MPVLib.setOptionString("start", "none")
             }
 
+            firstFrameReported = false
             MPVLib.setPropertyDouble("speed", currentSpeed.toDouble())
             applyAspectRatioProperty(currentAspect)
             requestAudioFocus()
@@ -354,7 +357,9 @@ class LibMpvEngine(
         if (!isInitialized) return
         val clamped = positionMs.coerceAtLeast(0L)
         val sec = clamped / 1000.0
-        runCatching { MPVLib.command(arrayOf("seek", String.format("%.3f", sec), "absolute")) }
+        val secStr = String.format(Locale.US, "%.3f", sec)
+        runCatching { MPVLib.command(arrayOf("seek", secStr, "absolute")) }
+        Log.d(TAG, "seekTo: posMs=$clamped -> sec=$secStr")
         lastPosMs = clamped
         listener?.onPositionChanged(lastPosMs, lastDurationMs)
     }
@@ -362,7 +367,9 @@ class LibMpvEngine(
     override fun seekBy(deltaMs: Long) {
         if (!isInitialized) return
         val sec = deltaMs / 1000.0
-        runCatching { MPVLib.command(arrayOf("seek", String.format("%.3f", sec), "relative")) }
+        val secStr = String.format(Locale.US, "%.3f", sec)
+        runCatching { MPVLib.command(arrayOf("seek", secStr, "relative")) }
+        Log.d(TAG, "seekBy: deltaMs=$deltaMs -> sec=$secStr")
         lastPosMs = (lastPosMs + deltaMs).coerceIn(0L, if (lastDurationMs > 0L) lastDurationMs else Long.MAX_VALUE)
         listener?.onPositionChanged(lastPosMs, lastDurationMs)
     }
@@ -447,12 +454,12 @@ class LibMpvEngine(
                 AspectRatioMode.FIT -> {
                     MPVLib.setPropertyString("keepaspect", "yes")
                     MPVLib.setPropertyDouble("panscan", 0.0)
-                    MPVLib.setPropertyString("video-aspect-override", "-1")
+                    MPVLib.setPropertyString("video-aspect-override", "no")
                 }
                 AspectRatioMode.FILL -> {
                     MPVLib.setPropertyString("keepaspect", "yes")
                     MPVLib.setPropertyDouble("panscan", 1.0)
-                    MPVLib.setPropertyString("video-aspect-override", "-1")
+                    MPVLib.setPropertyString("video-aspect-override", "no")
                 }
                 AspectRatioMode.RATIO_16_9 -> {
                     MPVLib.setPropertyString("keepaspect", "yes")
@@ -467,7 +474,7 @@ class LibMpvEngine(
                 AspectRatioMode.ORIGINAL -> {
                     MPVLib.setPropertyString("keepaspect", "no")
                     MPVLib.setPropertyDouble("panscan", 0.0)
-                    MPVLib.setPropertyString("video-aspect-override", "-1")
+                    MPVLib.setPropertyString("video-aspect-override", "no")
                 }
             }
         }
@@ -547,10 +554,17 @@ class LibMpvEngine(
         mainHandler.post {
             if (isReleased) return@post
             when (eventId) {
-                MPVLib.MPV_EVENT_FILE_LOADED,
+                MPVLib.MPV_EVENT_FILE_LOADED -> {
+                    emitState(PlaybackState.READY)
+                    listener?.onTracksChanged()
+                }
                 MPVLib.MPV_EVENT_PLAYBACK_RESTART -> {
                     emitState(PlaybackState.READY)
                     listener?.onTracksChanged()
+                    if (!firstFrameReported) {
+                        firstFrameReported = true
+                        listener?.onFirstFrameRendered()
+                    }
                 }
                 MPVLib.MPV_EVENT_END_FILE -> {
                     if (lastDurationMs > 0L && lastPosMs >= (lastDurationMs - 2000L)) {

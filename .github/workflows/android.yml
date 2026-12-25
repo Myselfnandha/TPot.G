@@ -288,7 +288,7 @@ jobs:
           fi
           test -s "${APK_PATH}"
           "${ANDROID_SDK_ROOT:-${ANDROID_HOME}}/build-tools/35.0.0/apksigner" verify --print-certs "${APK_PATH}"
-          python3 -c "import sys, zipfile; z=zipfile.ZipFile(sys.argv[1]); names=set(z.namelist()); missing=[a for a in sys.argv[2:] if f'lib/{a}/libtg_core.so' not in names]; assert not missing, f'Missing ABIs in {sys.argv[1]}: {missing}'" "${APK_PATH}" arm64-v8a armeabi-v7a x86_64 x86
+          python3 android/scripts/verify_apk_abis.py "${APK_PATH}"
           cp "${APK_PATH}" "dist/TPot.G-${VER}-android-${flavor}-universal.apk"
           rm -f "${RUNNER_TEMP}/release.keystore"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
