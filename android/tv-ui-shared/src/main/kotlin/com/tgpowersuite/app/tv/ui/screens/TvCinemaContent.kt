@@ -1518,9 +1518,16 @@ private fun FocusRequester.tryTvFocus(): Boolean = runCatching {
 private data class Shelf(val key: String, val title: String, val media: List<TvMediaItem>)
 private val TvMediaItem.mediaKey get() = "$chatId:$messageId"
 
+private val shelfIsoFormatter = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+}
+private val shelfPrettyFormatter = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("EEE, MMM d, yyyy", Locale.getDefault())
+}
+
 private fun dateShelves(videos: List<TvMediaItem>, now: Calendar): List<Shelf> {
-    val iso = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = now.timeZone }
-    val pretty = SimpleDateFormat("EEE, MMM d, yyyy", Locale.getDefault()).apply { timeZone = now.timeZone }
+    val iso = shelfIsoFormatter.get()!!.apply { timeZone = now.timeZone }
+    val pretty = shelfPrettyFormatter.get()!!.apply { timeZone = now.timeZone }
     val today = iso.format(now.time)
     val yesterday = iso.format((now.clone() as Calendar).apply { add(Calendar.DATE, -1) }.time)
     return videos.groupBy { iso.format(Date(it.dateEpoch * 1000L)) }.map { (key, entries) ->

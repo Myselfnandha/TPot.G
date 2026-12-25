@@ -210,7 +210,7 @@ fun Modifier.tvFocusCard(
             stiffness = Spring.StiffnessMediumLow,
         )
     }
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = when {
             !enabled -> 1f
             isPressed -> TvTokens.PressScale
@@ -220,21 +220,24 @@ fun Modifier.tvFocusCard(
         animationSpec = animSpec,
         label = "tvFocusCardScale",
     )
-    val currentBorderWidth by animateDpAsState(
-        targetValue = if (isFocused) borderWidth else baseBorderWidth,
-        animationSpec = spring(
+    val borderWidthSpec = remember {
+        spring<Dp>(
             dampingRatio = Spring.DampingRatioNoBouncy,
             stiffness = Spring.StiffnessMediumLow,
-        ),
+        )
+    }
+    val currentBorderWidthState = animateDpAsState(
+        targetValue = if (isFocused) borderWidth else baseBorderWidth,
+        animationSpec = borderWidthSpec,
         label = "tvFocusCardBorderW",
     )
     val resolvedFocusedBorder = focusedBorderColor ?: p.accentBright
-    val currentBorderColor by animateColorAsState(
+    val currentBorderColorState = animateColorAsState(
         targetValue = if (isFocused) resolvedFocusedBorder else baseBorderColor,
         label = "tvFocusCardBorderC",
     )
     val resolvedGlowTint = glowTintColor ?: p.accentBright
-    val currentGlowAlpha by animateFloatAsState(
+    val currentGlowAlphaState = animateFloatAsState(
         targetValue = if (isFocused && applyBackgroundTint) glowAlpha else 0f,
         animationSpec = animSpec,
         label = "tvFocusCardGlowA",
@@ -245,21 +248,28 @@ fun Modifier.tvFocusCard(
     return this
         .zIndex(if (isFocused) zIndexFocused else 0f)
         .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
+            val s = scaleState.value
+            scaleX = s
+            scaleY = s
             clip = false
         }
         .drawWithContent {
             drawContent()
+            val curGlowAlpha = currentGlowAlphaState.value
+            val curBorderWidth = currentBorderWidthState.value
+            val curBorderColor = currentBorderColorState.value
+            if (curGlowAlpha <= 0f && (curBorderWidth <= 0.dp || curBorderColor.alpha <= 0f)) {
+                return@drawWithContent
+            }
             val outline = shape.createOutline(size, layoutDirection, this)
-            if (currentGlowAlpha > 0f) {
+            if (curGlowAlpha > 0f) {
                 drawOutline(
                     outline = outline,
-                    color = resolvedGlowTint.copy(alpha = currentGlowAlpha),
+                    color = resolvedGlowTint.copy(alpha = curGlowAlpha),
                 )
             }
-            if (currentBorderWidth > 0.dp && currentBorderColor.alpha > 0f) {
-                val outerStrokePx = currentBorderWidth.toPx()
+            if (curBorderWidth > 0.dp && curBorderColor.alpha > 0f) {
+                val outerStrokePx = curBorderWidth.toPx()
                 val outerHalf = outerStrokePx / 2f
                 fun insetShape(delta: Float): Outline = when (outline) {
                     is Outline.Rounded -> Outline.Rounded(outline.roundRect.insetBy(delta))
@@ -284,7 +294,7 @@ fun Modifier.tvFocusCard(
                 }
                 drawOutline(
                     outline = insetShape(outerHalf),
-                    color = currentBorderColor,
+                    color = curBorderColor,
                     style = Stroke(width = outerStrokePx),
                 )
             }

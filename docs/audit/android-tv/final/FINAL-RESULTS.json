@@ -1,6 +1,6 @@
 {
   "verdict": "GO_FOR_PHYSICAL_TV_QA",
-  "baseline_commit": "890b31d",
+  "baseline_commit": "6e98fff",
   "remote_latest_tag": "v16.8.0",
   "local_version": "16.0.0",
   "signing_compatibility": {
@@ -53,6 +53,43 @@
     "dalvik_heap_mb_range": [3.0, 3.4],
     "threads_range": [50, 51],
     "post_exit_120s_pss_mb": 153.6
+  },
+  "onnewintent_switch_test": {
+    "status": "PASS",
+    "pid": 8286,
+    "total_on_new_intent": 31,
+    "total_exo_released": 17,
+    "total_mpv_released": 15,
+    "cycles_20_pss_delta_mb": 1.5,
+    "cycles_20_native_delta_mb": 0.4,
+    "cycles_20_threads": [57, 57],
+    "crashes": 0,
+    "anrs": 0
+  },
+  "post_playback_memory": {
+    "leak_detected": false,
+    "during_libmpv_pss_mb": 160.4,
+    "during_libmpv_native_mb": 34.8,
+    "during_libmpv_threads": 54,
+    "recovery_300s_pss_mb": 134.1,
+    "recovery_300s_native_mb": 1.0,
+    "recovery_300s_threads": 37,
+    "audio_flinger_refs": 0,
+    "media_codec_refs": 0
+  },
+  "gfxinfo_1000_frames": {
+    "total_frames": 1079,
+    "janky_frames": 165,
+    "jank_pct": 15.29,
+    "cpu_ms": { "p50": 28, "p90": 48, "p95": 65, "p99": 117 },
+    "gpu_ms": { "p50": 18, "p90": 21, "p95": 23, "p99": 4950 },
+    "below_5pct_target_met": false
+  },
+  "release_safety_gate": {
+    "script": "android/scripts/release_safety_gate.py",
+    "ci_wired": true,
+    "local_release_apk_exit_code": 1,
+    "rejected_reasons": ["certificate_sha256_mismatch", "version_code_regression_160000_le_160800"]
   },
   "r8_isolated_runtime": {
     "avd": "TPotG-TV-R8",

@@ -289,7 +289,16 @@ jobs:
           test -s "${APK_PATH}"
           "${ANDROID_SDK_ROOT:-${ANDROID_HOME}}/build-tools/35.0.0/apksigner" verify --print-certs "${APK_PATH}"
           python3 android/scripts/verify_apk_abis.py "${APK_PATH}"
-          cp "${APK_PATH}" "dist/TPot.G-${VER}-android-${flavor}-universal.apk"
+          OTA_NAME="TPot.G-${VER}-android-${flavor}-universal.apk"
+          GATE_ARGS=(--ota-asset-name "${OTA_NAME}")
+          if [ -n "${PUBLISHED_VERSION_CODE:-}" ]; then
+            GATE_ARGS+=(--published-version-code "${PUBLISHED_VERSION_CODE}")
+          fi
+          if [[ "${GITHUB_REF}" != refs/tags/* ]]; then
+            GATE_ARGS+=(--skip-cert-pin)
+          fi
+          python3 android/scripts/release_safety_gate.py "${APK_PATH}" "${GATE_ARGS[@]}"
+          cp "${APK_PATH}" "dist/${OTA_NAME}"
           rm -f "${RUNNER_TEMP}/release.keystore"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

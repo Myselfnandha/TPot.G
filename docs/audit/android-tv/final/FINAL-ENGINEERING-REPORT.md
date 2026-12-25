@@ -1,7 +1,7 @@
 # TPot.G Android TV — Final Consolidated Engineering Report
 
 - **Date:** 2026-12-25
-- **Baseline commit:** `890b31d` (local branch `main`, **not pushed**, **no tag/release published**)
+- **Baseline commit:** `6e98fff` (local branch `main`, **not pushed**, **no tag/release published**)
 - **Environments verified:**
   - `TPotG-TV-Test` (`emulator-5554`, API 36, `1920x1080 @ 320dpi`, KVM) — authenticated debug session preserved intact
   - `TPotG-TV-R8` (`emulator-5554`, API 36, `1920x1080 @ 320dpi`, KVM) — isolated R8 release runtime
@@ -25,6 +25,10 @@
 | `:app:assembleTvDebug` | — | **PASS** | `0` warnings, `4/4` ABIs `13/13` libs `[OK]` |
 | `:app:assembleTvRelease` (R8, 4-ABI splits + universal) | — | **PASS** | `5` APKs signed & verified `13/13` libs `[OK]` ([abi-validation-final.json](abi-validation-final.json)) |
 | `MpvNovaPlayerActivity.onNewIntent()` fix (`compileTvDebugKotlin` + `testTvDebugUnitTest`) | **47 / 47** | **PASS** | `0` warnings, `BUILD SUCCESSFUL in 1m 10s` |
+| `onNewIntent` & 20-cycle engine/media switch test ([ONNEWINTENT-SWITCH-RESULTS.json](ONNEWINTENT-SWITCH-RESULTS.json)) | **31 switches** | **PASS** | `17` Exo releases, `15` libmpv releases, `0` crashes/ANRs, `threads=57→57` |
+| Post-playback memory retention ([POST-PLAYBACK-MEMORY.json](POST-PLAYBACK-MEMORY.json)) | `30/60/120/300s` | **PASS** | Native `34.8→0.3–1.0 MB`, threads `54→37`, `audio=0`, `codec=0` |
+| 1,079-frame Cinema `gfxinfo` benchmark ([GFXINFO-1000-FRAMES.json](GFXINFO-1000-FRAMES.json)) | `1,079` frames | **PARTIAL** | `15.29%` cumulative jank (tail `7.87%`); `<5%` needs physical TV / release build |
+| Release safety gate (`android/scripts/release_safety_gate.py`) | CI + negative | **PASS** | Rejects local release APK (exit `1`: cert mismatch + `160000 <= 160800`) |
 | CI ABI gate (`.github/workflows/android.yml:291`) | negative fixture | **PASS** | Exits `1` when `libtg_core.so` missing / ELF mismatch |
 | On-device `LocalDbMigrationTest` (Wave 4/7) | **2 / 2** | **PASS** | `0.203s` on `TPotG-TV-Test` (DB v5/v6→v7 composite PKs) |
 
@@ -58,7 +62,30 @@ Executed independently via `systemd-run --user` (`libmpv_endurance.py 1800`) aga
 - **Threads:** **`50–51`** (`−1` drift)
 - **Post-exit recovery:** `+30s` `153.7 MB` (`34.5 MB` native, `50` thr) → `+60s` `153.7 MB` (`34.5 MB` native, `50` thr) → `+120s` `153.6 MB` (`34.4 MB` native, `50` thr)
 - **Defect discovered & fixed during setup:** `MpvNovaPlayerActivity` (`AndroidManifest.xml` `launchMode="singleTop"`) lacked `onNewIntent(intent: Intent)`, so relaunching with a new `MEDIA_URL` or `FORCE_ENGINE` while resident silently dropped the intent and kept the previous player instance alive. Fixed in `android/app/src/main/java/com/tgpowersuite/app/tv/player/MpvNovaPlayerActivity.kt` (`L151-L199`) and verified with `:app:compileTvDebugKotlin :app:testTvDebugUnitTest` (0 warnings).
-- **Disclosure:** `/proc/6086/fd` is unavailable on non-root Android `shell` due to SELinux.
+### 3.2 `onNewIntent` Runtime Verification & Post-Playback Memory Retention
+
+- **`onNewIntent` & 20-cycle switching ([ONNEWINTENT-SWITCH-RESULTS.json](ONNEWINTENT-SWITCH-RESULTS.json)):**
+  - Verified on rebuilt `x86_64` debug APK (`pid=8286`, `0` crashes, `0` ANRs):
+    - `media_a_to_b_exo` (`on_new_intent=1`, `exo_released=1`)
+    - `exo_to_libmpv` (`on_new_intent=1`, `exo_released=1`)
+    - `libmpv_to_exo` (`on_new_intent=1`, `mpv_released=1`)
+    - `rapid_5_switches` (`on_new_intent=5`, `exo_released=3`, `mpv_released=2`)
+    - `switch_during_buffering` (`on_new_intent=2`, `exo_released=1`, `mpv_released=1`)
+    - `switch_during_seeking` (`on_new_intent=1`, `exo_released=1`)
+    - `20_CYCLES` (`on_new_intent=20`, `exo_released=10`, `mpv_released=10`, `threads=57→57`, `PSS=164.3→165.8 MB` `+1.5 MB`, `native=33.9→34.3 MB` `+0.4 MB`).
+  - Release hardening applied in `LibMpvEngine.release()` (`vo=null` + `stop` + listener/AudioFocusRequest cleared) and `ExoPlayerEngine.release()`/`buildPlayer()` (detach `playerView?.player = null` before releasing, clear `currentTracks` and handlers).
+- **Post-playback memory retention ([POST-PLAYBACK-MEMORY.json](POST-PLAYBACK-MEMORY.json)):**
+  - `during_exoplayer`: PSS `128.7 MB`, native `12.8 MB`, threads `46` → `exit_exoplayer_t0`: PSS `125.8 MB`, native `8.2 MB`, threads `38`
+  - `during_libmpv`: PSS `160.4 MB`, native `34.8 MB`, threads `54` → `exit_libmpv_t0`: PSS `160.2 MB`, native `34.8 MB`, threads `38`
+  - Post-exit recovery: `+30s` `134.3 MB` (`0.8 MB` native, `37` thr) → `+60s` `133.8 MB` (`0.3 MB` native, `37` thr) → `+120s` `133.8 MB` (`0.4 MB` native, `37` thr) → `+300s` `134.1 MB` (`1.0 MB` native, `37` thr).
+  - `audio_flinger_refs=0` and `media_codec_refs=0` on every post-exit sample. No leak detected; `33.8 MB` native heap and `17` threads reclaimed within 30–60s (remaining `~134 MB` PSS is reusable mmap/code pages).
+  - Disclosure: `/proc/<pid>/fd` is unavailable on non-root Android `shell` due to SELinux.
+
+### 3.3 1,079-Frame Rendering Benchmark (`dumpsys gfxinfo`)
+
+- Optimizations applied: deferred `tvFocusCard` animation state reads (`scaleState`, `currentBorderWidthState`, `currentBorderColorState`, `currentGlowAlphaState`) into `graphicsLayer`/`drawWithContent` with idle early-exit in `TvComponents.kt`; hoisted `dateShelves` `SimpleDateFormat` instances to `ThreadLocal` in `TvCinemaContent.kt`.
+- **Result ([GFXINFO-1000-FRAMES.json](GFXINFO-1000-FRAMES.json)):** `1,079` frames rendered across `17` D-pad navigation rounds, `165` janky (`15.29%` cumulative; steady-state tail `round 15→17`: `10/127` = `7.87%`), `CPU p50/p90/p95/p99 = 28/48/65/117 ms`, `GPU p50/p90/p95 = 18/21/23 ms`.
+- `<5%` jank target is **not met** on the 2-vCPU KVM debug emulator (`CPU p50 = 28 ms > 16.6 ms` frame budget); must be re-measured with a release build on physical MediaTek TV hardware.
 
 ## 4. Isolated R8 Release Runtime (`TPotG-TV-R8`)
 
@@ -90,6 +117,7 @@ Installed `app-tv-x86_64-release.apk` (`17.5 MB`, signed `CN=TG Power Suite, O=T
   - Published GitHub release `v16.8.0` (`TPot.G-16.8.0-android-tv-universal.apk`, `66.5 MB`, `4/4` ABIs `13/13` `[OK]`): `CN=TPot.G, OU=Unknown, O=Unknown, L=Salem, ST=Tamil Nadu, C=IN`, SHA-256 `50fb4df9d4abcb8dba270c812b2f49cd44486b23be8d9d4d68d5aa51e1316d7b`
   - Local release APK (`app-tv-universal-release.apk`, `54.1 MB`): `CN=TG Power Suite, O=TGPowerSuite, C=US`, SHA-256 `3b0695b0ec40fec7cdef7dbec2912f51ea315cb0c622076de973f40331ebc796`
   - **Impact:** Local release APK cannot upgrade over published `v16.8.0` without `INSTALL_FAILED_UPDATE_INCOMPATIBLE`. Production upgrades must come from GitHub Actions builds signed with the real release keystore (`50fb4df9...`).
+- **Release safety gate:** Implemented [release_safety_gate.py](../../../android/scripts/release_safety_gate.py) and wired into `.github/workflows/android.yml` (checks non-unsigned/non-debuggable, cert SHA-256 pinning on tags, `applicationId`, strict `versionCode > published`, OTA filename pattern, and 4-ABI ELF completeness via `verify_apk_abis.py`). Verified exit `1` on local release APK.
 - **Action required before release (needs approval):** run `git fetch --tags`, bump `VERSION` past `16.8.0` (e.g., `16.9.0` / `160900`), and push to `main` so GitHub Actions builds with the production keystore.
 
 ## 7. Remaining Hardware-Dependent / External Items

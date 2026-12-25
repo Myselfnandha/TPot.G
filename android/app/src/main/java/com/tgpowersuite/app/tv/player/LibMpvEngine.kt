@@ -587,8 +587,12 @@ class LibMpvEngine(
     override fun release() {
         if (isReleased) return
         isReleased = true
+        listener = null
+        pendingLoad = null
         stopPoller()
+        mainHandler.removeCallbacksAndMessages(null)
         abandonAudioFocus()
+        audioFocusRequest = null
         if (isDucked && isInitialized) {
             savedVolume?.let { restore ->
                 runCatching { MPVLib.setPropertyDouble("volume", restore) }
@@ -599,9 +603,12 @@ class LibMpvEngine(
         surfaceView?.holder?.removeCallback(this)
         if (isInitialized) {
             runCatching { MPVLib.removeObserver(this) }
+            runCatching { MPVLib.setPropertyString("vo", "null") }
+            runCatching { MPVLib.command(arrayOf("stop")) }
             runCatching { MPVLib.detachSurface() }
             runCatching { MPVLib.destroy() }
             isInitialized = false
+            Log.i(TAG, "libmpv released cleanly")
         }
         surfaceView = null
         container?.removeAllViews()

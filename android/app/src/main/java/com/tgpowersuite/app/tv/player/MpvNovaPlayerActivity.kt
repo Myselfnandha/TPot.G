@@ -154,6 +154,8 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        activeDialog?.dismiss()
+        activeDialog = null
         saveResumePosition()
         val newUrl = intent.getStringExtra(EXTRA_MEDIA_URL).orEmpty().trim()
         if (newUrl.isBlank()) {
@@ -176,9 +178,17 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
         authToken = newToken
         startPosMs = if (explicitStart > 0L) explicitStart else getSavedResumePositionMs(mediaId)
         currentPosMs = startPosMs
+        currentDurationMs = 0L
+        isSeekBarTracking = false
         hasAttemptedFallback = false
         playerTitle.text = mediaTitle.ifBlank { "Playing" }
+        badgeResolution.visibility = View.GONE
+        seekBar.progress = 0
+        seekBar.secondaryProgress = 0
+        tvPosition.text = StreamAuthHeaders.formatDurationMs(startPosMs)
+        tvDuration.text = StreamAuthHeaders.formatDurationMs(0L)
         errorContainer.visibility = View.GONE
+        Log.i(TAG, "onNewIntent mediaId=$newMediaId engine=$requestedEngine startPosMs=$startPosMs")
 
         if (requestedEngine == CredentialStore.TV_ENGINE_EXTERNAL) {
             if (launchExternalPlayer()) {

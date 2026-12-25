@@ -91,6 +91,7 @@ class ExoPlayerEngine(
     }
 
     private fun buildPlayer(url: String, authToken: String?) {
+        playerView?.player = null
         mediaSession?.release()
         mediaSession = null
         exoPlayer?.release()
@@ -359,16 +360,21 @@ class ExoPlayerEngine(
     }
 
     override fun release() {
+        if (isReleased) return
         isReleased = true
+        listener = null
         stopPoller()
+        mainHandler.removeCallbacksAndMessages(null)
+        currentTracks = Tracks.EMPTY
+        playerView?.player = null
         mediaSession?.release()
         mediaSession = null
         exoPlayer?.release()
         exoPlayer = null
-        playerView?.player = null
         playerView = null
         container?.removeAllViews()
         container = null
+        Log.i(TAG, "ExoPlayer released cleanly")
     }
 
     companion object {
