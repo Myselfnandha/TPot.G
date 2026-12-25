@@ -1,0 +1,46 @@
+{
+  "verdict": "GO_FOR_PHYSICAL_TV_QA",
+  "baseline_commit": "5d4748f",
+  "remote_latest_tag": "v16.8.0",
+  "local_version": "16.0.0",
+  "fresh_unit_tests": {
+    "rust_lib": { "passed": 47, "total": 47 },
+    "tg_core_common": { "passed": 1, "total": 1 },
+    "tv_jvm": { "suites": 10, "passed": 47, "total": 47 },
+    "phone_jvm": { "suites": 10, "passed": 47, "total": 47 },
+    "total_passed": 142,
+    "total_failed": 0
+  },
+  "abi_release_validation": {
+    "apks_passed": 5,
+    "apks_total": 5,
+    "universal_size_mb": 54.1,
+    "abis_complete": ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"],
+    "signed_cn": "CN=TG Power Suite, O=TGPowerSuite, C=US"
+  },
+  "endurance_soak": {
+    "duration_s": 1922,
+    "samples": 61,
+    "process_restarts": 0,
+    "crashes": 0,
+    "anrs": 0,
+    "playback_errors": 0,
+    "pss_mb_min": 145.4,
+    "pss_mb_max": 147.2,
+    "native_heap_mb_range": [17.0, 17.4],
+    "threads_range": [54, 56],
+    "post_exit_120s_pss_mb": 146.7
+  },
+  "r8_isolated_runtime": {
+    "avd": "TPotG-TV-R8",
+    "apk": "app-tv-x86_64-release.apk (17.5 MB)",
+    "cold_start_uncached_ms": 2656,
+    "cold_start_warm_art_ms": [538, 498],
+    "hot_resume_ms": 101,
+    "pss_mb": 44.1,
+    "rss_mb": 137.3,
+    "native_heap_mb": 10.6,
+    "dalvik_heap_mb": 5.8,
+    "runtime_errors": 0
+  }
+}

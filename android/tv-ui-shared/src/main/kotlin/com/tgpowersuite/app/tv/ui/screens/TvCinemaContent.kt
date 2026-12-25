@@ -279,6 +279,15 @@ fun TvCinemaContent(
     val isSelectedSupergroup = selectedDialog?.isSupergroup == true || selectedDialog?.isForum == true
     val showingTopicsInDock = showTopicPicker && selectedDialog != null && isSelectedSupergroup
 
+    // Ensure the left topic-selector dock becomes visible when forum topics load asynchronously
+    // after cold launch with a previously folded dock.
+    LaunchedEffect(showingTopicsInDock) {
+        if (showingTopicsInDock && !showChatDock) {
+            showChatDock = true
+            onToggleChatDock(true)
+        }
+    }
+
     val firstMediaFocus = remember { FocusRequester() }
     val restoreMediaFocus = remember { FocusRequester() }
     LaunchedEffect(detailVideo != null, isVisible) {
