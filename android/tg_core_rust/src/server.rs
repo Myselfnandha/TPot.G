@@ -34,6 +34,7 @@ use crate::session::{
     PendingLogin, MAX_SLOTS,
 };
 use crate::stream::{extract_stream_meta_from_message, MediaStreamMeta, StreamEngine};
+use crate::telemetry::{TelemetryMetrics, TelemetryStore};
 use crate::upload::{random_hex_id, UploadEngine};
 
 const FILENAME_ENCODE_SET: &AsciiSet = &CONTROLS
@@ -70,6 +71,7 @@ pub struct AppState {
     pub pacer: Arc<AntiBanPacer>,
     pub ram_cache: Arc<RamRingCache>,
     pub disk_cache: Arc<DiskLruCache>,
+    pub telemetry: Arc<TelemetryStore>,
     pub stream_engine: Arc<StreamEngine>,
     pub upload_engine: Arc<UploadEngine>,
 }
@@ -135,10 +137,12 @@ pub fn build_app_state(
         }
     };
     let pacer = Arc::new(AntiBanPacer::new(16.0, 48.0, 24.0));
-    let stream_engine = Arc::new(StreamEngine::new(
+    let telemetry = Arc::new(TelemetryStore::new());
+    let stream_engine = Arc::new(StreamEngine::new_with_telemetry(
         Arc::clone(&ram_cache),
         Arc::clone(&disk_cache),
         Arc::clone(&pacer),
+        Arc::clone(&telemetry),
     ));
     let upload_engine = Arc::new(UploadEngine::new(Arc::clone(&pacer), 8));
     let pool = Arc::new(MultiAccountPool::new(session_key));
@@ -154,6 +158,7 @@ pub fn build_app_state(
         pacer,
         ram_cache,
         disk_cache,
+        telemetry,
         stream_engine,
         upload_engine,
     }))
@@ -162,6 +167,7 @@ pub fn build_app_state(
 pub fn build_router(state: Arc<AppState>) -> Router {
     let v1 = Router::new()
         .route("/health", get(health_handler))
+        .route("/telemetry", get(telemetry_handler))
         .route("/config/api", post(config_api_handler))
         .route("/accounts", get(accounts_handler))
         .route("/accounts/restore", post(restore_account_handler))
@@ -222,6 +228,41 @@ async fn health_handler(State(state): State<Arc<AppState>>) -> Json<HealthRespon
         disk_cache_max_mb: state.disk_cache.max_mb(),
         throughput_mbs: state.pacer.get_throughput_mbs(),
         api_configured,
+    })
+}
+
+#[derive(Serialize)]
+struct TelemetryResponse {
+    status: &'static str,
+    port: u16,
+    active_accounts: usize,
+    runners_alive: usize,
+    total_runners: usize,
+    ram_cache_bytes: u64,
+    disk_cache_bytes: u64,
+    disk_cache_max_mb: u64,
+    throughput_mbs: f64,
+    api_configured: bool,
+    #[serde(flatten)]
+    metrics: TelemetryMetrics,
+}
+
+async fn telemetry_handler(State(state): State<Arc<AppState>>) -> Json<TelemetryResponse> {
+    let active_accounts = state.pool.active_account_count().await;
+    let (runners_alive, total_runners) = state.pool.runner_health_counts().await;
+    let api_configured = state.api_config.read().await.is_some();
+    Json(TelemetryResponse {
+        status: "ok",
+        port: state.bound_port.load(Ordering::Relaxed),
+        active_accounts,
+        runners_alive,
+        total_runners,
+        ram_cache_bytes: state.ram_cache.current_bytes(),
+        disk_cache_bytes: state.disk_cache.current_bytes(),
+        disk_cache_max_mb: state.disk_cache.max_mb(),
+        throughput_mbs: state.pacer.get_throughput_mbs(),
+        api_configured,
+        metrics: state.telemetry.snapshot(),
     })
 }
 
@@ -2553,6 +2594,7 @@ async fn stream_proxy_handler(
     if !constant_time_token_match(&state.stream_token, &stream_token) {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let _active_stream = state.telemetry.track_active_stream();
 
     let meta = match ensure_media_meta(&state, chat_id, message_id, None).await {
         Ok(m) => m,
@@ -3188,6 +3230,54 @@ mod tests {
         let resp = send_raw_http(port, &req).await;
         assert!(resp.starts_with("HTTP/1.1 500"));
         assert!(resp.contains("SESSION_READ_ERROR"));
+
+        srv.abort();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn test_telemetry_endpoint_requires_auth_and_returns_metrics() {
+        let base = std::env::temp_dir().join(format!(
+            "tg_core_telemetry_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let token = "test_core_token_telemetry".to_string();
+        let state = build_app_state(
+            base.join("files"),
+            base.join("cache"),
+            32,
+            token.clone(),
+            [0x33u8; 32],
+        )
+        .unwrap();
+        state.telemetry.record_chunk_success(1, 524_288, 1_500);
+        state
+            .telemetry
+            .record_timeout(1, "GetFile timeout on slot 0");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let router = build_router(Arc::clone(&state));
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let unauth = "GET /v1/telemetry HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+        let unauth_resp = send_raw_http(port, unauth).await;
+        assert!(unauth_resp.starts_with("HTTP/1.1 401"));
+
+        let auth = format!(
+            "GET /v1/telemetry HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Core-Token: {token}\r\nConnection: close\r\n\r\n"
+        );
+        let auth_resp = send_raw_http(port, &auth).await;
+        assert!(auth_resp.starts_with("HTTP/1.1 200"));
+        assert!(auth_resp.contains("\"chunks_served\":1"));
+        assert!(auth_resp.contains("\"timeouts\":1"));
+        assert!(auth_resp.contains("\"per_dc\""));
+        assert!(auth_resp.contains("\"recent_errors\""));
 
         srv.abort();
         let _ = std::fs::remove_dir_all(&base);

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -33,8 +34,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -92,9 +98,14 @@ fun TvAuthGateContent(
     onRetry: () -> Unit,
     busy: Boolean,
     errorMsg: String?,
+    brandIconAlpha: Float = 1f,
+    onBrandIconPositioned: ((Rect) -> Unit)? = null,
 ) {
     val p = LocalTPotPalette.current
     val primaryFocus = remember { FocusRequester() }
+    val density = LocalDensity.current
+    val brandIconSize = 48.dp
+    val brandIconSizePx = with(density) { brandIconSize.toPx() }
 
     LaunchedEffect(phase) {
         if (phase != TvAuthPhase.LOADING) {
@@ -103,7 +114,7 @@ fun TvAuthGateContent(
     }
 
     Box(
-        modifier = Modifier.fillMaxSize().background(p.bgRoot),
+        modifier = Modifier.fillMaxSize().background(p.bgRoot).imePadding(),
         contentAlignment = Alignment.Center,
     ) {
         Row(
@@ -115,7 +126,26 @@ fun TvAuthGateContent(
             horizontalArrangement = Arrangement.spacedBy(28.dp),
         ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                TvBrandLogo(size = 48.dp, titleSizeSp = 24, subtitle = "Cinema for Android TV")
+                Box(
+                    modifier = Modifier
+                        .graphicsLayer { alpha = brandIconAlpha }
+                        .onGloballyPositioned { coords ->
+                            if (onBrandIconPositioned != null) {
+                                val r = coords.boundsInRoot()
+                                val iconTop = r.top + ((r.height - brandIconSizePx) / 2f).coerceAtLeast(0f)
+                                onBrandIconPositioned(
+                                    Rect(
+                                        left = r.left,
+                                        top = iconTop,
+                                        right = r.left + brandIconSizePx,
+                                        bottom = iconTop + brandIconSizePx,
+                                    ),
+                                )
+                            }
+                        },
+                ) {
+                    TvBrandLogo(size = brandIconSize, titleSizeSp = 24, subtitle = "Cinema for Android TV")
+                }
 
                 Text(
                     text = "Connect Telegram to watch videos on your TV. Set up your API keys once, then sign in by QR code or phone.",

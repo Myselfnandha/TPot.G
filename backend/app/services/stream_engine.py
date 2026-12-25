@@ -482,6 +482,14 @@ class StreamEngine:
         t0 = time.time()
         t_admission = t_admission or time.monotonic()
         bytes_sent = 0
+        try:
+            from app.services.rust_bridge import rust_bridge as _rb_init
+            _wire_start = _rb_init.get_telemetry() if hasattr(_rb_init, "get_telemetry") else {}
+        except Exception:
+            _wire_start = {}
+        _wire_start_rust = int(_wire_start.get("chunks_served", 0) or 0)
+        _wire_start_rust_mb = float(_wire_start.get("bytes_delivered_mb", 0.0) or 0.0)
+        _wire_start_py_fb = int(_wire_start.get("python_fallback_chunks", 0) or 0)
         first_chunk_sent = False
         effective_start = start
         orig_cid = str(chat_id).lstrip("-").replace("100", "", 1)
@@ -707,6 +715,13 @@ class StreamEngine:
         stop_event = external_stop_event or asyncio.Event()
         if media_key in self._active_stop_events:
             self._active_stop_events[media_key].add(stop_event)
+
+        def _drop_worker_client(bad_client: Any) -> None:
+            nonlocal active_clients
+            if bad_client is client or len(active_clients) <= 1:
+                return
+            remaining = [c for c in active_clients if c is not bad_client]
+            active_clients = remaining if remaining else [client]
 
         async def _download_chunk_from_mtproto(
             target_offset: int,
@@ -982,9 +997,11 @@ class StreamEngine:
                         f"STREAM [{clean_name}] Worker client cannot access private channel ({type(priv_err).__name__}). "
                         f"Falling back chunk to primary client immediately."
                     )
+                    bad_worker = worker_client
                     worker_client = client
-                    if len(active_clients) > 1:
-                        active_clients = [client]
+                    target_loc = file_loc
+                    req = GetFileRequest(target_loc, offset=target_offset, limit=target_size)
+                    _drop_worker_client(bad_worker)
                     continue
 
                 except (asyncio.TimeoutError, ConnectionError, BrokenPipeError, OSError, RuntimeError) as conn_err:
@@ -1066,11 +1083,11 @@ class StreamEngine:
                                 f"STREAM [{clean_name}] Worker client encountered file ref mismatch. "
                                 f"Falling back chunk to primary client immediately."
                             )
+                            bad_worker = worker_client
                             worker_client = client
                             target_loc = file_loc
                             req = GetFileRequest(target_loc, offset=target_offset, limit=target_size)
-                            if len(active_clients) > 1:
-                                active_clients = [client]
+                            _drop_worker_client(bad_worker)
                             continue
                         raise RuntimeError(f"File ref refresh limit exceeded for chunk at {target_offset:,}")
                     if get_fresh_message_fn:
@@ -1107,8 +1124,6 @@ class StreamEngine:
                         worker_client = client
                         target_loc = file_loc
                         req = GetFileRequest(target_loc, offset=target_offset, limit=target_size)
-                        if len(active_clients) > 1:
-                            active_clients = [client]
                         continue
                     err_str = f"{type(fe).__name__}: {fe}" if str(fe) else type(fe).__name__
                     if attempt >= 5:
@@ -1698,12 +1713,20 @@ class StreamEngine:
                     buffered_mb = (q_len * chunk_size) / (1024 * 1024)
                     from app.services.rust_bridge import rust_bridge
                     wire_telemetry = rust_bridge.get_telemetry()
+                    wire_rust_total = int(wire_telemetry.get("chunks_served", 0) or 0)
+                    wire_rust_mb_total = float(wire_telemetry.get("bytes_delivered_mb", 0.0) or 0.0)
+                    wire_py_fb_total = int(wire_telemetry.get("python_fallback_chunks", 0) or 0)
+                    wire_avg_ms = wire_telemetry.get("avg_latency_ms", 0.0)
+                    d_rust = max(0, wire_rust_total - _wire_start_rust)
+                    d_rust_mb = max(0.0, wire_rust_mb_total - _wire_start_rust_mb)
+                    d_py_fb = max(0, wire_py_fb_total - _wire_start_py_fb)
                     logger.info(
                         f"STREAM [{clean_name}] Progress: {bytes_sent:,}/{length:,}B ({pct:.1f}%) "
                         f"| Player: {window_player_speed:.2f} MB/s (cum {playback_speed:.2f} MB/s) "
                         f"| Buffer: ~{buffered_mb:.1f}MB ({q_len} chunks) | Del: {delivered_chunks} "
-                        f"| Wire: Rust={wire_telemetry['chunks_served']} ({wire_telemetry['bytes_delivered_mb']}MB, avg {wire_telemetry['avg_latency_ms']}ms) "
-                        f"/ PyFallback={wire_telemetry['python_fallback_chunks']}"
+                        f"| StreamWire(delta): Rust=+{d_rust} (+{d_rust_mb:.2f}MB) / PyFallback=+{d_py_fb} "
+                        f"| GlobalWire(proc): Rust={wire_rust_total} ({wire_rust_mb_total:.2f}MB, avg {wire_avg_ms}ms) "
+                        f"/ PyFallback={wire_py_fb_total}"
                     )
 
             elapsed = max(0.01, time.time() - t0)

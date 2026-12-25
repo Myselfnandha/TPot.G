@@ -1,5 +1,7 @@
 package com.tgpowersuite.app.tv.ui.screens
 
+import android.graphics.BitmapFactory
+import android.util.LruCache
 import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -8,6 +10,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import com.tgpowersuite.app.TgPowerApp
 import com.tgpowersuite.app.tv.ui.models.TvChatMsgItem
@@ -34,14 +38,19 @@ fun TvChatsScreen() {
     var loadingDialogs by remember { mutableStateOf(true) }
     var loadingMessages by remember { mutableStateOf(false) }
 
+    val photoCache = remember { object : LruCache<Long, ImageBitmap>(64) {} }
+    var dialogPhotoIds by remember { mutableStateOf<Map<Long, String?>>(emptyMap()) }
+
     fun loadDialogs() {
         scope.launch {
             loadingDialogs = true
-            val loaded = withContext(Dispatchers.IO) {
+            val loadedCore = withContext(Dispatchers.IO) {
                 val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrNull() ?: return@withContext emptyList()
-                runCatching { api.getDialogs(limit = 500) }.getOrDefault(emptyList()).map {
-                    TvDialogItem(it.chatId, it.title, it.username, it.kind, it.unreadCount, isForum = it.isForum)
-                }
+                runCatching { api.getDialogs(limit = 500) }.getOrDefault(emptyList())
+            }
+            dialogPhotoIds = loadedCore.associate { it.chatId to it.photoId }
+            val loaded = loadedCore.map {
+                TvDialogItem(it.chatId, it.title, it.username, it.kind, it.unreadCount, isForum = it.isForum)
             }
             val selfUserId = TgPowerApp.instance.credentialStore.getAccountMetadata(0)?.userId?.takeIf { it > 0L }
             val existingSaved = loaded.firstOrNull {
@@ -165,6 +174,36 @@ fun TvChatsScreen() {
             if (selectedDialog?.isForum == true && topics.isNotEmpty()) {
                 showTopicPicker = true
             }
+        },
+        onBackToChats = {
+            selectedDialog = null
+            selectedTopic = null
+            topics = emptyList()
+            messages = emptyList()
+            showTopicPicker = false
+            loadingTopics = false
+            loadingMessages = false
+        },
+        chatPhotoProvider = { chatId ->
+            val photoId = dialogPhotoIds[chatId]
+            var bmp by remember(chatId, photoId) { mutableStateOf(photoCache.get(chatId)) }
+            LaunchedEffect(chatId, photoId) {
+                if (bmp != null || chatId == 0L) return@LaunchedEffect
+                val loaded = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrNull()
+                            ?: return@runCatching null
+                        val bytes = api.fetchChatPhotoBytes(chatId = chatId, photoId = photoId)
+                            ?: return@runCatching null
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                    }.getOrNull()
+                }
+                if (loaded != null) {
+                    photoCache.put(chatId, loaded)
+                    bmp = loaded
+                }
+            }
+            bmp
         },
         onRefreshDialogs = { loadDialogs() },
         onSelectDialog = {

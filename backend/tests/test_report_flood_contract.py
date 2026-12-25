@@ -72,3 +72,34 @@ def test_report_flood_returns_false_on_422():
     bridge._get_client = MagicMock(return_value=fake_client)
 
     assert asyncio.run(bridge.report_flood(0, 708)) is False
+
+
+def test_rate_governor_passes_int_seconds_to_report_flood():
+    from unittest.mock import patch
+    from app.services.rate_governor import RateGovernor
+
+    gov = RateGovernor()
+    fake_client = MagicMock()
+    fake_client._turbo_slot = 1
+    fake_client._tenant_user_id = "tenant-1"
+
+    captured = {}
+
+    async def _fake_report(account_idx, seconds, tenant_id=None):
+        captured["account_idx"] = account_idx
+        captured["seconds"] = seconds
+        captured["tenant_id"] = tenant_id
+        return True
+
+    def _capture_spawn(coro, **_kwargs):
+        asyncio.run(coro)
+        return None
+
+    with patch("app.services.rust_bridge.rust_bridge.report_flood", side_effect=_fake_report), \
+         patch("app.task_utils.spawn_background_task", side_effect=_capture_spawn):
+        gov.report_flood_wait(708.0, reason="ExportAuthorization DC 1", client=fake_client)
+
+    assert captured["account_idx"] == 0
+    assert captured["seconds"] == 708
+    assert type(captured["seconds"]) is int
+    assert captured["tenant_id"] == "tenant-1"

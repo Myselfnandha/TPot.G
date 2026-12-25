@@ -20,10 +20,12 @@ import com.tgpowersuite.app.TgPowerApp
 import com.tgpowersuite.app.core.CoreMessage
 import com.tgpowersuite.app.core.TelemetryClient
 import com.tgpowersuite.app.data.LocalDbHelper
+import com.tgpowersuite.app.tv.ui.models.TvChatCategory
 import com.tgpowersuite.app.tv.ui.models.TvContinueItem
 import com.tgpowersuite.app.tv.ui.models.TvDialogItem
 import com.tgpowersuite.app.tv.ui.models.TvEpisodeInfo
 import com.tgpowersuite.app.tv.ui.models.TvForumTopicItem
+import com.tgpowersuite.app.tv.ui.models.TvGridSort
 import com.tgpowersuite.app.tv.ui.models.TvMediaItem
 import com.tgpowersuite.app.tv.ui.player.TvPlayerRequest
 import kotlinx.coroutines.Dispatchers
@@ -124,6 +126,18 @@ fun TvCinemaScreen(
     val initialYearLabel = remember { tvPrefs.getString("selected_year_label", null) }
     val initialDockFilter = remember {
         runCatching { DockChatFilter.valueOf(tvPrefs.getString("dock_filter", DockChatFilter.ALL.name)!!) }.getOrDefault(DockChatFilter.ALL)
+    }
+    val creds = TgPowerApp.instance.credentialStore
+    val initialGridSort = remember {
+        runCatching { TvGridSort.valueOf(creds.gridSortOrder) }.getOrDefault(TvGridSort.NEWEST)
+    }
+    val initialChatCategory = remember {
+        runCatching {
+            TvChatCategory.valueOf(tvPrefs.getString("chat_category", TvChatCategory.ALL.name)!!)
+        }.getOrDefault(TvChatCategory.ALL)
+    }
+    val playbackSummaryText = remember(creds.tvPlayerEngine, creds.tvDecoderMode, creds.tvSubtitleSizeSp) {
+        "Engine: ${creds.tvPlayerEngine} · Decoder: ${creds.tvDecoderMode} · Subtitles: ${creds.tvSubtitleSizeSp}sp (#FFFFFF)"
     }
     val initialDockSearch = remember { tvPrefs.getString("dock_search", "") ?: "" }
     var continueItems by remember { mutableStateOf<List<TvContinueItem>>(emptyList()) }
@@ -436,6 +450,20 @@ fun TvCinemaScreen(
                 showTopicPicker = true
             }
         },
+        onBackToChats = {
+            topicsJob?.cancel()
+            showTopicPicker = false
+            loadingTopics = false
+            selectedTopic = null
+            topics = emptyList()
+            selectedChatId = null
+            rawMessages = emptyList()
+            tvPrefs.edit()
+                .remove("selected_chat_id")
+                .remove("selected_chat_name")
+                .putBoolean("show_chat_dock", true)
+                .apply()
+        },
         onSelectChat = { id, name ->
             val resolvedId = id?.takeIf { it != 0L }
                 ?: TgPowerApp.instance.credentialStore.getAccountMetadata(0)?.userId?.takeIf { it > 0L }
@@ -481,6 +509,16 @@ fun TvCinemaScreen(
         initialYearLabel = initialYearLabel,
         initialDockFilter = initialDockFilter,
         initialDockSearch = initialDockSearch,
+        initialGridSort = initialGridSort,
+        onGridSortChange = { sort ->
+            creds.gridSortOrder = sort.name
+            tvPrefs.edit().putString("cinema_sort", sort.name).apply()
+        },
+        initialChatCategory = initialChatCategory,
+        onChatCategoryChange = { category ->
+            tvPrefs.edit().putString("chat_category", category.name).apply()
+        },
+        playbackSummaryText = playbackSummaryText,
         onFilterChange = { tvPrefs.edit().putString("cinema_filter", it.name).apply() },
         onSortChange = { tvPrefs.edit().putString("cinema_sort", it.name).apply() },
         onViewModeChange = { tvPrefs.edit().putString("cinema_view_mode", it.name).apply() },

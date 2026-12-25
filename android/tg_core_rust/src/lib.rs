@@ -4,6 +4,7 @@ pub mod safety;
 pub mod server;
 pub mod session;
 pub mod stream;
+pub mod telemetry;
 pub mod upload;
 
 use jni::objects::{JClass, JString};

@@ -3102,15 +3102,28 @@ class MTProtoSenderPool:
                             self._record_dc_success(client, dc_id)
                             logger.debug(f"MTProtoPool: Fast-reused Telethon exported sender for DC {dc_id} (0ms TTFB)")
                     if sender is None and len(self._active_senders.get(key, set())) == 0:
-                        try:
-                            sender = await asyncio.wait_for(client._borrow_exported_sender(dc_id), timeout=8.0)
-                            self._last_active[sender] = time.time()
-                            self._record_dc_success(client, dc_id)
-                            logger.info(f"MTProtoPool: Borrowed exported MTProto sender for DC {dc_id}")
-                        except Exception as fe:
-                            logger.debug(f"Borrow fallback: {fe}")
-                            if hasattr(client, "_borrowed_senders") and isinstance(client._borrowed_senders, dict):
-                                client._borrowed_senders.pop(dc_id, None)
+                        exp_key = (id(client), dc_id)
+                        exp_until = self._export_auth_cooldowns.get(exp_key, 0.0)
+                        in_flight_borrows = getattr(self, "_in_flight_borrows", None)
+                        if in_flight_borrows is None:
+                            in_flight_borrows = set()
+                            self._in_flight_borrows = in_flight_borrows
+                        if time.monotonic() >= exp_until and key not in in_flight_borrows:
+                            in_flight_borrows.add(key)
+                            try:
+                                sender = await asyncio.wait_for(client._borrow_exported_sender(dc_id), timeout=8.0)
+                                self._last_active[sender] = time.time()
+                                self._record_dc_success(client, dc_id)
+                                logger.info(f"MTProtoPool: Borrowed exported MTProto sender for DC {dc_id}")
+                            except Exception as fe:
+                                if isinstance(fe, errors.FloodWaitError):
+                                    wait_s = max(1, int(getattr(fe, "seconds", 5) or 5))
+                                    self._export_auth_cooldowns[exp_key] = time.monotonic() + wait_s + 1.0
+                                logger.debug(f"Borrow fallback: {fe}")
+                                if hasattr(client, "_borrowed_senders") and isinstance(client._borrowed_senders, dict):
+                                    client._borrowed_senders.pop(dc_id, None)
+                            finally:
+                                in_flight_borrows.discard(key)
 
             if sender is None:
                 try:
@@ -3126,22 +3139,31 @@ class MTProtoSenderPool:
                         if sender is None:
                             self._record_dc_failure(client, dc_id)
                     else:
-                        try:
-                            if hasattr(client, "is_connected") and not client.is_connected():
-                                try:
-                                    await asyncio.wait_for(client.connect(), timeout=8.0)
-                                except Exception:
-                                    pass
-                            sender = await asyncio.wait_for(client._borrow_exported_sender(dc_id), timeout=10.0)
-                            self._last_active[sender] = time.time()
-                            self._record_dc_success(client, dc_id)
-                            logger.info(f"MTProtoPool: Borrowed exported MTProto sender for DC {dc_id}")
-                        except Exception as fe:
+                        exp_key = (id(client), dc_id)
+                        exp_until = self._export_auth_cooldowns.get(exp_key, 0.0)
+                        if time.monotonic() >= exp_until:
+                            try:
+                                if hasattr(client, "is_connected") and not client.is_connected():
+                                    try:
+                                        await asyncio.wait_for(client.connect(), timeout=8.0)
+                                    except Exception:
+                                        pass
+                                sender = await asyncio.wait_for(client._borrow_exported_sender(dc_id), timeout=10.0)
+                                self._last_active[sender] = time.time()
+                                self._record_dc_success(client, dc_id)
+                                logger.info(f"MTProtoPool: Borrowed exported MTProto sender for DC {dc_id}")
+                            except Exception as fe:
+                                if isinstance(fe, errors.FloodWaitError):
+                                    wait_s = max(1, int(getattr(fe, "seconds", 5) or 5))
+                                    self._export_auth_cooldowns[exp_key] = time.monotonic() + wait_s + 1.0
+                                self._record_dc_failure(client, dc_id)
+                                err_f = f"{type(fe).__name__}: {fe}" if str(fe) else type(fe).__name__
+                                logger.warning(f"Fallback borrow sender for DC {dc_id} failed: {err_f}")
+                                if hasattr(client, "_borrowed_senders") and isinstance(client._borrowed_senders, dict):
+                                    client._borrowed_senders.pop(dc_id, None)
+                                sender = None
+                        else:
                             self._record_dc_failure(client, dc_id)
-                            err_f = f"{type(fe).__name__}: {fe}" if str(fe) else type(fe).__name__
-                            logger.warning(f"Fallback borrow sender for DC {dc_id} failed: {err_f}")
-                            if hasattr(client, "_borrowed_senders") and isinstance(client._borrowed_senders, dict):
-                                client._borrowed_senders.pop(dc_id, None)
                             sender = None
 
             if sender is None:

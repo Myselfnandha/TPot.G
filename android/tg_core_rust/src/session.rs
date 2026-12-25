@@ -2,7 +2,7 @@ use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use grammers_client::client::{LoginToken, PasswordToken};
 use grammers_client::Client;
-use grammers_mtsender::{ConnectionParams, NoRetries, SenderPool};
+use grammers_mtsender::{ConnectionParams, NoRetries, SenderPool, SenderPoolHandle};
 use grammers_session::types::{
     ChannelState, DcOption, PeerId, PeerInfo, PeerRef, UpdateState, UpdatesState,
 };
@@ -654,7 +654,9 @@ pub struct AccountSlotSummary {
 pub struct SlotEntry {
     pub session: Arc<FileSession>,
     pub bulk_clients: Vec<Client>,
+    pub bulk_handles: Vec<SenderPoolHandle>,
     pub express_client: Client,
+    pub express_handle: SenderPoolHandle,
     pub runner_aborts: Vec<AbortHandle>,
     pub next_lane: AtomicUsize,
     pub profile: RwLock<Option<AccountProfile>>,
@@ -673,12 +675,72 @@ impl SlotEntry {
         }
     }
 
+    pub fn shutdown_graceful(&self) {
+        let aborts = self.runner_aborts.clone();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                for h in aborts {
+                    h.abort();
+                }
+            });
+        } else {
+            self.shutdown();
+        }
+    }
+
     pub fn next_bulk_client(&self) -> Client {
         if self.bulk_clients.is_empty() {
             return self.express_client.clone();
         }
         let idx = self.next_lane.fetch_add(1, Ordering::Relaxed);
         self.bulk_clients[idx % self.bulk_clients.len()].clone()
+    }
+
+    pub fn next_bulk_client_and_handle(&self) -> (Client, SenderPoolHandle) {
+        if self.bulk_clients.is_empty() || self.bulk_handles.is_empty() {
+            return (self.express_client.clone(), self.express_handle.clone());
+        }
+        let idx = self.next_lane.fetch_add(1, Ordering::Relaxed) % self.bulk_clients.len();
+        (
+            self.bulk_clients[idx].clone(),
+            self.bulk_handles[idx].clone(),
+        )
+    }
+
+    pub fn is_runner_alive(&self, is_express: bool) -> bool {
+        if self.runner_aborts.is_empty() {
+            return false;
+        }
+        if is_express {
+            // Express runner abort handle is always pushed last in spawn_multi_lane_slot
+            self.runner_aborts
+                .last()
+                .map(|h| !h.is_finished())
+                .unwrap_or(false)
+        } else {
+            let bulk_len = self.bulk_clients.len().min(self.runner_aborts.len());
+            if bulk_len == 0 {
+                return self
+                    .runner_aborts
+                    .last()
+                    .map(|h| !h.is_finished())
+                    .unwrap_or(false);
+            }
+            self.runner_aborts[..bulk_len]
+                .iter()
+                .any(|h| !h.is_finished())
+        }
+    }
+
+    pub fn runner_health_counts(&self) -> (usize, usize) {
+        let total = self.runner_aborts.len();
+        let alive = self
+            .runner_aborts
+            .iter()
+            .filter(|h| !h.is_finished())
+            .count();
+        (alive, total)
     }
 
     pub async fn self_user_id(&self) -> Option<i64> {
@@ -815,6 +877,7 @@ impl MultiAccountPool {
         authorized: bool,
     ) -> Arc<SlotEntry> {
         let mut bulk_clients = Vec::with_capacity(BULK_LANES_PER_SLOT);
+        let mut bulk_handles = Vec::with_capacity(BULK_LANES_PER_SLOT);
         let mut runner_aborts = Vec::with_capacity(BULK_LANES_PER_SLOT + 1);
 
         for _ in 0..BULK_LANES_PER_SLOT {
@@ -825,6 +888,7 @@ impl MultiAccountPool {
             );
             let handle = pool.handle;
             let join = tokio::spawn(pool.runner.run());
+            bulk_handles.push(handle.thin.clone());
             bulk_clients.push(Client::new(handle));
             runner_aborts.push(join.abort_handle());
         }
@@ -832,13 +896,16 @@ impl MultiAccountPool {
         let express_pool =
             SenderPool::with_configuration(Arc::clone(&session), api_id, make_connection_params());
         let express_handle = express_pool.handle;
+        let express_thin = express_handle.thin.clone();
         let express_join = tokio::spawn(express_pool.runner.run());
         runner_aborts.push(express_join.abort_handle());
 
         let entry = Arc::new(SlotEntry {
             session,
             bulk_clients,
+            bulk_handles,
             express_client: Client::new(express_handle),
+            express_handle: express_thin,
             runner_aborts,
             next_lane: AtomicUsize::new(0),
             profile: RwLock::new(profile),
@@ -851,7 +918,7 @@ impl MultiAccountPool {
             guard[slot].replace(Arc::clone(&entry))
         };
         if let Some(prev) = old {
-            prev.shutdown();
+            prev.shutdown_graceful();
         }
         entry
     }
@@ -897,6 +964,18 @@ impl MultiAccountPool {
 
     pub async fn active_account_count(&self) -> usize {
         self.authorized_slot_indices().await.len()
+    }
+
+    pub async fn runner_health_counts(&self) -> (usize, usize) {
+        let guard = self.slots.read().await;
+        let mut alive = 0usize;
+        let mut total = 0usize;
+        for entry in guard.iter().flatten() {
+            let (a, t) = entry.runner_health_counts();
+            alive += a;
+            total += t;
+        }
+        (alive, total)
     }
 
     pub async fn list_summaries(&self, files_dir: &Path) -> Vec<AccountSlotSummary> {

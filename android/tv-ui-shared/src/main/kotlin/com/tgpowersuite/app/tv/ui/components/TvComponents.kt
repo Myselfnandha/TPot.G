@@ -41,9 +41,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.CircularProgressIndicator
@@ -101,12 +101,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tgpowersuite.app.tv.ui.models.TvAccountBadge
+import com.tgpowersuite.app.tv.ui.models.TvGridSort
 import com.tgpowersuite.app.tv.ui.theme.LocalTPotPalette
 import com.tgpowersuite.app.tv.ui.theme.TvTokens
 
 enum class TvNavTab(val label: String, val icon: ImageVector) {
     CINEMA("Cinema", Icons.Rounded.Movie),
-    DASHBOARD("Dashboard", Icons.Rounded.Radar),
     SETTINGS("Settings", Icons.Rounded.Settings),
 }
 
@@ -783,18 +784,21 @@ private fun TvHeaderNavTab(
 }
 
 @Composable
-private fun TvUserAvatarBadge(
-    userLabel: String,
+fun TvAccountBadgePill(
+    account: TvAccountBadge,
+    modifier: Modifier = Modifier,
     compact: Boolean = false,
+    avatarBitmap: ImageBitmap? = null,
 ) {
     val p = LocalTPotPalette.current
-    val avatarSize = if (compact) 28.dp else 32.dp
+    val avatarSize = if (compact) TvTokens.AvatarSizeSmall else 32.dp
+    val initial = account.name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: ""
     Row(
-        modifier = Modifier
-            .widthIn(max = if (compact) 150.dp else 200.dp)
+        modifier = modifier
+            .widthIn(max = if (compact) 160.dp else 210.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(p.bgRoot.copy(alpha = 0.65f))
-            .border(1.dp, p.borderSubtle.copy(alpha = 0.7f), RoundedCornerShape(999.dp))
+            .border(1.dp, p.borderSubtle.copy(alpha = 0.75f), RoundedCornerShape(999.dp))
             .padding(start = 4.dp, end = if (compact) 10.dp else 12.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -808,33 +812,262 @@ private fun TvUserAvatarBadge(
                     .border(1.dp, p.accent.copy(alpha = 0.55f), CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Person,
-                    contentDescription = "Telegram Account",
-                    tint = p.accentBright,
-                    modifier = Modifier.size(if (compact) 15.dp else 17.dp),
+                when {
+                    avatarBitmap != null -> Image(
+                        bitmap = avatarBitmap,
+                        contentDescription = account.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    initial.isNotEmpty() -> Text(
+                        text = initial,
+                        color = p.accentBright,
+                        fontSize = if (compact) 12.sp else 13.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    else -> Icon(
+                        imageVector = Icons.Rounded.Person,
+                        contentDescription = "Telegram Account",
+                        tint = p.accentBright,
+                        modifier = Modifier.size(if (compact) 15.dp else 17.dp),
+                    )
+                }
+            }
+            if (account.isConnected) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .size(if (compact) 8.dp else 9.dp)
+                        .clip(CircleShape)
+                        .background(p.bgSurface)
+                        .padding(1.5.dp)
+                        .clip(CircleShape)
+                        .background(p.accentBright),
                 )
             }
-            // Connected status dot
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .size(if (compact) 8.dp else 9.dp)
-                    .clip(CircleShape)
-                    .background(p.bgSurface)
-                    .padding(1.5.dp)
-                    .clip(CircleShape)
-                    .background(p.accentBright),
-            )
         }
         Text(
-            text = userLabel,
+            text = account.name,
             color = p.textPrimary,
             fontSize = if (compact) 11.sp else 12.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+@Composable
+private fun TvUserAvatarBadge(
+    userLabel: String,
+    compact: Boolean = false,
+) = TvAccountBadgePill(
+    account = TvAccountBadge(name = userLabel),
+    compact = compact,
+)
+
+/**
+ * Rounded sort-by pill matching reference sort pills (left descending bar icon + sort label).
+ */
+@Composable
+fun TvSortPill(
+    sort: TvGridSort,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+    selected: Boolean = false,
+) {
+    val p = LocalTPotPalette.current
+    val haptic = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = when {
+            pressed -> TvTokens.PressScale
+            focused -> TvTokens.FocusScale
+            else -> 1f
+        },
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "tvSortPillScale",
+    )
+    val bg by animateColorAsState(
+        targetValue = when {
+            focused -> p.accent.copy(alpha = if (p.isDark) 0.22f else 0.14f)
+                .compositeOver(p.bgSurface)
+            selected -> p.accentDim
+            else -> p.bgSurface.copy(alpha = if (p.isDark) 0.90f else 0.98f)
+        },
+        label = "tvSortPillBg",
+    )
+    val borderColor = when {
+        focused -> p.accentBright
+        selected -> p.accent
+        else -> p.borderSubtle.copy(alpha = 0.85f)
+    }
+    val shape = RoundedCornerShape(TvTokens.SortPillRadius)
+    Surface(
+        modifier = modifier
+            .defaultMinSize(minHeight = if (compact) 34.dp else 38.dp)
+            .zIndex(if (focused) 1f else 0f)
+            .scale(scale)
+            .clip(shape)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = ripple(color = p.accentBright),
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                },
+            ),
+        shape = shape,
+        color = bg,
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
+        border = BorderStroke(
+            width = if (focused) 2.5.dp else TvTokens.BorderThin,
+            color = borderColor,
+        ),
+    ) {
+        Row(
+            modifier = Modifier.padding(
+                horizontal = if (compact) 11.dp else 14.dp,
+                vertical = if (compact) 6.dp else 8.dp,
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.FilterList,
+                contentDescription = "Sort by",
+                tint = if (focused || selected) p.accentBright else p.textPrimary,
+                modifier = Modifier.size(if (compact) 15.dp else 17.dp),
+            )
+            Text(
+                text = sort.label,
+                color = if (focused || selected) p.accentBright else p.textPrimary,
+                fontSize = if (compact) 12.sp else 13.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/**
+ * Small badged update prompt pill with `Install update` action for top header / settings.
+ */
+@Composable
+fun TvUpdateBadgePill(
+    label: String = "Install update",
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    version: String? = null,
+    isReady: Boolean = false,
+    compact: Boolean = true,
+) {
+    val p = LocalTPotPalette.current
+    val haptic = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = when {
+            pressed -> TvTokens.PressScale
+            focused -> TvTokens.FocusScale
+            else -> 1f
+        },
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "tvUpdatePillScale",
+    )
+    val shape = RoundedCornerShape(999.dp)
+    val bg by animateColorAsState(
+        targetValue = when {
+            focused -> p.accent
+            isReady -> p.accent.copy(alpha = 0.90f)
+            else -> p.accentDim
+        },
+        label = "tvUpdatePillBg",
+    )
+    val contentColor = if (focused || isReady) p.onAccent else p.accentBright
+    Surface(
+        modifier = modifier
+            .defaultMinSize(minHeight = if (compact) 32.dp else 36.dp)
+            .zIndex(if (focused) 1f else 0f)
+            .scale(scale)
+            .clip(shape)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = ripple(color = contentColor),
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                },
+            ),
+        shape = shape,
+        color = bg,
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
+        border = BorderStroke(
+            width = if (focused) 2.5.dp else 1.dp,
+            color = if (focused) (if (p.isDark) Color.White else p.textPrimary) else p.accent.copy(alpha = 0.65f),
+        ),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = if (compact) 10.dp else 12.dp, vertical = if (compact) 5.dp else 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(if (focused || isReady) p.onAccent else p.accentBright),
+            )
+            Icon(
+                imageVector = Icons.Rounded.Download,
+                contentDescription = label,
+                tint = contentColor,
+                modifier = Modifier.size(if (compact) 14.dp else 15.dp),
+            )
+            Text(
+                text = label,
+                color = contentColor,
+                fontSize = if (compact) 11.sp else 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!version.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(
+                            if (focused || isReady) p.onAccent.copy(alpha = 0.18f)
+                            else p.accent.copy(alpha = 0.22f),
+                        )
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                ) {
+                    Text(
+                        text = version,
+                        color = contentColor,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -897,8 +1130,13 @@ fun TvTopHeader(
     onClickUpdateBadge: (() -> Unit)? = null,
     onRefresh: (() -> Unit)? = null,
     activeTabFocusRequester: FocusRequester? = null,
+    accountBadge: TvAccountBadge? = null,
+    accountAvatarBitmap: ImageBitmap? = null,
+    updateVersion: String? = null,
+    updateReadyToInstall: Boolean = false,
 ) {
     val p = LocalTPotPalette.current
+    val resolvedAccount = accountBadge ?: TvAccountBadge(name = userLabel)
     val tabRequesters = remember { List(TvNavTab.entries.size) { FocusRequester() } }
     LaunchedEffect(Unit) {
         // Keep initial focus passive so content screens claim focus first;
@@ -926,9 +1164,10 @@ fun TvTopHeader(
                     Spacer(Modifier.weight(1f))
 
                     if (hasUpdate) {
-                        TvPrimaryButton(
+                        TvUpdateBadgePill(
                             label = updateBadgeLabel!!,
-                            icon = Icons.Rounded.Download,
+                            version = updateVersion,
+                            isReady = updateReadyToInstall,
                             compact = true,
                             onClick = onClickUpdateBadge!!,
                             modifier = Modifier
@@ -959,7 +1198,11 @@ fun TvTopHeader(
                         )
                     }
 
-                    TvUserAvatarBadge(userLabel = userLabel, compact = true)
+                    TvAccountBadgePill(
+                        account = resolvedAccount,
+                        compact = true,
+                        avatarBitmap = accountAvatarBitmap,
+                    )
                 }
 
                 Row(
@@ -1050,9 +1293,10 @@ fun TvTopHeader(
                     Spacer(Modifier.weight(1f))
 
                     if (hasUpdate) {
-                        TvPrimaryButton(
+                        TvUpdateBadgePill(
                             label = updateBadgeLabel!!,
-                            icon = Icons.Rounded.Download,
+                            version = updateVersion,
+                            isReady = updateReadyToInstall,
                             compact = true,
                             onClick = onClickUpdateBadge!!,
                             modifier = Modifier
@@ -1083,7 +1327,11 @@ fun TvTopHeader(
                         )
                     }
 
-                    TvUserAvatarBadge(userLabel = userLabel, compact = false)
+                    TvAccountBadgePill(
+                        account = resolvedAccount,
+                        compact = false,
+                        avatarBitmap = accountAvatarBitmap,
+                    )
                 }
             }
             Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(p.borderSubtle.copy(alpha = 0.55f)))

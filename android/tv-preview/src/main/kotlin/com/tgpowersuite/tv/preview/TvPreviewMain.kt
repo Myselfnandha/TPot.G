@@ -305,17 +305,6 @@ private fun TvPreviewApp() {
                                         onBackToTopics = { showCinemaTopicPicker = true },
                                     )
                                 }
-                                TvNavTab.DASHBOARD -> TvDashboardContent(
-                                    rules = rules,
-                                    detections = detections,
-                                    onScanSniffer = { toastText = "Sniffer scan triggered" },
-                                    onAddRule = { kw -> rules.add(TvWatchlistItem(rules.size + 1L, kw, "All Chats", true, 1, 1)) },
-                                    onToggleRule = { r ->
-                                        val i = rules.indexOfFirst { it.id == r.id }
-                                        if (i >= 0) rules[i] = r.copy(enabled = !r.enabled)
-                                    },
-                                    onDeleteRule = { r -> rules.removeAll { it.id == r.id } },
-                                )
                                 TvNavTab.SETTINGS -> TvSettingsContent(
                                     currentTheme = effectiveTheme,
                                     useVlcPlayer = useVlc,

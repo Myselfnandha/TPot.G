@@ -11,6 +11,7 @@ use tokio::sync::{watch, Mutex, RwLock, Semaphore};
 use crate::cache::{DiskLruCache, PageKey, RamRingCache, CHUNK_PAGE_SIZE};
 use crate::safety::{extract_flood_wait_secs, AntiBanPacer};
 use crate::session::{MultiAccountPool, MAX_SLOTS};
+use crate::telemetry::TelemetryStore;
 
 #[derive(Clone, Debug)]
 pub struct MediaStreamMeta {
@@ -116,7 +117,9 @@ pub struct StreamEngine {
     pub ram_cache: Arc<RamRingCache>,
     pub disk_cache: Arc<DiskLruCache>,
     pub pacer: Arc<AntiBanPacer>,
+    pub telemetry: Arc<TelemetryStore>,
     dc_auth_states: Arc<RwLock<HashMap<DcAuthKey, DcAuthState>>>,
+    dc_disconnect_cooldowns: Mutex<HashMap<(usize, i32, bool), std::time::Instant>>,
     media_meta: Mutex<BoundedLruMap<(i64, i32), MediaStreamMeta>>,
     refresh_locks: Mutex<RefreshLockMap>,
     in_flight: Arc<Mutex<HashMap<PageKey, PageFetchWatch>>>,
@@ -129,6 +132,29 @@ pub struct StreamEngine {
 }
 
 const MAX_FETCH_ATTEMPTS: usize = 3;
+const DC_DISCONNECT_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn is_runner_dropped_error(err_str: &str) -> bool {
+    let lower = err_str.to_ascii_lowercase();
+    lower.contains("senderpoolrunner was dropped")
+        || lower.contains("senderpoolrunner exited")
+        || lower.contains("dropped during retry")
+        || lower.contains("pool runner dropped")
+}
+
+fn should_disconnect_dc_now(
+    cooldowns: &mut HashMap<(usize, i32, bool), std::time::Instant>,
+    key: (usize, i32, bool),
+    now: std::time::Instant,
+) -> bool {
+    if let Some(last) = cooldowns.get(&key) {
+        if now.duration_since(*last) < DC_DISCONNECT_COOLDOWN {
+            return false;
+        }
+    }
+    cooldowns.insert(key, now);
+    true
+}
 
 fn is_permanent_file_rpc_error(err_str: &str) -> bool {
     err_str.contains("CHANNEL_PRIVATE")
@@ -174,7 +200,21 @@ impl StreamEngine {
         disk_cache: Arc<DiskLruCache>,
         pacer: Arc<AntiBanPacer>,
     ) -> Self {
-        Self::with_limits(ram_cache, disk_cache, pacer, 16, 12)
+        Self::new_with_telemetry(
+            ram_cache,
+            disk_cache,
+            pacer,
+            Arc::new(TelemetryStore::new()),
+        )
+    }
+
+    pub fn new_with_telemetry(
+        ram_cache: Arc<RamRingCache>,
+        disk_cache: Arc<DiskLruCache>,
+        pacer: Arc<AntiBanPacer>,
+        telemetry: Arc<TelemetryStore>,
+    ) -> Self {
+        Self::with_limits_and_telemetry(ram_cache, disk_cache, pacer, telemetry, 16, 12)
     }
 
     pub fn with_limits(
@@ -184,11 +224,31 @@ impl StreamEngine {
         max_bulk_connections: usize,
         per_account_limit: usize,
     ) -> Self {
+        Self::with_limits_and_telemetry(
+            ram_cache,
+            disk_cache,
+            pacer,
+            Arc::new(TelemetryStore::new()),
+            max_bulk_connections,
+            per_account_limit,
+        )
+    }
+
+    pub fn with_limits_and_telemetry(
+        ram_cache: Arc<RamRingCache>,
+        disk_cache: Arc<DiskLruCache>,
+        pacer: Arc<AntiBanPacer>,
+        telemetry: Arc<TelemetryStore>,
+        max_bulk_connections: usize,
+        per_account_limit: usize,
+    ) -> Self {
         Self {
             ram_cache,
             disk_cache,
             pacer,
+            telemetry,
             dc_auth_states: Arc::new(RwLock::new(HashMap::new())),
+            dc_disconnect_cooldowns: Mutex::new(HashMap::new()),
             media_meta: Mutex::new(BoundedLruMap::new(MAX_MEDIA_META_ENTRIES)),
             refresh_locks: Mutex::new(BoundedLruMap::new(MAX_REFRESH_LOCK_ENTRIES)),
             in_flight: Arc::new(Mutex::new(HashMap::new())),
@@ -198,6 +258,27 @@ impl StreamEngine {
             express_semaphores: RwLock::new(HashMap::new()),
             prefetch_semaphore: Arc::new(Semaphore::new(4)),
             slot_rr: AtomicUsize::new(0),
+        }
+    }
+
+    async fn maybe_disconnect_dc(
+        &self,
+        slot: usize,
+        dc_id: i32,
+        is_express: bool,
+        handle: &grammers_mtsender::SenderPoolHandle,
+    ) {
+        let should = {
+            let mut map = self.dc_disconnect_cooldowns.lock().await;
+            should_disconnect_dc_now(
+                &mut map,
+                (slot, dc_id, is_express),
+                std::time::Instant::now(),
+            )
+        };
+        if should {
+            handle.disconnect_from_dc(dc_id);
+            self.telemetry.record_dc_disconnect(dc_id);
         }
     }
 
@@ -514,6 +595,7 @@ impl StreamEngine {
         };
 
         if let Some(bytes) = self.ram_cache.get(&key) {
+            self.telemetry.record_ram_hit();
             self.pacer.record_delivered_bytes(bytes.len());
             return Ok(bytes);
         }
@@ -523,10 +605,13 @@ impl StreamEngine {
             .get_chunk_async(meta.dc_id, meta.doc_id, page_offset)
             .await
         {
+            self.telemetry.record_disk_hit();
             self.ram_cache.insert(key, bytes.clone());
             self.pacer.record_delivered_bytes(bytes.len());
             return Ok(bytes);
         }
+
+        self.telemetry.record_cache_miss();
 
         // Single-flight deduplication for concurrent requests to the same page
         let mut guard = {
@@ -639,11 +724,28 @@ impl StreamEngine {
                 None
             };
 
-            let client = if is_express {
-                slot_entry.express_client.clone()
+            let (client, pool_handle) = if is_express {
+                (
+                    slot_entry.express_client.clone(),
+                    slot_entry.express_handle.clone(),
+                )
             } else {
-                slot_entry.next_bulk_client()
+                slot_entry.next_bulk_client_and_handle()
             };
+
+            if !slot_entry.is_runner_alive(is_express) {
+                let msg = format!("SenderPoolRunner exited on slot {slot} (express={is_express})");
+                self.telemetry.record_runner_drop(current_meta.dc_id, &msg);
+                last_err = msg;
+                if attempt > 0 {
+                    self.telemetry.record_retry(current_meta.dc_id);
+                }
+                continue;
+            }
+
+            if attempt > 0 {
+                self.telemetry.record_retry(current_meta.dc_id);
+            }
 
             let home_dc = slot_entry
                 .session
@@ -693,6 +795,7 @@ impl StreamEngine {
             };
 
             let timeout_secs = if is_express { 12 } else { 20 };
+            let wire_start = std::time::Instant::now();
             let res = tokio::time::timeout(
                 std::time::Duration::from_secs(timeout_secs),
                 client.invoke_in_dc(current_meta.dc_id, &req),
@@ -701,31 +804,55 @@ impl StreamEngine {
 
             match res {
                 Ok(Ok(tl::enums::upload::File::File(f))) => {
+                    let lat_ms = wire_start.elapsed().as_millis() as u64;
+                    self.telemetry
+                        .record_chunk_success(current_meta.dc_id, f.bytes.len(), lat_ms);
                     self.pacer.report_success(slot, f.bytes.len()).await;
                     return Ok(Bytes::from(f.bytes));
                 }
                 Ok(Ok(tl::enums::upload::File::CdnRedirect(_))) => {
+                    self.telemetry.record_error(
+                        current_meta.dc_id,
+                        "cdn_redirect",
+                        "CDN redirects unsupported",
+                    );
                     return Err("CDN redirects unsupported".to_string());
                 }
                 Ok(Err(e)) => {
                     let err_str = format!("{e:?}");
                     if err_str.contains("AUTH_KEY_UNREGISTERED") {
+                        self.maybe_disconnect_dc(
+                            slot,
+                            current_meta.dc_id,
+                            is_express,
+                            &pool_handle,
+                        )
+                        .await;
                         self.clear_authed_dc(slot, current_meta.dc_id).await;
                         if self
                             .ensure_dc_authed(&client, slot, current_meta.dc_id, home_dc)
                             .await
                             .is_ok()
                         {
+                            let retry_start = std::time::Instant::now();
                             if let Ok(Ok(tl::enums::upload::File::File(f))) = tokio::time::timeout(
                                 std::time::Duration::from_secs(timeout_secs),
                                 client.invoke_in_dc(current_meta.dc_id, &req),
                             )
                             .await
                             {
+                                let lat_ms = retry_start.elapsed().as_millis() as u64;
+                                self.telemetry.record_chunk_success(
+                                    current_meta.dc_id,
+                                    f.bytes.len(),
+                                    lat_ms,
+                                );
                                 self.pacer.report_success(slot, f.bytes.len()).await;
                                 return Ok(Bytes::from(f.bytes));
                             }
                         }
+                        self.telemetry
+                            .record_error(current_meta.dc_id, "auth_key", &err_str);
                         last_err = err_str;
                     } else if err_str.contains("FILE_REFERENCE_EXPIRED") {
                         if let Ok(refreshed) = self
@@ -764,18 +891,32 @@ impl StreamEngine {
                                 offset: page_offset,
                                 limit: CHUNK_PAGE_SIZE as i32,
                             };
+                            let retry_start = std::time::Instant::now();
                             if let Ok(Ok(tl::enums::upload::File::File(f))) = tokio::time::timeout(
                                 std::time::Duration::from_secs(timeout_secs),
                                 client.invoke_in_dc(current_meta.dc_id, &retry_req),
                             )
                             .await
                             {
+                                let lat_ms = retry_start.elapsed().as_millis() as u64;
+                                self.telemetry.record_chunk_success(
+                                    current_meta.dc_id,
+                                    f.bytes.len(),
+                                    lat_ms,
+                                );
                                 self.pacer.report_success(slot, f.bytes.len()).await;
                                 return Ok(Bytes::from(f.bytes));
                             }
                         }
+                        self.telemetry.record_error(
+                            current_meta.dc_id,
+                            "file_ref_expired",
+                            &err_str,
+                        );
                         last_err = err_str;
                     } else if let Some(wait_secs) = extract_flood_wait_secs(&err_str) {
+                        self.telemetry
+                            .record_flood_wait(current_meta.dc_id, wait_secs);
                         self.pacer.report_flood_wait(slot, wait_secs).await;
                         last_err = format!("FLOOD_WAIT_{wait_secs}: {err_str}");
                         // Short FLOOD_WAIT (<= 5s) is retried after pacer's cooldown in wait_for_slot;
@@ -784,7 +925,13 @@ impl StreamEngine {
                             break;
                         }
                         continue;
+                    } else if is_runner_dropped_error(&err_str) {
+                        self.telemetry
+                            .record_runner_drop(current_meta.dc_id, &err_str);
+                        last_err = err_str;
                     } else if is_permanent_file_rpc_error(&err_str) {
+                        self.telemetry
+                            .record_error(current_meta.dc_id, "permanent_rpc", &err_str);
                         if slot > 0 {
                             pool.mark_chat_inaccessible(slot, current_meta.chat_id)
                                 .await;
@@ -795,11 +942,17 @@ impl StreamEngine {
                         }
                         continue;
                     } else {
+                        self.telemetry
+                            .record_error(current_meta.dc_id, "rpc", &err_str);
                         last_err = err_str;
                     }
                 }
                 Err(_) => {
-                    last_err = format!("GetFile timeout on slot {slot}");
+                    let msg = format!("GetFile timeout on slot {slot}");
+                    self.telemetry.record_timeout(current_meta.dc_id, &msg);
+                    self.maybe_disconnect_dc(slot, current_meta.dc_id, is_express, &pool_handle)
+                        .await;
+                    last_err = msg;
                 }
             }
 
@@ -1410,5 +1563,40 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_dc_disconnect_cooldown_debounces_burst_timeouts() {
+        let mut map = HashMap::new();
+        let t0 = std::time::Instant::now();
+        let key = (0usize, 1i32, true);
+        assert!(should_disconnect_dc_now(&mut map, key, t0));
+        assert!(!should_disconnect_dc_now(
+            &mut map,
+            key,
+            t0 + std::time::Duration::from_secs(2)
+        ));
+        assert!(should_disconnect_dc_now(
+            &mut map,
+            (0usize, 4i32, true),
+            t0 + std::time::Duration::from_secs(2)
+        ));
+        assert!(should_disconnect_dc_now(
+            &mut map,
+            key,
+            t0 + std::time::Duration::from_secs(6)
+        ));
+    }
+
+    #[test]
+    fn test_is_runner_dropped_error_matches_grammers_variants() {
+        assert!(is_runner_dropped_error(
+            "Dropped(\"SenderPoolRunner was dropped during retry at send\")"
+        ));
+        assert!(is_runner_dropped_error(
+            "Dropped(\"SenderPooLRunner was dropped\")"
+        ));
+        assert!(is_runner_dropped_error("SenderPoolRunner exited"));
+        assert!(!is_runner_dropped_error("GetFile timeout on slot 0"));
     }
 }

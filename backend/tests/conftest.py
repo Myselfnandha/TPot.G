@@ -39,6 +39,44 @@ def pytest_configure(config):
     env_rust_token = os.environ.get("TG_RUST_CORE_AUTH_TOKEN", "").strip()
     if live_rust_token and env_rust_token and env_rust_token == live_rust_token:
         pytest.exit("Test isolation violation: TG_RUST_CORE_AUTH_TOKEN matches the live Rust core token!", returncode=2)
+    # Defense-in-depth: strip any FileHandler pointing inside live backend/data (e.g. tg_power_suite.log)
+    import logging
+    root_logger = logging.getLogger()
+    for handler in list(root_logger.handlers):
+        base_fn = getattr(handler, "baseFilename", None)
+        if base_fn:
+            try:
+                rp = Path(base_fn).resolve()
+                if rp == live_data_dir or live_data_dir in rp.parents:
+                    root_logger.removeHandler(handler)
+                    handler.close()
+            except Exception:
+                pass
+
+
+@pytest.fixture(autouse=True)
+def _guard_no_prod_file_logger():
+    """Ensure no test leaves a FileHandler writing into live backend/data/tg_power_suite.log*."""
+    import logging
+    backend_dir = Path(__file__).resolve().parents[1]
+    live_data_dir = (backend_dir / "data").resolve()
+    def _strip():
+        root_logger = logging.getLogger()
+        for handler in list(root_logger.handlers):
+            base_fn = getattr(handler, "baseFilename", None)
+            if base_fn:
+                try:
+                    rp = Path(base_fn).resolve()
+                    if rp == live_data_dir or live_data_dir in rp.parents:
+                        root_logger.removeHandler(handler)
+                        handler.close()
+                except Exception:
+                    pass
+    _strip()
+    try:
+        yield
+    finally:
+        _strip()
 
 
 @pytest.fixture(scope="session", autouse=True)

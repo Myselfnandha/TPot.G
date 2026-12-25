@@ -210,11 +210,13 @@ class RateGovernor:
                         else None
                     )
                     from app.task_utils import spawn_background_task
-                    spawn_background_task(
-                        rust_bridge.report_flood(acc_idx, cooldown_sec, tenant_id=t_uid),
-                        name=f"rust_report_flood_{acc_idx}",
-                        task_logger=logger,
-                    )
+                    if math.isfinite(cooldown_sec):
+                        safe_flood_seconds = max(0, int(math.ceil(cooldown_sec)))
+                        spawn_background_task(
+                            rust_bridge.report_flood(acc_idx, safe_flood_seconds, tenant_id=t_uid),
+                            name=f"rust_report_flood_{acc_idx}",
+                            task_logger=logger,
+                        )
                 except Exception:
                     pass
             if all_clients_in_pool and len(all_clients_in_pool) > 1:

@@ -173,6 +173,7 @@ class NetworkMonitor:
 
             try:
                 from app.services.rust_bridge import rust_bridge
+                rust_bridge.invalidate_dc_auth()
                 rust_bridge.trip_circuit(15.0)
             except Exception:
                 pass
@@ -220,7 +221,7 @@ class NetworkMonitor:
             try:
                 from app.services.rust_bridge import rust_bridge
                 from app.task_utils import spawn_background_task
-                rust_bridge.reset_circuit()
+                rust_bridge.on_network_reconnected()
                 spawn_background_task(rust_bridge.ensure_sessions_registered(), name="netmon_rust_reg", task_logger=logger)
             except Exception:
                 pass

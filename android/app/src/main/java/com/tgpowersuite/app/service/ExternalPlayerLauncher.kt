@@ -15,6 +15,10 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 
 enum class PlayerKind {
+    MPV_NOVA,
+    MPV_JDTECH,
+    MPV,
+    JUST_PLAYER,
     VLC,
     MX_FREE,
     MX_PRO,
@@ -47,6 +51,10 @@ data class PlaybackResult(
  */
 object ExternalPlayerLauncher {
 
+    const val PKG_MPV_NOVA = "com.mpvnova"
+    const val PKG_MPV_JDTECH = "dev.jdtech.mpv"
+    const val PKG_MPV = "is.xyz.mpv"
+    const val PKG_JUST_PLAYER = "com.brouken.player"
     const val PKG_VLC = "org.videolan.vlc"
     const val PKG_MX_FREE = "com.mxtech.videoplayer.ad"
     const val PKG_MX_PRO = "com.mxtech.videoplayer.pro"
@@ -77,6 +85,18 @@ object ExternalPlayerLauncher {
     fun getInstalledPlayers(context: Context): List<InstalledPlayer> {
         val pm = context.packageManager
         val list = mutableListOf<InstalledPlayer>()
+        if (isPackageInstalled(pm, PKG_MPV_NOVA)) {
+            list += InstalledPlayer(PlayerKind.MPV_NOVA, PKG_MPV_NOVA, "mpvNova")
+        }
+        if (isPackageInstalled(pm, PKG_MPV_JDTECH)) {
+            list += InstalledPlayer(PlayerKind.MPV_JDTECH, PKG_MPV_JDTECH, "mpv (jdtech)")
+        }
+        if (isPackageInstalled(pm, PKG_MPV)) {
+            list += InstalledPlayer(PlayerKind.MPV, PKG_MPV, "mpv-android")
+        }
+        if (isPackageInstalled(pm, PKG_JUST_PLAYER)) {
+            list += InstalledPlayer(PlayerKind.JUST_PLAYER, PKG_JUST_PLAYER, "Just Player")
+        }
         if (isPackageInstalled(pm, PKG_VLC)) {
             list += InstalledPlayer(PlayerKind.VLC, PKG_VLC, "VLC for Android")
         }
@@ -88,6 +108,13 @@ object ExternalPlayerLauncher {
         }
         list += InstalledPlayer(PlayerKind.SYSTEM_CHOOSER, null, "System Chooser")
         return list
+    }
+
+    /** Returns the highest-priority installed mpv-family package, or null if none installed. */
+    fun findPreferredMpvPackage(context: Context): String? {
+        val pm = context.packageManager
+        return listOf(PKG_MPV_NOVA, PKG_MPV_JDTECH, PKG_MPV, PKG_JUST_PLAYER)
+            .firstOrNull { isPackageInstalled(pm, it) }
     }
 
     fun resolveMimeType(filename: String, declaredMimeType: String?): String {
@@ -112,12 +139,19 @@ object ExternalPlayerLauncher {
         resumePositionMs: Long = 0L,
         targetPackage: String? = null,
         chooserTitle: String? = null,
+        headers: Map<String, String> = emptyMap(),
     ): Intent {
         val resolvedMime = resolveMimeType(filename, mimeType)
         val base = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(Uri.parse(streamUrl), resolvedMime)
             putExtra("title", title)
             addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            if (headers.isNotEmpty()) {
+                val headerArray = headers.entries.flatMap { (k, v) -> listOf(k, v) }.toTypedArray()
+                val headerLines = headers.entries.joinToString("\r\n") { (k, v) -> "$k: $v" }
+                putExtra("headers", headerArray)
+                putExtra("http-header-fields", headerLines)
+            }
         }
 
         val effectivePkg = targetPackage?.takeIf {
@@ -125,6 +159,19 @@ object ExternalPlayerLauncher {
         }
 
         return when (effectivePkg) {
+            PKG_MPV_NOVA, PKG_MPV_JDTECH, PKG_MPV, PKG_JUST_PLAYER -> {
+                base.setPackage(effectivePkg)
+                base.putExtra("return_result", true)
+                if (resumePositionMs > 0L) {
+                    base.putExtra(
+                        "position",
+                        resumePositionMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                    )
+                    base.putExtra("position_ms", resumePositionMs)
+                }
+                base
+            }
+
             PKG_VLC -> {
                 base.setPackage(PKG_VLC)
                 base.putExtra("from_start", resumePositionMs <= 0L)
@@ -171,6 +218,7 @@ object ExternalPlayerLauncher {
         mimeType: String? = null,
         resumePositionMs: Long = 0L,
         targetPackage: String? = null,
+        headers: Map<String, String> = emptyMap(),
     ): Result<Unit> {
         StreamingForegroundService.startStreamingSession(
             context = context,
@@ -186,6 +234,7 @@ object ExternalPlayerLauncher {
             mimeType = mimeType,
             resumePositionMs = resumePositionMs,
             targetPackage = targetPackage,
+            headers = headers,
         )
 
         return try {
@@ -201,6 +250,7 @@ object ExternalPlayerLauncher {
                     mimeType = mimeType,
                     resumePositionMs = resumePositionMs,
                     targetPackage = null,
+                    headers = headers,
                 )
                 try {
                     launcher.launch(fallback)

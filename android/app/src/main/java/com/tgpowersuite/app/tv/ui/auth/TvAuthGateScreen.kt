@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.google.zxing.BarcodeFormat
@@ -30,6 +31,8 @@ private enum class TvAuthStep { QR, PHONE, OTP, TWO_FACTOR }
 fun TvAuthGateScreen(
     gateState: GateState,
     sessionVm: MainSessionViewModel,
+    brandIconAlpha: Float = 1f,
+    onBrandIconPositioned: ((Rect) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val creds = TgPowerApp.instance.credentialStore
@@ -261,6 +264,8 @@ fun TvAuthGateScreen(
         onRetry = { sessionVm.evaluateStartupGate() },
         busy = busy,
         errorMsg = errorMsg,
+        brandIconAlpha = brandIconAlpha,
+        onBrandIconPositioned = onBrandIconPositioned,
     )
 }
 

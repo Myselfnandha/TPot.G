@@ -78,6 +78,7 @@ fun TvTopicSelectorPane(
     modifier: Modifier = Modifier,
     headerSubtitle: String = "Select Topic",
     initialFocusRequester: FocusRequester? = null,
+    onBackToChats: (() -> Unit)? = null,
 ) {
     val p = LocalTPotPalette.current
     val totalUnread = remember(topics) { topics.sumOf { it.unreadCount.coerceAtLeast(0).toLong() } }
@@ -106,17 +107,61 @@ fun TvTopicSelectorPane(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text(
-                text = "Topics (${topics.size})",
-                color = p.textPrimary,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (onBackToChats != null) {
+                    val backInteraction = remember { MutableInteractionSource() }
+                    val backFocused by backInteraction.collectIsFocusedAsState()
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (backFocused) p.accent.copy(alpha = 0.22f) else p.bgSurfaceAlt)
+                            .border(
+                                width = if (backFocused) 2.dp else 1.dp,
+                                color = if (backFocused) p.accentBright else p.borderSubtle,
+                                shape = RoundedCornerShape(999.dp),
+                            )
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .clickable(
+                                interactionSource = backInteraction,
+                                indication = ripple(color = p.accentBright),
+                                onClick = onBackToChats,
+                            )
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Back to chats",
+                            tint = if (backFocused) p.accentBright else p.textPrimary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = "Chats",
+                            color = if (backFocused) p.accentBright else p.textPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+                Text(
+                    text = "Topics (${topics.size})",
+                    color = p.textPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                )
+            }
             Text(
                 text = headerSubtitle,
                 color = p.textMuted,
-                fontSize = 12.sp,
+                fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
 
