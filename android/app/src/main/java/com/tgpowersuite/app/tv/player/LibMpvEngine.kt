@@ -32,6 +32,7 @@ class LibMpvEngine(
     override var listener: PlayerEngineListener? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val audioTrackPrefs = AudioTrackPrefs(context)
     private var container: FrameLayout? = null
     private var surfaceView: SurfaceView? = null
     private var isInitialized = false
@@ -40,6 +41,8 @@ class LibMpvEngine(
     private var isPaused = false
     private var currentState: PlaybackState = PlaybackState.IDLE
     private var pendingLoad: PendingLoad? = null
+    private var currentMediaKey: String? = null
+    private var pendingAudioRestore = false
     private var currentDecoderMode: DecoderMode = DecoderMode.HW_PLUS
     private var currentSpeed: Float = 1.0f
     private var currentAspect: AspectRatioMode = AspectRatioMode.ORIGINAL
@@ -50,6 +53,8 @@ class LibMpvEngine(
     private var lastPosMs: Long = 0L
     private var lastDurationMs: Long = 0L
     private var firstFrameReported = false
+    private var fileLoaded = false
+    private var explicitMediaKey: String? = null
 
     private val audioManager: AudioManager? =
         context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -116,7 +121,9 @@ class LibMpvEngine(
                     val durSec = MPVLib.getPropertyDouble("duration") ?: 0.0
                     if (posSec >= 0.0) lastPosMs = (posSec * 1000.0).toLong()
                     if (durSec > 0.0) lastDurationMs = (durSec * 1000.0).toLong()
-                    listener?.onPositionChanged(lastPosMs, lastDurationMs)
+                    val cacheSec = MPVLib.getPropertyDouble("demuxer-cache-time") ?: 0.0
+                    val bufferedMs = if (cacheSec > 0.0) (cacheSec * 1000.0).toLong() else 0L
+                    listener?.onPositionChanged(lastPosMs, lastDurationMs, bufferedMs)
                 }
                 if (!isPaused) {
                     mainHandler.postDelayed(this, 500L)
@@ -155,9 +162,11 @@ class LibMpvEngine(
 
     private fun initializeMpv(): Boolean {
         if (isInitialized) return true
+        var created = false
         return try {
             val appCtx = context.applicationContext
             MPVLib.create(appCtx)
+            created = true
 
             val configDir = appCtx.filesDir.absolutePath
             MPVLib.setOptionString("config", "yes")
@@ -173,8 +182,24 @@ class LibMpvEngine(
             MPVLib.setOptionString("idle", "yes")
             MPVLib.setOptionString("tls-verify", "yes")
             MPVLib.setOptionString("cache", "yes")
-            MPVLib.setOptionString("demuxer-max-bytes", "64MiB")
-            MPVLib.setOptionString("demuxer-max-back-bytes", "32MiB")
+            MPVLib.setOptionString("cache-secs", "30")
+            MPVLib.setOptionString("cache-pause", "yes")
+            MPVLib.setOptionString("cache-pause-initial", "no")
+            MPVLib.setOptionString("cache-pause-wait", "1.5")
+            MPVLib.setOptionString("demuxer-max-bytes", "48MiB")
+            MPVLib.setOptionString("demuxer-max-back-bytes", "24MiB")
+            MPVLib.setOptionString("demuxer-readahead-secs", "20")
+            MPVLib.setOptionString("stream-buffer-size", "2MiB")
+            MPVLib.setOptionString("network-timeout", "15")
+            MPVLib.setOptionString("hr-seek", "no")
+            MPVLib.setOptionString("hr-seek-framedrop", "yes")
+            MPVLib.setOptionString("framedrop", "vo")
+            MPVLib.setOptionString("vd-lavc-fast", "yes")
+            MPVLib.setOptionString("audio-buffer", "0.2")
+            MPVLib.setOptionString("demuxer-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=3")
+            audioTrackPrefs.getMpvAlang(currentMediaKey)?.let { alang ->
+                MPVLib.setOptionString("alang", alang)
+            }
 
             applySubtitleOptions()
 
@@ -191,6 +216,9 @@ class LibMpvEngine(
             true
         } catch (t: Throwable) {
             Log.e(TAG, "libmpv initialization failed: ${t.message}", t)
+            if (created) {
+                runCatching { MPVLib.destroy() }
+            }
             isInitialized = false
             false
         }
@@ -206,6 +234,10 @@ class LibMpvEngine(
         }
     }
 
+    override fun setMediaKey(mediaKey: String?) {
+        explicitMediaKey = mediaKey?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
     override fun load(url: String, authToken: String?, startPositionMs: Long) {
         if (!isInitialized) {
             pendingLoad = PendingLoad(url, authToken, startPositionMs)
@@ -218,6 +250,11 @@ class LibMpvEngine(
         }
 
         pendingLoad = null
+        currentMediaKey = explicitMediaKey ?: AudioTrackPrefs.buildUrlMediaKey(url)
+        pendingAudioRestore = true
+        fileLoaded = false
+        lastPosMs = startPositionMs.coerceAtLeast(0L)
+        lastDurationMs = 0L
         emitState(PlaybackState.BUFFERING)
 
         runCatching {
@@ -229,11 +266,15 @@ class LibMpvEngine(
                 MPVLib.setPropertyString("http-header-fields", "")
             }
 
+            audioTrackPrefs.getMpvAlang(currentMediaKey)?.let { alang ->
+                MPVLib.setPropertyString("alang", alang)
+            }
+
             if (startPositionMs > 1_000L) {
                 val sec = startPositionMs / 1000.0
-                MPVLib.setOptionString("start", String.format(Locale.US, "%.3f", sec))
+                MPVLib.setPropertyString("start", String.format(Locale.US, "%.3f", sec))
             } else {
-                MPVLib.setOptionString("start", "none")
+                MPVLib.setPropertyString("start", "none")
             }
 
             firstFrameReported = false
@@ -296,6 +337,7 @@ class LibMpvEngine(
         if (!isInitialized) return
         runCatching { MPVLib.setPropertyBoolean("pause", false) }
         isPaused = false
+        listener?.onIsPlayingChanged(true)
         startPoller()
     }
 
@@ -310,6 +352,7 @@ class LibMpvEngine(
         if (!isInitialized) return
         runCatching { MPVLib.setPropertyBoolean("pause", true) }
         isPaused = true
+        listener?.onIsPlayingChanged(false)
         stopPoller()
     }
 
@@ -382,8 +425,54 @@ class LibMpvEngine(
 
     override fun selectAudioTrack(id: String) {
         if (!isInitialized) return
-        runCatching { MPVLib.setPropertyString("aid", id) }
+        pendingAudioRestore = false
+        runCatching {
+            val selected = parseAudioCandidates().firstOrNull { it.id == id }
+            MPVLib.setPropertyString("aid", id)
+            if (selected != null) {
+                audioTrackPrefs.saveSelection(currentMediaKey, selected)
+                audioTrackPrefs.getMpvAlang(currentMediaKey)?.let { alang ->
+                    MPVLib.setPropertyString("alang", alang)
+                }
+            }
+        }
         listener?.onTracksChanged()
+    }
+
+    private fun parseAudioCandidates(): List<AudioTrackCandidate> {
+        if (!isInitialized) return emptyList()
+        val result = mutableListOf<AudioTrackCandidate>()
+        runCatching {
+            val raw = MPVLib.getPropertyString("track-list") ?: "[]"
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                if (obj.optString("type") != "audio") continue
+                val id = obj.optInt("id", -1)
+                if (id < 0) continue
+                result.add(
+                    AudioTrackCandidate(
+                        id = id.toString(),
+                        language = obj.optString("lang", "").trim().takeIf { it.isNotEmpty() },
+                        title = obj.optString("title", "").trim().takeIf { it.isNotEmpty() },
+                        codec = obj.optString("codec", "").trim().takeIf { it.isNotEmpty() },
+                        isSelected = obj.optBoolean("selected", false)
+                    )
+                )
+            }
+        }
+        return result
+    }
+
+    private fun applyPreferredAudioTrackIfNeeded() {
+        if (!isInitialized || !pendingAudioRestore) return
+        val candidates = parseAudioCandidates()
+        if (candidates.isEmpty()) return
+        pendingAudioRestore = false
+        val preferred = audioTrackPrefs.resolvePreferredTrack(candidates, currentMediaKey) ?: return
+        if (!preferred.isSelected) {
+            runCatching { MPVLib.setPropertyString("aid", preferred.id) }
+        }
     }
 
     override fun getSubtitleTracks(): List<TrackInfo> = parseTracks("sub", includeOff = true)
@@ -472,7 +561,7 @@ class LibMpvEngine(
                     MPVLib.setPropertyString("video-aspect-override", "4:3")
                 }
                 AspectRatioMode.ORIGINAL -> {
-                    MPVLib.setPropertyString("keepaspect", "no")
+                    MPVLib.setPropertyString("keepaspect", "yes")
                     MPVLib.setPropertyDouble("panscan", 0.0)
                     MPVLib.setPropertyString("video-aspect-override", "no")
                 }
@@ -499,10 +588,10 @@ class LibMpvEngine(
         DecoderMode.SW -> "no"
     }
 
-    // MPVLib.EventObserver callbacks (invoked on mpv thread)
     override fun eventProperty(property: String) {}
 
     override fun eventProperty(property: String, value: Long) {
+        // mpv callbacks arrive off the main thread
         mainHandler.post {
             if (isReleased) return@post
             when (property) {
@@ -511,7 +600,10 @@ class LibMpvEngine(
                     val h = runCatching { MPVLib.getPropertyInt("video-params/h") ?: 0 }.getOrDefault(0)
                     if (w > 0 && h > 0) listener?.onVideoSizeChanged(w, h)
                 }
-                "track-list/count" -> listener?.onTracksChanged()
+                "track-list/count" -> {
+                    applyPreferredAudioTrackIfNeeded()
+                    listener?.onTracksChanged()
+                }
             }
         }
     }
@@ -524,6 +616,7 @@ class LibMpvEngine(
             when (property) {
                 "pause" -> {
                     isPaused = value
+                    listener?.onIsPlayingChanged(!value)
                     if (value) stopPoller() else startPoller()
                     if (currentState != PlaybackState.BUFFERING &&
                         currentState != PlaybackState.ERROR &&
@@ -555,6 +648,8 @@ class LibMpvEngine(
             if (isReleased) return@post
             when (eventId) {
                 MPVLib.MPV_EVENT_FILE_LOADED -> {
+                    fileLoaded = true
+                    applyPreferredAudioTrackIfNeeded()
                     emitState(PlaybackState.READY)
                     listener?.onTracksChanged()
                 }
@@ -567,8 +662,15 @@ class LibMpvEngine(
                     }
                 }
                 MPVLib.MPV_EVENT_END_FILE -> {
-                    if (lastDurationMs > 0L && lastPosMs >= (lastDurationMs - 2000L)) {
+                    val reachedEof = lastDurationMs > 0L && lastPosMs >= (lastDurationMs - 2000L)
+                    if (reachedEof) {
                         emitState(PlaybackState.ENDED)
+                    } else if (!fileLoaded) {
+                        emitState(PlaybackState.ERROR)
+                        listener?.onError(
+                            "libmpv failed to open stream or format is not supported",
+                            fatal = true
+                        )
                     }
                 }
             }

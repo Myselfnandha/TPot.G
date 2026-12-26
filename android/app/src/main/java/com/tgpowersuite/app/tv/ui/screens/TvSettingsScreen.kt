@@ -252,7 +252,24 @@ fun TvSettingsScreen(
         },
         onSelectPlayer = { vlc ->
             useVlc = vlc
-            creds.preferredPlayerPackage = if (vlc) "org.videolan.vlc" else null
+            if (vlc) {
+                if (playerEngine == com.tgpowersuite.app.data.CredentialStore.TV_ENGINE_EXOPLAYER ||
+                    playerEngine == com.tgpowersuite.app.data.CredentialStore.TV_ENGINE_LIBMPV
+                ) {
+                    lastBuiltInPlayerEngine = playerEngine
+                    tvPrefs.edit().putString("last_built_in_player_engine", playerEngine).apply()
+                }
+                playerEngine = com.tgpowersuite.app.data.CredentialStore.TV_ENGINE_EXTERNAL
+                creds.tvPlayerEngine = com.tgpowersuite.app.data.CredentialStore.TV_ENGINE_EXTERNAL
+                creds.preferredPlayerPackage =
+                    com.tgpowersuite.app.service.ExternalPlayerLauncher.findPreferredMpvPackage(context)
+                        ?: "org.videolan.vlc"
+            } else {
+                val restoreEngine = lastBuiltInPlayerEngine
+                playerEngine = restoreEngine
+                creds.tvPlayerEngine = restoreEngine
+                creds.preferredPlayerPackage = null
+            }
         },
         playerEngine = playerEngine,
         initialBuiltInPlayerEngine = lastBuiltInPlayerEngine,
@@ -277,8 +294,7 @@ fun TvSettingsScreen(
         onSelectBuiltInPlayerEngine = { engine ->
             lastBuiltInPlayerEngine = engine
             tvPrefs.edit().putString("last_built_in_player_engine", engine).apply()
-            val isExt = useVlc || playerEngine == com.tgpowersuite.app.data.CredentialStore.TV_ENGINE_EXTERNAL
-            if (!isExt) {
+            if (playerEngine != com.tgpowersuite.app.data.CredentialStore.TV_ENGINE_EXTERNAL) {
                 playerEngine = engine
                 creds.tvPlayerEngine = engine
             }

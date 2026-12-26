@@ -35,8 +35,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -95,6 +97,7 @@ import com.tgpowersuite.app.tv.ui.components.TvIconButton
 import com.tgpowersuite.app.tv.ui.components.TvLastFocusHolder
 import com.tgpowersuite.app.tv.ui.components.TvMtprotoBootingScreen
 import com.tgpowersuite.app.tv.ui.components.TvNavTab
+import com.tgpowersuite.app.tv.ui.components.TvSecondaryButton
 import com.tgpowersuite.app.tv.ui.components.TvTopHeader
 import com.tgpowersuite.app.tv.ui.components.TvUpdateBadgePill
 import com.tgpowersuite.app.tv.ui.components.TvUpdatePromptDialog
@@ -191,7 +194,6 @@ fun TvAppShell(
     val effectiveTheme = resolveAdaptiveTheme(autoTimeTheme, themeMode, dayTheme, nightTheme, isDayClock)
     val gateState by sessionVm.gateState.collectAsState()
 
-    // Onboarding -> Dashboard brand icon shrink/glide transition state
     var sawOnboarding by remember { mutableStateOf(false) }
     var onboardingBrandRect by remember { mutableStateOf<Rect?>(null) }
     var runBrandGlide by remember { mutableStateOf(false) }
@@ -220,7 +222,9 @@ fun TvAppShell(
     var playerRequest by rememberSaveable(stateSaver = TvPlayerRequestSaver) {
         mutableStateOf<TvPlayerRequest?>(null)
     }
-    var pendingMpvRequest by remember { mutableStateOf<TvPlayerRequest?>(null) }
+    var pendingMpvRequest by rememberSaveable(stateSaver = TvPlayerRequestSaver) {
+        mutableStateOf<TvPlayerRequest?>(null)
+    }
     var needsStreamRefresh by remember { mutableStateOf(playerRequest != null) }
 
     val mpvNovaLauncher = rememberLauncherForActivityResult(
@@ -239,19 +243,27 @@ fun TvAppShell(
             if (chatId != 0L && msgId != 0L) {
                 updateScope.launch(Dispatchers.IO) {
                     val db = TgPowerApp.instance.localDb
-                    val shouldClear = finalPosMs < 2_000L ||
-                        (durationMs > 10_000L && finalPosMs >= (durationMs * 0.95).toLong())
-                    if (shouldClear) {
+                    val effectiveDurMs = durationMs.coerceAtLeast((pending?.durationSec ?: 0) * 1000L)
+                    val title = pending?.title.orEmpty().ifBlank { "Video #$msgId" }
+                    val completed = effectiveDurMs > 10_000L && finalPosMs >= (effectiveDurMs * 90L) / 100L
+                    if (completed) {
+                        db.deleteContinueWatching(chatId, msgId)
+                        db.markPlaybackCompleted(
+                            chatId = chatId,
+                            messageId = msgId,
+                            title = title,
+                            filename = title,
+                        )
+                    } else if (finalPosMs < 2_000L) {
                         db.deleteContinueWatching(chatId, msgId)
                     } else {
-                        val title = pending?.title.orEmpty().ifBlank { "Video #$msgId" }
                         db.upsertContinueWatching(
                             chatId = chatId,
                             messageId = msgId,
                             title = title,
                             filename = title,
                             positionMs = finalPosMs,
-                            durationMs = durationMs.coerceAtLeast((pending?.durationSec ?: 0) * 1000L),
+                            durationMs = effectiveDurMs,
                         )
                     }
                 }
@@ -270,7 +282,9 @@ fun TvAppShell(
             startPosMs = req.resumePositionMs,
             authToken = authToken,
             forceEngine = forceEngine,
-        )
+        ).apply {
+            req.mimeType?.trim()?.takeIf { it.isNotEmpty() }?.let { putExtra("extra_mime_type", it) }
+        }
         mpvNovaLauncher.launch(intent)
     }
 
@@ -445,7 +459,6 @@ fun TvAppShell(
                                 val activeHeaderFocus = remember { FocusRequester() }
                                 var previousActiveTab by remember { mutableStateOf(activeTab) }
                                 var onDownToContent by remember(activeTab) { mutableStateOf<(() -> Boolean)?>(null) }
-                                var rootHasFocus by remember { mutableStateOf(false) }
                                 var resumeTick by remember { mutableIntStateOf(0) }
                                 val isWindowFocused = LocalWindowInfo.current.isWindowFocused
                                 val lifecycleOwner = LocalLifecycleOwner.current
@@ -492,7 +505,7 @@ fun TvAppShell(
 
                                 DisposableEffect(Unit) {
                                     onRegisterDpadFocusRecovery {
-                                        if (activePlayer == null && !showUpdatePrompt && !rootHasFocus) {
+                                        if (activePlayer == null && !showUpdatePrompt && !shellHasFocus) {
                                             recoverFocus()
                                         } else {
                                             false
@@ -501,10 +514,8 @@ fun TvAppShell(
                                     onDispose { onRegisterDpadFocusRecovery(null) }
                                 }
 
-                                // Golden TV invariant: never leave 0 focused nodes after returning
-                                // from an external Activity (PackageInstaller/VLC), ON_RESUME, closing a modal,
-                                // or switching tabs — without ever stealing focus if something already has it.
                                 LaunchedEffect(activeTab, activePlayer == null, showUpdatePrompt, isWindowFocused, shellHasFocus, resumeTick) {
+                                    // never leave tv with zero focused nodes after overlays or external intents close
                                     if (activePlayer == null && !showUpdatePrompt && isWindowFocused && !shellHasFocus) {
                                         withFrameNanos { }
                                         delay(300L)
@@ -522,7 +533,6 @@ fun TvAppShell(
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .background(p.bgRoot)
-                                        .onFocusChanged { rootHasFocus = it.hasFocus }
                                         .onPreviewKeyEvent { ev ->
                                             if (ev.type == KeyEventType.KeyDown && !shellHasFocus &&
                                                 activePlayer == null && !showUpdatePrompt &&
@@ -653,7 +663,6 @@ fun TvAppShell(
                             }
                         }
 
-                        // Onboarding -> Dashboard shrink & glide brand icon overlay
                         if (runBrandGlide) {
                             val t = brandGlideProgress.value
                             val startRect = onboardingBrandRect
@@ -687,7 +696,6 @@ fun TvAppShell(
                             }
                         }
 
-                        // Startup small badged pill prompt for downloaded / ready update
                         val startupRel = availableRelease
                         val isReady = readyUpdate?.apkFile?.exists() == true
                         AnimatedVisibility(
@@ -809,8 +817,6 @@ fun TvAppShell(
                 }
             }
 
-            // Tab back navigation: return from DASHBOARD/SETTINGS to CINEMA
-            // Placed BEFORE renderContent() so drawer BackHandlers inside content take priority.
             BackHandler(enabled = gateState is GateState.Ready && activePlayer == null && !showUpdatePrompt && activeTab != TvNavTab.CINEMA) {
                 if (BuildConfig.DEBUG) {
                     Log.d("TvFocusTrace", "tab_back_to_cinema from=$activeTab")
@@ -827,7 +833,6 @@ fun TvAppShell(
                 renderContent()
             }
 
-            // Modal back navigation: dismiss update prompt
             BackHandler(enabled = showUpdatePrompt) {
                 showUpdatePrompt = false
             }
@@ -849,6 +854,39 @@ fun TvAppShell(
                         playerRequest = req.copy(streamUrl = refreshedUrl)
                     }
                     needsStreamRefresh = false
+                }
+            }
+
+            BackHandler(enabled = gateState is GateState.Ready && activePlayer != null && needsStreamRefresh) {
+                playerRequest = null
+                needsStreamRefresh = false
+            }
+
+            if (gateState is GateState.Ready && activePlayer != null && needsStreamRefresh) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        CircularProgressIndicator(color = p.accentBright)
+                        Text(
+                            text = "Restoring video stream...",
+                            color = Color.White,
+                        )
+                        TvSecondaryButton(
+                            label = "Cancel",
+                            onClick = {
+                                playerRequest = null
+                                needsStreamRefresh = false
+                            },
+                            compact = true,
+                        )
+                    }
                 }
             }
 

@@ -2,10 +2,10 @@ use bytes::Bytes;
 use grammers_client::Client;
 use grammers_session::Session;
 use grammers_tl_types as tl;
-use std::collections::{HashMap, VecDeque};
-use std::hash::Hash;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
+use tg_core_common::BoundedLruMap;
 use tokio::sync::{watch, Mutex, RwLock, Semaphore};
 
 use crate::cache::{DiskLruCache, PageKey, RamRingCache, CHUNK_PAGE_SIZE};
@@ -40,70 +40,6 @@ struct InFlightEntry {
 
 const MAX_MEDIA_META_ENTRIES: usize = 1024;
 const MAX_REFRESH_LOCK_ENTRIES: usize = 256;
-
-struct BoundedLruMap<K, V> {
-    map: HashMap<K, V>,
-    order: VecDeque<K>,
-    max_entries: usize,
-}
-
-impl<K: Eq + Hash + Clone, V> BoundedLruMap<K, V> {
-    fn new(max_entries: usize) -> Self {
-        Self {
-            map: HashMap::new(),
-            order: VecDeque::new(),
-            max_entries: max_entries.max(1),
-        }
-    }
-
-    fn touch(&mut self, key: &K) {
-        if let Some(pos) = self.order.iter().position(|k| k == key) {
-            self.order.remove(pos);
-            self.order.push_back(key.clone());
-        }
-    }
-
-    fn get_cloned(&mut self, key: &K) -> Option<V>
-    where
-        V: Clone,
-    {
-        if !self.map.contains_key(key) {
-            return None;
-        }
-        self.touch(key);
-        self.map.get(key).cloned()
-    }
-
-    fn insert(&mut self, key: K, val: V) {
-        if self.map.contains_key(&key) {
-            self.map.insert(key.clone(), val);
-            self.touch(&key);
-            return;
-        }
-        while self.map.len() >= self.max_entries {
-            let Some(oldest) = self.order.pop_front() else {
-                break;
-            };
-            self.map.remove(&oldest);
-        }
-        self.order.push_back(key.clone());
-        self.map.insert(key, val);
-    }
-
-    fn evict_one_matching<F>(&mut self, mut can_evict: F)
-    where
-        F: FnMut(&V) -> bool,
-    {
-        let idx = self
-            .order
-            .iter()
-            .position(|k| self.map.get(k).is_some_and(&mut can_evict))
-            .unwrap_or(0);
-        if let Some(evict_key) = self.order.remove(idx) {
-            self.map.remove(&evict_key);
-        }
-    }
-}
 
 #[derive(Clone, Debug)]
 enum DcAuthState {
@@ -152,11 +88,7 @@ async fn wait_for_prefetch_gen_change(rx: &mut watch::Receiver<u64>, expected_ge
 }
 
 fn is_runner_dropped_error(err_str: &str) -> bool {
-    let lower = err_str.to_ascii_lowercase();
-    lower.contains("senderpoolrunner was dropped")
-        || lower.contains("senderpoolrunner exited")
-        || lower.contains("dropped during retry")
-        || lower.contains("pool runner dropped")
+    tg_core_common::is_runner_dropped_error(err_str)
 }
 
 fn should_disconnect_dc_now(
@@ -177,9 +109,51 @@ fn is_permanent_file_rpc_error(err_str: &str) -> bool {
     err_str.contains("CHANNEL_PRIVATE")
         || err_str.contains("CHAT_ID_INVALID")
         || err_str.contains("PEER_ID_INVALID")
-        || err_str.contains("MSG_ID_INVALID")
-        || err_str.contains("LOCATION_INVALID")
-        || err_str.contains("FILE_ID_INVALID")
+}
+
+pub fn infer_mime_from_filename(filename: &str) -> Option<&'static str> {
+    let lower = filename.trim().to_ascii_lowercase();
+    let ext = lower.rsplit_once('.')?.1;
+    match ext {
+        "mkv" => Some("video/x-matroska"),
+        "mp4" | "m4v" => Some("video/mp4"),
+        "avi" => Some("video/x-msvideo"),
+        "mov" => Some("video/quicktime"),
+        "webm" => Some("video/webm"),
+        "ts" => Some("video/mp2t"),
+        "flv" => Some("video/x-flv"),
+        "mp3" => Some("audio/mpeg"),
+        "m4a" => Some("audio/mp4"),
+        "flac" => Some("audio/flac"),
+        "ogg" => Some("audio/ogg"),
+        "wav" => Some("audio/wav"),
+        _ => None,
+    }
+}
+
+fn resolve_mime_type(raw_mime: &str, filename: &str, fallback: &str) -> String {
+    let trimmed = raw_mime.trim();
+    if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("application/octet-stream") {
+        return trimmed.to_string();
+    }
+    infer_mime_from_filename(filename)
+        .unwrap_or(fallback)
+        .to_string()
+}
+
+fn is_head_or_tail_page(meta: &MediaStreamMeta, page_offset: i64) -> bool {
+    if page_offset == 0 {
+        return true;
+    }
+    let page_sz = CHUNK_PAGE_SIZE as u64;
+    if meta.size_bytes > page_sz {
+        let raw_tail = meta.size_bytes.saturating_sub(page_sz);
+        let tail_offset = (raw_tail - (raw_tail % page_sz)) as i64;
+        if page_offset == tail_offset {
+            return true;
+        }
+    }
+    false
 }
 
 fn retry_backoff_duration(retry_round: usize) -> std::time::Duration {
@@ -434,7 +408,7 @@ impl StreamEngine {
         if let Some(lock) = lru.get_cloned(&key) {
             return lock;
         }
-        while lru.map.len() >= lru.max_entries {
+        while lru.is_full() {
             lru.evict_one_matching(|lock| lock.try_lock().is_ok());
         }
         let lock = Arc::new(Mutex::new(()));
@@ -535,7 +509,6 @@ impl StreamEngine {
     {
         let key: DcAuthKey = (slot, dc_id);
 
-        // Fast read path
         let maybe_rx = {
             let map = self.dc_auth_states.read().await;
             match map.get(&key) {
@@ -561,8 +534,8 @@ impl StreamEngine {
             return res;
         }
 
-        // Write lock singleflight transition
         let mut rx = {
+            // singleflight under write lock so concurrent callers share one dc auth
             let mut map = self.dc_auth_states.write().await;
             let prev_failures = match map.get(&key) {
                 Some(DcAuthState::Authed) => return Ok(()),
@@ -680,14 +653,17 @@ impl StreamEngine {
             .await
         {
             self.telemetry.record_disk_hit();
-            self.ram_cache.insert(key, bytes.clone());
+            if is_head_or_tail_page(meta, page_offset) {
+                self.ram_cache.insert_pinned(key, bytes.clone());
+            } else {
+                self.ram_cache.insert(key, bytes.clone());
+            }
             self.pacer.record_delivered_bytes(bytes.len());
             return Ok(bytes);
         }
 
         self.telemetry.record_cache_miss();
 
-        // Single-flight deduplication for concurrent requests to the same page
         let mut guard = {
             let mut map = self.in_flight.lock().await;
             if let Some(existing) = map.get(&key) {
@@ -718,12 +694,16 @@ impl StreamEngine {
 
         let result = fetcher().await;
 
-        if let Ok(ref data) = result {
-            self.ram_cache.insert(key, data.clone());
-            self.disk_cache
-                .put_chunk_async(meta.dc_id, meta.doc_id, page_offset, data.clone())
-                .await;
-        }
+        let to_persist = if let Ok(ref data) = result {
+            if is_head_or_tail_page(meta, page_offset) {
+                self.ram_cache.insert_pinned(key, data.clone());
+            } else {
+                self.ram_cache.insert(key, data.clone());
+            }
+            Some(data.clone())
+        } else {
+            None
+        };
 
         if let Some(tx) = guard.tx.take() {
             let _ = tx.send(Some(result.clone()));
@@ -733,6 +713,17 @@ impl StreamEngine {
             remove_in_flight_if_gen(&mut map, &key, guard.gen);
         }
         drop(guard);
+
+        // Persist to disk cache off the critical HTTP response path so slow Android TV
+        // flash I/O never stalls first-byte delivery or singleflight waiters.
+        if let Some(data) = to_persist {
+            let disk = Arc::clone(&self.disk_cache);
+            let dc_id = meta.dc_id;
+            let doc_id = meta.doc_id;
+            tokio::spawn(async move {
+                disk.put_chunk_async(dc_id, doc_id, page_offset, data).await;
+            });
+        }
         result
     }
 
@@ -758,7 +749,6 @@ impl StreamEngine {
             candidates = authorized;
         }
 
-        // Rotate start slot via round-robin across healthy candidates
         let rr_idx = self.slot_rr.fetch_add(1, Ordering::Relaxed);
         let mut ordered = Vec::with_capacity(candidates.len());
         for i in 0..candidates.len() {
@@ -767,7 +757,6 @@ impl StreamEngine {
                 ordered.push(s);
             }
         }
-        // Append cooling slots as fallback so we don't fail if all are briefly cooling
         for s in candidates {
             if !ordered.contains(&s) {
                 ordered.push(s);
@@ -969,7 +958,6 @@ impl StreamEngine {
                             .await
                         {
                             current_meta = refreshed;
-                            // Retry same slot with fresh file_reference
                             let retry_loc = if current_meta.is_photo {
                                 tl::enums::InputFileLocation::InputPhotoFileLocation(
                                     tl::types::InputPhotoFileLocation {
@@ -1024,8 +1012,6 @@ impl StreamEngine {
                             .record_flood_wait(current_meta.dc_id, wait_secs);
                         self.pacer.report_flood_wait(slot, wait_secs).await;
                         last_err = format!("FLOOD_WAIT_{wait_secs}: {err_str}");
-                        // Short FLOOD_WAIT (<= 5s) is retried after pacer's cooldown in wait_for_slot;
-                        // longer waits abort once all distinct slots have been tried.
                         if wait_secs > 5 && attempt + 1 >= ordered.len() {
                             break;
                         }
@@ -1182,7 +1168,7 @@ impl StreamEngine {
         let gen =
             self.advance_prefetch_gen_for_target(meta.chat_id, meta.message_id, next_page_offset);
         let page_sz = CHUNK_PAGE_SIZE as i64;
-        for step in 0..2i64 {
+        for step in 0..4i64 {
             let off = next_page_offset + step * page_sz;
             if off < 0 || (off as u64) >= meta.size_bytes {
                 break;
@@ -1193,6 +1179,13 @@ impl StreamEngine {
                 offset: off,
             };
             if self.ram_cache.get(&key).is_some() {
+                continue;
+            }
+            if self
+                .in_flight
+                .try_lock()
+                .is_ok_and(|map| map.contains_key(&key))
+            {
                 continue;
             }
             let engine = Arc::clone(self);
@@ -1242,11 +1235,7 @@ pub fn extract_stream_meta_from_message(
                     access_hash: d.access_hash,
                     file_reference: d.file_reference.clone(),
                     size_bytes: d.size.max(0) as u64,
-                    mime_type: if d.mime_type.is_empty() {
-                        "application/octet-stream".to_string()
-                    } else {
-                        d.mime_type.clone()
-                    },
+                    mime_type: resolve_mime_type(&d.mime_type, &fname, "application/octet-stream"),
                     filename: fname,
                     is_photo: false,
                     photo_thumb_size: String::new(),
@@ -1447,7 +1436,6 @@ mod tests {
     async fn test_express_and_bulk_semaphore_lane_isolation() {
         let engine = test_engine(2, 2);
 
-        // Saturate both bulk account permits (limit 2) and global bulk permits (limit 2)
         let bulk_sem = engine.get_account_semaphore(0, false).await;
         let _b1 = bulk_sem.acquire().await.unwrap();
         let _b2 = bulk_sem.acquire().await.unwrap();
@@ -1457,14 +1445,12 @@ mod tests {
         assert!(bulk_sem.try_acquire().is_err());
         assert!(engine.bulk_semaphore.try_acquire().is_err());
 
-        // Express lane for the same slot must remain completely unblocked
         let express_sem = engine.get_account_semaphore(0, true).await;
         let exp_permit = express_sem
             .try_acquire()
             .expect("express lane must not be starved by saturated bulk lane");
         drop(exp_permit);
 
-        // Cleanup removes both maps for the slot
         engine.cleanup_account_semaphores(Some(0)).await;
         assert!(engine.account_semaphores.read().await.is_empty());
         assert!(engine.express_semaphores.read().await.is_empty());
@@ -1489,12 +1475,14 @@ mod tests {
             std::time::Duration::from_millis(2000)
         );
 
-        assert!(is_permanent_file_rpc_error("RpcError(400: MSG_ID_INVALID)"));
+        assert!(!is_permanent_file_rpc_error(
+            "RpcError(400: MSG_ID_INVALID)"
+        ));
         assert!(is_permanent_file_rpc_error("CHANNEL_PRIVATE"));
         assert!(is_permanent_file_rpc_error("CHAT_ID_INVALID"));
         assert!(is_permanent_file_rpc_error("PEER_ID_INVALID"));
-        assert!(is_permanent_file_rpc_error("LOCATION_INVALID"));
-        assert!(is_permanent_file_rpc_error("FILE_ID_INVALID"));
+        assert!(!is_permanent_file_rpc_error("LOCATION_INVALID"));
+        assert!(!is_permanent_file_rpc_error("FILE_ID_INVALID"));
         assert!(!is_permanent_file_rpc_error("FILE_REFERENCE_EXPIRED"));
         assert!(!is_permanent_file_rpc_error("FLOOD_WAIT_5"));
         assert!(!is_permanent_file_rpc_error("GetFile timeout on slot 0"));
@@ -1506,19 +1494,16 @@ mod tests {
         let mut map: BoundedLruMap<&str, i32> = BoundedLruMap::new(2);
         map.insert("a", 1);
         map.insert("b", 2);
-        assert_eq!(map.map.len(), 2);
+        assert_eq!(map.len(), 2);
 
-        // Touch "a" so "b" becomes LRU
         assert_eq!(map.get_cloned(&"a"), Some(1));
 
-        // Overwrite "a" must not evict "b" or grow beyond capacity
         map.insert("a", 10);
-        assert_eq!(map.map.len(), 2);
+        assert_eq!(map.len(), 2);
         assert_eq!(map.get_cloned(&"b"), Some(2));
 
-        // Now "a" is LRU after touching "b"; inserting "c" evicts "a"
         map.insert("c", 3);
-        assert_eq!(map.map.len(), 2);
+        assert_eq!(map.len(), 2);
         assert_eq!(map.get_cloned(&"a"), None);
         assert_eq!(map.get_cloned(&"b"), Some(2));
         assert_eq!(map.get_cloned(&"c"), Some(3));
@@ -1554,7 +1539,6 @@ mod tests {
             .await;
         });
 
-        // Wait briefly so leader registers the in-flight entry
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
 
         let waiter_res = engine
@@ -1592,7 +1576,6 @@ mod tests {
         {
             let mut map = engine.in_flight.lock().await;
             map.insert(key, InFlightEntry { gen: 1, rx: rx_old });
-            // Simulate a newer leader replacing the entry for the same PageKey.
             map.insert(key, InFlightEntry { gen: 2, rx: rx_new });
         }
 
@@ -1659,7 +1642,6 @@ mod tests {
             .unwrap_err();
         assert!(err.contains("Primary account not connected"));
 
-        // Verify uncached self_user normalization path used by refresh_file_reference
         use grammers_session::types::PeerId;
         let self_id = 6_161_427_514_i64;
         let sess_dir =
@@ -1700,7 +1682,6 @@ mod tests {
             photo_thumb_size: String::new(),
         };
 
-        // Cancel first fetch mid-flight (simulating VLC disconnect / seek)
         let timed_out = tokio::time::timeout(
             std::time::Duration::from_millis(30),
             engine.fetch_page_with(&meta, 0, || async {
@@ -1715,7 +1696,6 @@ mod tests {
             "Drop guard must remove cancelled key from in_flight"
         );
 
-        // Subsequent fetch for the same PageKey must succeed cleanly
         let second = engine
             .fetch_page_with(&meta, 0, || async { Ok(Bytes::from_static(b"fresh-page")) })
             .await
@@ -1772,10 +1752,8 @@ mod tests {
         for id in 0..MAX_MEDIA_META_ENTRIES as i32 {
             engine.put_media_meta(make_meta(id)).await;
         }
-        // Touch entry 0 so it becomes MRU; entry 1 is now LRU
         assert!(engine.get_media_meta(1, 0).await.is_some());
 
-        // Inserting one more must evict entry 1, keeping entry 0 and the new entry
         engine
             .put_media_meta(make_meta(MAX_MEDIA_META_ENTRIES as i32))
             .await;
@@ -1786,7 +1764,6 @@ mod tests {
             .await
             .is_some());
 
-        // Test refresh_locks bounded LRU keeps active (held) lock
         let active_lock = engine.get_refresh_lock((1, 0)).await;
         let _active_guard = active_lock.lock().await;
         for id in 1..=(MAX_REFRESH_LOCK_ENTRIES as i32 + 10) {
@@ -1795,7 +1772,7 @@ mod tests {
         let still_same = engine.get_refresh_lock((1, 0)).await;
         assert!(Arc::ptr_eq(&active_lock, &still_same));
         assert_eq!(
-            engine.refresh_locks.lock().await.map.len(),
+            engine.refresh_locks.lock().await.len(),
             MAX_REFRESH_LOCK_ENTRIES
         );
 
@@ -1841,7 +1818,6 @@ mod tests {
     async fn test_prefetch_generation_cancels_superseded_task() {
         let engine = test_engine(4, 4);
         let gen1 = engine.advance_prefetch_gen_for_target(100, 1, 0);
-        // Contiguous forward step keeps the same generation
         assert_eq!(
             engine.advance_prefetch_gen_for_target(100, 1, CHUNK_PAGE_SIZE as i64),
             gen1
@@ -1863,15 +1839,83 @@ mod tests {
         });
 
         tokio::task::yield_now().await;
-        // Seeking backwards or jumping streams advances generation and cancels obsolete task
         let gen2 = engine.advance_prefetch_gen_for_target(100, 1, 0);
         assert!(gen2 > gen1);
         let finished_normally = handle.await.unwrap();
         assert!(!finished_normally);
         assert!(!completed.load(Ordering::SeqCst));
 
-        // Different stream also advances generation
         let gen3 = engine.advance_prefetch_gen_for_target(100, 2, 0);
         assert!(gen3 > gen2);
+    }
+
+    #[test]
+    fn test_is_head_or_tail_page_detection() {
+        let page_sz = CHUNK_PAGE_SIZE as u64;
+        let meta = MediaStreamMeta {
+            chat_id: 1,
+            message_id: 1,
+            dc_id: 2,
+            doc_id: 10,
+            access_hash: 0,
+            file_reference: vec![],
+            size_bytes: page_sz * 10 + 123,
+            mime_type: "video/x-matroska".to_string(),
+            filename: "movie.mkv".to_string(),
+            is_photo: false,
+            photo_thumb_size: String::new(),
+        };
+        assert!(is_head_or_tail_page(&meta, 0));
+        assert!(!is_head_or_tail_page(&meta, page_sz as i64));
+        let expected_tail =
+            ((meta.size_bytes - page_sz) - ((meta.size_bytes - page_sz) % page_sz)) as i64;
+        assert!(is_head_or_tail_page(&meta, expected_tail));
+    }
+
+    #[test]
+    fn test_infer_mime_from_filename_and_resolve() {
+        assert_eq!(
+            infer_mime_from_filename("movie.MKV"),
+            Some("video/x-matroska")
+        );
+        assert_eq!(infer_mime_from_filename("clip.mp4"), Some("video/mp4"));
+        assert_eq!(infer_mime_from_filename("clip.m4v"), Some("video/mp4"));
+        assert_eq!(
+            infer_mime_from_filename("clip.avi"),
+            Some("video/x-msvideo")
+        );
+        assert_eq!(
+            infer_mime_from_filename("clip.mov"),
+            Some("video/quicktime")
+        );
+        assert_eq!(infer_mime_from_filename("clip.webm"), Some("video/webm"));
+        assert_eq!(infer_mime_from_filename("clip.ts"), Some("video/mp2t"));
+        assert_eq!(infer_mime_from_filename("clip.flv"), Some("video/x-flv"));
+        assert_eq!(infer_mime_from_filename("song.mp3"), Some("audio/mpeg"));
+        assert_eq!(infer_mime_from_filename("song.m4a"), Some("audio/mp4"));
+        assert_eq!(infer_mime_from_filename("song.flac"), Some("audio/flac"));
+        assert_eq!(infer_mime_from_filename("song.ogg"), Some("audio/ogg"));
+        assert_eq!(infer_mime_from_filename("song.wav"), Some("audio/wav"));
+        assert_eq!(infer_mime_from_filename("data.bin"), None);
+        assert_eq!(
+            resolve_mime_type(
+                "application/octet-stream",
+                "video.mkv",
+                "application/octet-stream"
+            ),
+            "video/x-matroska"
+        );
+        assert_eq!(
+            resolve_mime_type("", "video.mp4", "application/octet-stream"),
+            "video/mp4"
+        );
+        assert_eq!(
+            resolve_mime_type("video/webm", "video.mp4", "application/octet-stream"),
+            "video/webm"
+        );
+        assert!(!is_permanent_file_rpc_error("MSG_ID_INVALID"));
+        assert!(!is_permanent_file_rpc_error("LOCATION_INVALID"));
+        assert!(!is_permanent_file_rpc_error("FILE_ID_INVALID"));
+        assert!(is_permanent_file_rpc_error("CHANNEL_PRIVATE"));
     }
 }

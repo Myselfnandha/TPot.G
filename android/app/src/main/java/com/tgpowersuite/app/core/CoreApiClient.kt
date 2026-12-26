@@ -467,7 +467,7 @@ class CoreApiClient(
     /** Returns thumbnail JPEG bytes or null if the message has no thumbnail (404). */
     suspend fun fetchThumbnailBytes(chatId: Long, messageId: Long): ByteArray? =
         withContext(Dispatchers.IO) {
-            val conn = openConnection("GET", "/v1/thumb/$chatId/$messageId", readTimeoutMs = 15_000)
+            val conn = openConnection("GET", "/v1/thumb/$chatId/$messageId", readTimeoutMs = 15_000, acceptHeader = "image/*")
             try {
                 val code = conn.responseCode
                 if (code == HttpURLConnection.HTTP_NOT_FOUND) return@withContext null
@@ -489,7 +489,7 @@ class CoreApiClient(
     ): ByteArray? =
         withContext(Dispatchers.IO) {
             val path = buildChatPhotoPath(chatId = chatId, photoId = photoId, refresh = refresh)
-            val conn = openConnection("GET", path, readTimeoutMs = 15_000)
+            val conn = openConnection("GET", path, readTimeoutMs = 15_000, acceptHeader = "image/*")
             try {
                 val code = conn.responseCode
                 if (code == HttpURLConnection.HTTP_NOT_FOUND) return@withContext null
@@ -609,14 +609,19 @@ class CoreApiClient(
         }
     }
 
-    private fun openConnection(method: String, path: String, readTimeoutMs: Int): HttpURLConnection {
+    private fun openConnection(
+        method: String,
+        path: String,
+        readTimeoutMs: Int,
+        acceptHeader: String = "application/json",
+    ): HttpURLConnection {
         val conn = (URL("$baseUrl$path").openConnection() as HttpURLConnection)
         conn.requestMethod = method
         conn.connectTimeout = 10_000
         conn.readTimeout = readTimeoutMs
         conn.useCaches = false
         conn.setRequestProperty("X-Core-Token", authToken)
-        conn.setRequestProperty("Accept", "application/json")
+        conn.setRequestProperty("Accept", acceptHeader)
         return conn
     }
 
@@ -854,6 +859,13 @@ class CoreApiClient(
         ): BackendLibraryResponse = withContext(Dispatchers.IO) {
             val base = normalizeLanBaseUrl(lanUrl)
             require(base.isNotEmpty()) { "Backend LAN URL is not configured" }
+            if (com.tgpowersuite.app.data.CredentialStore.isCleartextLanUrl(base)) {
+                throw CoreApiException(
+                    statusCode = 0,
+                    message = "Cleartext HTTP LAN URLs are blocked by network security policy. Use https:// instead.",
+                    errorCode = "cleartext_blocked",
+                )
+            }
 
             val query = buildString {
                 append("?scope=").append(URLEncoder.encode(scope, StandardCharsets.UTF_8.name()))

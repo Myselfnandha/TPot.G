@@ -34,6 +34,10 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
 
     private lateinit var credentialStore: CredentialStore
     private lateinit var resumePrefs: SharedPreferences
+    private lateinit var audioTrackPrefs: AudioTrackPrefs
+    private var resumeMapCache: LinkedHashMap<String, Long>? = null
+    private var lastSavedResumeKey: String = ""
+    private var lastSavedResumePosMs: Long = Long.MIN_VALUE
 
     private lateinit var videoContainer: FrameLayout
     private lateinit var loadingContainer: LinearLayout
@@ -42,7 +46,6 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
     private lateinit var errorMessage: TextView
     private lateinit var toastBadge: TextView
 
-    // Overlay controls
     private lateinit var controlsRoot: View
     private lateinit var topBar: View
     private lateinit var bottomBar: View
@@ -69,6 +72,7 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
     private var mediaUrl: String = ""
     private var mediaTitle: String = ""
     private var mediaId: String = ""
+    private var mediaMimeType: String? = null
     private var authToken: String? = null
     private var startPosMs: Long = 0L
     private var currentPosMs: Long = 0L
@@ -89,6 +93,9 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
     private var seekRepeatSeen = false
     private var engineStartElapsedMs: Long = 0L
     private var firstFrameLogged = false
+    private var lastAppliedAudioEngine: PlayerEngine? = null
+    private var lastAppliedAudioKey: String? = null
+    private var audioApplyAttempts: Int = 0
 
     private val handler = Handler(Looper.getMainLooper())
     private val hideControlsRunnable = Runnable { hideControls() }
@@ -102,16 +109,19 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
 
         credentialStore = CredentialStore(this)
         resumePrefs = getSharedPreferences(RESUME_PREFS_NAME, Context.MODE_PRIVATE)
+        audioTrackPrefs = AudioTrackPrefs(this)
         bindViews()
 
         mediaUrl = intent.getStringExtra(EXTRA_MEDIA_URL).orEmpty().trim()
         mediaTitle = intent.getStringExtra(EXTRA_MEDIA_TITLE).orEmpty().trim()
         val rawMediaId = intent.getStringExtra(EXTRA_MEDIA_ID).orEmpty().trim()
         mediaId = if (rawMediaId.isNotEmpty()) rawMediaId else stripUrlQuery(mediaUrl)
+        mediaMimeType = intent.getStringExtra(EXTRA_MIME_TYPE)?.trim()?.takeIf { it.isNotEmpty() }
         authToken = intent.getStringExtra(EXTRA_AUTH_TOKEN)?.takeIf { it.isNotBlank() }
 
         val explicitStart = intent.getLongExtra(EXTRA_START_POS_MS, 0L).coerceAtLeast(0L)
         startPosMs = if (explicitStart > 0L) explicitStart else getSavedResumePositionMs(mediaId)
+        currentPosMs = startPosMs
 
         currentDecoder = DecoderMode.fromPref(credentialStore.tvDecoderMode)
         currentSubSizeSp = credentialStore.tvSubtitleSizeSp
@@ -135,7 +145,8 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
 
         if (requestedEngine == CredentialStore.TV_ENGINE_EXTERNAL) {
             if (launchExternalPlayer()) {
-                finishWithResult()
+                setResult(Activity.RESULT_CANCELED)
+                finish()
                 return
             }
             showToast("No external player found — opening in-app")
@@ -158,6 +169,9 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
         setIntent(intent)
         activeDialog?.dismiss()
         activeDialog = null
+        handler.removeCallbacks(flushSeekRunnable)
+        seekAccumulator.cancel()
+        seekRepeatSeen = false
         saveResumePosition()
         val newUrl = intent.getStringExtra(EXTRA_MEDIA_URL).orEmpty().trim()
         if (newUrl.isBlank()) {
@@ -167,6 +181,7 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
         val newTitle = intent.getStringExtra(EXTRA_MEDIA_TITLE).orEmpty().trim()
         val rawMediaId = intent.getStringExtra(EXTRA_MEDIA_ID).orEmpty().trim()
         val newMediaId = if (rawMediaId.isNotEmpty()) rawMediaId else stripUrlQuery(newUrl)
+        val newMimeType = intent.getStringExtra(EXTRA_MIME_TYPE)?.trim()?.takeIf { it.isNotEmpty() }
         val newToken = intent.getStringExtra(EXTRA_AUTH_TOKEN)?.takeIf { it.isNotBlank() }
         val explicitStart = intent.getLongExtra(EXTRA_START_POS_MS, 0L).coerceAtLeast(0L)
         val requestedEngine = intent.getStringExtra(EXTRA_FORCE_ENGINE)
@@ -177,12 +192,16 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
         mediaUrl = newUrl
         mediaTitle = newTitle
         mediaId = newMediaId
+        mediaMimeType = newMimeType
         authToken = newToken
         startPosMs = if (explicitStart > 0L) explicitStart else getSavedResumePositionMs(mediaId)
         currentPosMs = startPosMs
         currentDurationMs = 0L
         isSeekBarTracking = false
         hasAttemptedFallback = false
+        lastAppliedAudioEngine = null
+        lastAppliedAudioKey = null
+        audioApplyAttempts = 0
         playerTitle.text = mediaTitle.ifBlank { "Playing" }
         seekBar.progress = 0
         seekBar.secondaryProgress = 0
@@ -193,7 +212,8 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
 
         if (requestedEngine == CredentialStore.TV_ENGINE_EXTERNAL) {
             if (launchExternalPlayer()) {
-                finishWithResult()
+                setResult(Activity.RESULT_CANCELED)
+                finish()
                 return
             }
             showToast("No external player found — opening in-app")
@@ -255,6 +275,7 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
         }
 
         btnPlayPause.setOnClickListener {
+            flushPendingSeek()
             engine?.togglePlayPause()
             updatePlayPauseLabel()
             resetAutoHide()
@@ -298,7 +319,7 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
             errorContainer.visibility = View.GONE
             hasAttemptedFallback = false
             val target = engine?.engineName ?: credentialStore.tvPlayerEngine
-            startEngine(target, currentPosMs.coerceAtLeast(startPosMs))
+            startEngine(target, currentPosMs)
         }
 
         findViewById<TextView>(R.id.btn_error_switch_engine).setOnClickListener {
@@ -335,7 +356,11 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
                 seekbarFocusFrame.isActivated = active
                 seekHint.visibility = if (active) View.VISIBLE else View.INVISIBLE
                 if (sb != null && currentDurationMs > 0L) {
+                    handler.removeCallbacks(flushSeekRunnable)
+                    seekAccumulator.cancel()
+                    seekRepeatSeen = false
                     val target = (currentDurationMs * sb.progress) / 1000L
+                    currentPosMs = target
                     engine?.seekTo(target)
                 }
                 resetAutoHide()
@@ -360,6 +385,22 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
                         false
                     }
                 }
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                    if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                        if (seekAccumulator.hasPending()) {
+                            val target = seekAccumulator.pendingTargetOrNull() ?: currentPosMs
+                            flushPendingSeek()
+                            showToast("Jumped to ${StreamAuthHeaders.formatDurationMs(target)}")
+                        } else {
+                            engine?.togglePlayPause()
+                            updatePlayPauseLabel()
+                        }
+                        resetAutoHide()
+                        true
+                    } else {
+                        false
+                    }
+                }
                 else -> false
             }
         }
@@ -372,7 +413,7 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
         } else {
             CredentialStore.TV_ENGINE_LIBMPV
         }
-        startEngine(next, currentPosMs.coerceAtLeast(startPosMs))
+        startEngine(next, currentPosMs)
         showToast("Switched to ${if (next == CredentialStore.TV_ENGINE_LIBMPV) "mpv" else "ExoPlayer"}")
     }
 
@@ -394,6 +435,7 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
 
         engine = newEngine
         newEngine.listener = this
+        newEngine.setMediaKey(audioMediaKey())
         newEngine.setDecoderMode(currentDecoder)
         newEngine.setPlaybackSpeed(currentSpeed)
         newEngine.setAspectRatio(currentAspect)
@@ -402,10 +444,14 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
         btnEngineSwitch.text = if (engineType == CredentialStore.TV_ENGINE_LIBMPV) "Use Exo" else "Use mpv"
         engineStartElapsedMs = SystemClock.elapsedRealtime()
         firstFrameLogged = false
+        lastAppliedAudioEngine = null
+        lastAppliedAudioKey = null
+        audioApplyAttempts = 0
         Log.i("PlaybackBench", "T1_ENGINE_START engine=$engineType resumePosMs=$resumePosMs t=$engineStartElapsedMs")
         newEngine.attach(videoContainer)
+        newEngine.setSubtitleStyle(currentSubSizeSp, currentSubColorHex, currentSubBgHex)
         if (engine === newEngine && errorContainer.visibility != View.VISIBLE) {
-            newEngine.load(mediaUrl, authToken, resumePosMs)
+            newEngine.load(mediaUrl, authToken, resumePosMs, mediaMimeType)
         }
     }
 
@@ -462,7 +508,15 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
     }
 
     override fun onVideoSizeChanged(width: Int, height: Int) {
-        // Resolution badge removed from top bar for cleaner HUD
+    }
+
+    override fun onIsPlayingChanged(isPlaying: Boolean) {
+        btnPlayPause.text = if (isPlaying) "Pause" else "Play"
+        if (isPlaying) {
+            resetAutoHide()
+        } else {
+            handler.removeCallbacks(hideControlsRunnable)
+        }
     }
 
     override fun onFirstFrameRendered() {
@@ -475,16 +529,70 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
     }
 
     override fun onTracksChanged() {
-        val audioCount = engine?.getAudioTracks()?.size ?: 0
+        val audioTracks = engine?.getAudioTracks().orEmpty()
         val subCount = engine?.getSubtitleTracks()?.count { it.id != "no" } ?: 0
-        btnAudioTracks.text = if (audioCount > 1) "Audio ($audioCount)" else "Audio"
+        btnAudioTracks.text = if (audioTracks.size > 1) "Audio (${audioTracks.size})" else "Audio"
         btnSubTracks.text = if (subCount > 0) "Subs ($subCount)" else "Subtitles"
+        applyPreferredAudioTrackIfNeeded(audioTracks)
+    }
+
+    private fun audioMediaKey(): String? {
+        val rawId = mediaId.trim()
+        if (rawId.isNotEmpty() && !rawId.startsWith("http://") && !rawId.startsWith("https://")) {
+            return rawId
+        }
+        return AudioTrackPrefs.buildUrlMediaKey(mediaUrl)
+    }
+
+    private fun trackToCandidate(track: TrackInfo): AudioTrackCandidate {
+        val parts = track.label.split("·").map { it.trim() }.filter { it.isNotEmpty() }
+        val rawLang = parts.lastOrNull()
+            ?.takeIf { !AudioTrackPrefs.isUndefinedToken(it) }
+            ?.let { AudioTrackPrefs.normalizeLanguage(it) }
+            ?: AudioTrackPrefs.inferLanguageFromText(track.label)
+        val rawTitle = when {
+            parts.size >= 2 -> parts.dropLast(1).joinToString(" · ")
+            rawLang != null && parts.size == 1 && AudioTrackPrefs.normalizeLanguage(parts[0]) == rawLang -> null
+            else -> track.label.trim().takeIf { it.isNotEmpty() }
+        }
+        return AudioTrackCandidate(
+            id = track.id,
+            language = rawLang,
+            title = rawTitle,
+            codec = track.detail.trim().takeIf { it.isNotEmpty() },
+            isSelected = track.isSelected
+        )
+    }
+
+    private fun applyPreferredAudioTrackIfNeeded(tracks: List<TrackInfo>) {
+        val activeEngine = engine ?: return
+        if (tracks.size < 2) return
+        val key = audioMediaKey()
+        val candidates = tracks.map { trackToCandidate(it) }
+        val preferred = audioTrackPrefs.resolvePreferredTrack(candidates, key) ?: return
+        if (preferred.isSelected) {
+            lastAppliedAudioEngine = activeEngine
+            lastAppliedAudioKey = key
+            audioApplyAttempts = 0
+            return
+        }
+        if (lastAppliedAudioEngine === activeEngine &&
+            lastAppliedAudioKey == key &&
+            audioApplyAttempts >= MAX_AUDIO_APPLY_ATTEMPTS
+        ) {
+            return
+        }
+        lastAppliedAudioEngine = activeEngine
+        lastAppliedAudioKey = key
+        audioApplyAttempts += 1
+        Log.i(TAG, "Applying persisted audio track id=${preferred.id} lang=${preferred.language} title=${preferred.title} key=$key")
+        activeEngine.selectAudioTrack(preferred.id)
     }
 
     override fun onError(message: String, fatal: Boolean) {
         Log.e(TAG, "Player error (engine=${engine?.engineName}, fatal=$fatal): $message")
-        // Bidirectional automatic fallback: libmpv <-> ExoPlayer
         if (fatal && !hasAttemptedFallback) {
+            // try the other engine once before showing a hard error
             hasAttemptedFallback = true
             val current = engine?.engineName
             val fallback = if (current == CredentialStore.TV_ENGINE_LIBMPV) {
@@ -494,7 +602,7 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
             }
             val fallbackLabel = if (fallback == CredentialStore.TV_ENGINE_LIBMPV) "libmpv" else "ExoPlayer"
             showToast("Switching to $fallbackLabel…")
-            startEngine(fallback, currentPosMs.coerceAtLeast(startPosMs))
+            startEngine(fallback, currentPosMs)
             return
         }
         if (fatal) {
@@ -506,6 +614,12 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
 
     private fun showError(message: String) {
         loadingContainer.visibility = View.GONE
+        controlsVisible = false
+        handler.removeCallbacks(hideControlsRunnable)
+        topBar.animate().cancel()
+        bottomBar.animate().cancel()
+        topBar.visibility = View.GONE
+        bottomBar.visibility = View.GONE
         errorMessage.text = message
         errorContainer.visibility = View.VISIBLE
         findViewById<TextView>(R.id.btn_error_retry).requestFocus()
@@ -526,7 +640,11 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
 
     private fun performSeekBy(deltaMs: Long) {
         val e = engine ?: return
-        val basePos = currentPosMs.coerceAtLeast(e.getCurrentPositionMs())
+        val basePos = if (seekAccumulator.hasPending()) {
+            currentPosMs
+        } else {
+            e.getCurrentPositionMs().takeIf { it > 0L } ?: currentPosMs
+        }
         val dur = currentDurationMs.takeIf { it > 0L } ?: e.getDurationMs()
         val target = seekAccumulator.addSeek(basePos, dur, deltaMs)
         currentPosMs = target
@@ -558,8 +676,8 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
     }
 
     private fun showAudioPicker() {
-        val choices = engine?.getAudioTracks().orEmpty()
-            .map { PickerChoice(it.id, it.label, it.detail, it.isSelected) }
+        val tracks = engine?.getAudioTracks().orEmpty()
+        val choices = tracks.map { PickerChoice(it.id, it.label, it.detail, it.isSelected) }
         showDialog(
             PickerDialog(
                 context = this,
@@ -567,6 +685,11 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
                 subtitleText = "Select playback audio stream",
                 choices = choices,
                 onChoiceSelected = { picked ->
+                    val key = audioMediaKey()
+                    lastAppliedAudioEngine = engine
+                    lastAppliedAudioKey = key
+                    audioApplyAttempts = 0
+                    engine?.setMediaKey(key)
                     engine?.selectAudioTrack(picked.id)
                     showToast("Audio: ${picked.label}")
                 },
@@ -773,7 +896,8 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
     }
 
     private fun launchExternalPlayer(): Boolean {
-        val headers = StreamAuthHeaders.buildHeaderMap(mediaUrl, authToken)
+        val isLocalCore = StreamAuthHeaders.isLocalCoreUrl(mediaUrl)
+        val headers = StreamAuthHeaders.buildHeaderMap(mediaUrl, if (isLocalCore) authToken else null)
         val pkg = ExternalPlayerLauncher.findPreferredMpvPackage(this)
             ?: credentialStore.preferredPlayerPackage
         val intent = ExternalPlayerLauncher.buildPlayIntent(
@@ -781,7 +905,7 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
             streamUrl = mediaUrl,
             title = mediaTitle,
             filename = mediaTitle.ifBlank { "video.mp4" },
-            resumePositionMs = currentPosMs.coerceAtLeast(startPosMs),
+            resumePositionMs = currentPosMs,
             targetPackage = pkg,
             headers = headers
         )
@@ -814,8 +938,8 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
         resetAutoHide()
     }
 
-    private fun hideControls() {
-        if (isSeekBarTracking || activeDialog != null || engine?.isPlaying() != true) return
+    private fun hideControls(force: Boolean = false) {
+        if (isSeekBarTracking || activeDialog != null || (!force && engine?.isPlaying() != true)) return
         controlsVisible = false
         topBar.animate().alpha(0f).setDuration(180L).withEndAction {
             if (!controlsVisible) topBar.visibility = View.GONE
@@ -839,19 +963,45 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
         handler.postDelayed(hideToastRunnable, 1800L)
     }
 
+    private fun getResumeMap(): LinkedHashMap<String, Long> {
+        resumeMapCache?.let { return it }
+        val loaded = LinkedHashMap<String, Long>()
+        val raw = resumePrefs.getString(KEY_RESUME_MAP, null)
+        if (!raw.isNullOrBlank()) {
+            runCatching {
+                val obj = JSONObject(raw)
+                val iter = obj.keys()
+                while (iter.hasNext()) {
+                    val key = iter.next()
+                    val value = obj.optLong(key, 0L)
+                    if (value > 0L) loaded[key] = value
+                }
+            }
+        }
+        resumeMapCache = loaded
+        return loaded
+    }
+
+    private fun persistResumeMap(map: LinkedHashMap<String, Long>) {
+        val obj = JSONObject()
+        for ((k, v) in map) {
+            obj.put(k, v)
+        }
+        resumePrefs.edit().putString(KEY_RESUME_MAP, obj.toString()).apply()
+    }
+
     private fun getSavedResumePositionMs(id: String): Long {
         if (id.isBlank()) return 0L
-        val raw = resumePrefs.getString(KEY_RESUME_MAP, null) ?: return 0L
-        return runCatching { JSONObject(raw).optLong(id, 0L).coerceAtLeast(0L) }.getOrDefault(0L)
+        return getResumeMap()[id]?.coerceAtLeast(0L) ?: 0L
     }
 
     private fun clearSavedResumePosition(id: String) {
         if (id.isBlank()) return
-        val raw = resumePrefs.getString(KEY_RESUME_MAP, null) ?: return
-        runCatching {
-            val obj = JSONObject(raw)
-            obj.remove(id)
-            resumePrefs.edit().putString(KEY_RESUME_MAP, obj.toString()).apply()
+        val map = getResumeMap()
+        if (map.remove(id) != null) {
+            lastSavedResumeKey = id
+            lastSavedResumePosMs = 0L
+            persistResumeMap(map)
         }
     }
 
@@ -860,25 +1010,37 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
         if (key.isBlank()) return
         val pos = engine?.getCurrentPositionMs() ?: currentPosMs
         val dur = engine?.getDurationMs() ?: currentDurationMs
-        val raw = resumePrefs.getString(KEY_RESUME_MAP, null)
-        val obj = if (raw != null) runCatching { JSONObject(raw) }.getOrDefault(JSONObject()) else JSONObject()
         val shouldClear = pos < 2_000L || (dur > 10_000L && pos >= (dur * 0.95).toLong())
-        obj.remove(key)
+        val effectivePos = if (shouldClear) 0L else pos
+        if (key == lastSavedResumeKey &&
+            (effectivePos == lastSavedResumePosMs ||
+                (effectivePos > 0L && lastSavedResumePosMs > 0L && kotlin.math.abs(effectivePos - lastSavedResumePosMs) < 500L))
+        ) {
+            return
+        }
+        val map = getResumeMap()
+        val existed = map.remove(key) != null
         if (!shouldClear) {
-            obj.put(key, pos)
-            while (obj.length() > MAX_RESUME_ENTRIES) {
-                val iter = obj.keys()
+            map[key] = pos
+            while (map.size > MAX_RESUME_ENTRIES) {
+                val iter = map.entries.iterator()
                 if (iter.hasNext()) {
-                    obj.remove(iter.next())
+                    iter.next()
+                    iter.remove()
                 } else {
                     break
                 }
             }
         }
-        resumePrefs.edit().putString(KEY_RESUME_MAP, obj.toString()).apply()
+        lastSavedResumeKey = key
+        lastSavedResumePosMs = effectivePos
+        if (!shouldClear || existed) {
+            persistResumeMap(map)
+        }
     }
 
     private fun finishWithResult() {
+        flushPendingSeek()
         val pos = (engine?.getCurrentPositionMs() ?: currentPosMs).coerceAtLeast(0L)
         val dur = (engine?.getDurationMs() ?: currentDurationMs).coerceAtLeast(0L)
         saveResumePosition()
@@ -958,13 +1120,16 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
                     }
                     if (isSeekBarTracking) {
                         isSeekBarTracking = false
+                        val active = seekBar.hasFocus()
+                        seekbarFocusFrame.isActivated = active
+                        seekHint.visibility = if (active) View.VISIBLE else View.INVISIBLE
                         seekAccumulator.cancel()
                         handler.removeCallbacks(flushSeekRunnable)
                         resetAutoHide()
                         return true
                     }
-                    if (controlsVisible && errorContainer.visibility != View.VISIBLE && engine?.isPlaying() == true) {
-                        hideControls()
+                    if (controlsVisible && errorContainer.visibility != View.VISIBLE) {
+                        hideControls(force = true)
                         return true
                     }
                     finishWithResult()
@@ -1010,6 +1175,12 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
         return super.dispatchKeyEvent(event)
     }
 
+    override fun onResume() {
+        super.onResume()
+        enterFullscreen()
+        updatePlayPauseLabel()
+    }
+
     override fun onPause() {
         super.onPause()
         flushPendingSeek()
@@ -1048,15 +1219,17 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
         private const val KEY_SUB_COLOR = "subtitle_color"
         private const val KEY_SUB_BG = "subtitle_bg"
 
-        private const val AUTO_HIDE_DELAY_MS = 2200L
+        private const val AUTO_HIDE_DELAY_MS = 4000L
         private const val SEEK_STEP_SHORT_MS = 10_000L
         private const val SEEK_STEP_LONG_MS = 30_000L
         private const val SEEK_DEBOUNCE_MS = 260L
         private const val MAX_RESUME_ENTRIES = 100
+        private const val MAX_AUDIO_APPLY_ATTEMPTS = 3
 
         const val EXTRA_MEDIA_URL = "MEDIA_URL"
         const val EXTRA_MEDIA_TITLE = "MEDIA_TITLE"
         const val EXTRA_MEDIA_ID = "MEDIA_ID"
+        const val EXTRA_MIME_TYPE = "extra_mime_type"
         const val EXTRA_START_POS_MS = "START_POS_MS"
         const val EXTRA_AUTH_TOKEN = "AUTH_TOKEN"
         const val EXTRA_FORCE_ENGINE = "FORCE_ENGINE"

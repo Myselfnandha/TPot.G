@@ -155,7 +155,7 @@ fun TvCinemaScreen(
             TvChatCategory.valueOf(tvPrefs.getString("chat_category", TvChatCategory.ALL.name)!!)
         }.getOrDefault(TvChatCategory.ALL)
     }
-    val playbackSummaryText = remember(creds.tvPlayerEngine, creds.tvDecoderMode, creds.tvSubtitleSizeSp) {
+    val playbackSummaryText = remember(isVisible, creds.tvPlayerEngine, creds.tvDecoderMode, creds.tvSubtitleSizeSp) {
         val engineLabel = when (creds.tvPlayerEngine) {
             "libmpv" -> "mpvNova"
             "exoplayer" -> "ExoPlayer"
@@ -215,7 +215,6 @@ fun TvCinemaScreen(
                 if (!isActive || selectedChatId != chatId) return@launch
                 topics = fetchedTopics
                 if (fetchedTopics.isEmpty()) {
-                    // Gracefully fall back to showing videos when topics fail or are empty.
                     showTopicPicker = false
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -289,7 +288,6 @@ fun TvCinemaScreen(
                                 .putLong("selected_chat_id", resolvedId)
                                 .putString("selected_chat_name", resolvedTitle)
                                 .apply()
-                            // The effect keyed to the resolved ID owns the first fetch.
                             return@launch
                         }
                     }
@@ -454,12 +452,18 @@ fun TvCinemaScreen(
         }
     }
 
-    LaunchedEffect(isVisible) { if (!isVisible) streamJob?.cancel() }
+    LaunchedEffect(isVisible) {
+        if (!isVisible) {
+            streamJob?.cancel()
+            com.tgpowersuite.app.core.PrewarmHelper.cancelPending()
+        }
+    }
 
     fun launchStream(item: TvMediaItem, resumeMs: Long, useVlc: Boolean) {
         if (!isVisible || streamJob?.isActive == true) return
         val msg = rawMessages.firstOrNull { it.chatId == item.chatId && it.messageId == item.messageId } ?: return
         val media = msg.media ?: return
+        com.tgpowersuite.app.core.PrewarmHelper.cancelPending()
         streamJob = scope.launch {
             try {
                 val fileName = media.filename.takeIf { it.isNotBlank() }
@@ -527,7 +531,8 @@ fun TvCinemaScreen(
                     meta = streamMeta,
                 )
                 if (useVlc) {
-                    onPlayExternalVlc(msg, stream.url, resumeMs)
+                    val effectiveMsg = if (msg.chatId != 0L) msg else msg.copy(chatId = effectiveChatId)
+                    onPlayExternalVlc(effectiveMsg, stream.url, resumeMs)
                 } else {
                     onPlayMedia3(
                         TvPlayerRequest(

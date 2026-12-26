@@ -67,6 +67,7 @@ interface PlayerEngineListener {
     fun onTracksChanged()
     fun onError(message: String, fatal: Boolean)
     fun onFirstFrameRendered() {}
+    fun onIsPlayingChanged(isPlaying: Boolean) {}
 }
 
 interface PlayerEngine {
@@ -76,6 +77,10 @@ interface PlayerEngine {
 
     fun attach(container: FrameLayout)
     fun load(url: String, authToken: String?, startPositionMs: Long)
+    fun load(url: String, authToken: String?, startPositionMs: Long, mimeType: String?) {
+        load(url, authToken, startPositionMs)
+    }
+    fun setMediaKey(mediaKey: String?) {}
     fun play()
     fun pause()
     fun togglePlayPause()
@@ -167,7 +172,7 @@ class SeekAccumulator(
         if (pendingTargetMs != null && dir == lastDirection) {
             pendingDeltaMs += deltaMs
         } else {
-            // Either first seek or direction reversal: cancel obsolete pending target
+            // direction flipped or fresh seek, so drop the stale target
             basePositionMs = safeCurrent
             pendingDeltaMs = deltaMs
         }

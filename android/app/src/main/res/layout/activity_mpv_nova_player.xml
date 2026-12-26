@@ -13,6 +13,13 @@
         android:layout_height="match_parent"
         android:background="@color/mpv_nova_bg_root" />
 
+    <!-- Redesigned TV Controls Overlay (kept below loading/error/toast overlays) -->
+    <include
+        android:id="@+id/controls_overlay"
+        layout="@layout/view_mpv_nova_controls"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
     <!-- Subtle loading / buffering indicator matching TvPlayerScreen -->
     <LinearLayout
         android:id="@+id/loading_container"
@@ -148,11 +155,4 @@
         android:textSize="13sp"
         android:textStyle="bold"
         android:visibility="gone" />
-
-    <!-- Redesigned TV Controls Overlay -->
-    <include
-        android:id="@+id/controls_overlay"
-        layout="@layout/view_mpv_nova_controls"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent" />
 </FrameLayout>

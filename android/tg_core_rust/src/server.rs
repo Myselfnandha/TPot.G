@@ -643,7 +643,7 @@ async fn finalize_login_slot(
         .await
         .map_err(|e| api_err(StatusCode::BAD_GATEWAY, "PROFILE_ERROR", e))?;
 
-    // Disconnect single-lane auth pool cleanly and spawn full multi-lane Turbo pool
+    // tear down single-lane auth pool before spinning up the multi-lane turbo pool
     pending.abort();
 
     let entry = state
@@ -2476,7 +2476,6 @@ async fn thumb_handler(
         ));
     }
 
-    // Prefer medium downloadable thumb ("m", "x", "s") or cached, then try all remaining downloadable sizes
     let mut downloadable: Vec<(usize, &PhotoSize)> = thumbs
         .iter()
         .enumerate()
@@ -2717,6 +2716,25 @@ async fn ensure_media_meta(
     Ok(meta)
 }
 
+fn sanitize_content_disposition_filename(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_control() || c == '"' || c == '\\' || c == '/' || !c.is_ascii() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        "stream".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 async fn stream_url_handler(
     State(state): State<Arc<AppState>>,
     Json(req): Json<StreamUrlRequest>,
@@ -2728,11 +2746,14 @@ async fn stream_url_handler(
         .stream_engine
         .spawn_prewarm(Arc::clone(&state.pool), meta.clone());
 
+    let st = state
+        .mint_ephemeral_stream_token(meta.chat_id, meta.message_id)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, "TOKEN_MINT_FAILED", e))?;
     let port = state.bound_port.load(Ordering::Relaxed);
     let encoded_name = utf8_percent_encode(&meta.filename, FILENAME_ENCODE_SET).to_string();
     let url = format!(
-        "http://127.0.0.1:{port}/stream/{}/{}/{}/{}",
-        state.stream_token, meta.chat_id, meta.message_id, encoded_name
+        "http://127.0.0.1:{port}/stream/ephemeral/{}/{}/{}?st={}",
+        meta.chat_id, meta.message_id, encoded_name, st
     );
 
     Ok(Json(serde_json::json!({
@@ -2765,8 +2786,12 @@ async fn stream_proxy_handler(
 
     let meta = match ensure_media_meta(&state, chat_id, message_id, None).await {
         Ok(m) => m,
-        Err((status, body)) => return (status, body).into_response(),
+        Err((status, _body)) => return status.into_response(),
     };
+
+    if meta.size_bytes == 0 {
+        return StatusCode::NOT_FOUND.into_response();
+    }
 
     let range_hdr = req
         .headers()
@@ -2792,10 +2817,15 @@ async fn stream_proxy_handler(
         end.saturating_sub(start) + 1
     };
 
+    let safe_disposition_name = sanitize_content_disposition_filename(&meta.filename);
     let mut builder = Response::builder()
         .status(status_code)
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CONTENT_TYPE, meta.mime_type.as_str())
+        .header(
+            header::CONTENT_DISPOSITION,
+            format!("inline; filename=\"{safe_disposition_name}\""),
+        )
         .header(header::CONTENT_LENGTH, content_length.to_string())
         .header(header::CACHE_CONTROL, "no-store");
 
@@ -2813,11 +2843,13 @@ async fn stream_proxy_handler(
     }
 
     let page_sz = CHUNK_PAGE_SIZE as u64;
+    let is_small_probe = content_length <= page_sz * 2;
     struct StreamCursor {
         cur: u64,
         end: u64,
         page_sz: u64,
         is_first: bool,
+        is_small_probe: bool,
         state: Arc<AppState>,
         meta: MediaStreamMeta,
     }
@@ -2827,6 +2859,7 @@ async fn stream_proxy_handler(
         end,
         page_sz,
         is_first: true,
+        is_small_probe,
         state: Arc::clone(&state),
         meta,
     };
@@ -2875,7 +2908,8 @@ async fn stream_proxy_handler(
         st.cur = next_cur;
         st.is_first = false;
 
-        if next_cur <= st.end {
+        if !st.is_small_probe && next_cur <= st.end && page_offset + st.page_sz < st.meta.size_bytes
+        {
             st.state.stream_engine.spawn_lookahead(
                 Arc::clone(&st.state.pool),
                 st.meta.clone(),
@@ -3033,7 +3067,6 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         state.bound_port.store(port, Ordering::Relaxed);
 
-        // Seed stream metadata & RAM page so /stream works offline in test
         let payload = Bytes::from_static(b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ");
         state
             .stream_engine
@@ -3066,7 +3099,6 @@ mod tests {
             let _ = axum::serve(listener, router).await;
         });
 
-        // 1. Missing token -> 401
         let r_unauth = send_raw_http(
             port,
             "GET /v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
@@ -3074,7 +3106,6 @@ mod tests {
         .await;
         assert!(r_unauth.starts_with("HTTP/1.1 401"));
 
-        // 2. Valid token -> 200 with expected keys
         let r_health = send_raw_http(
             port,
             &format!(
@@ -3086,7 +3117,6 @@ mod tests {
         assert!(r_health.contains("\"disk_cache_max_mb\":64"));
         assert!(r_health.contains("\"active_accounts\":0"));
 
-        // 3. Invalid stream token -> 403
         let r_bad_stream = send_raw_http(
             port,
             "GET /stream/wrongtoken/-1001234567/42/sample.mp4 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
@@ -3094,7 +3124,6 @@ mod tests {
         .await;
         assert!(r_bad_stream.starts_with("HTTP/1.1 403"));
 
-        // 4. Valid stream token + Range bytes=10-19 -> 206 Partial Content
         let r_partial = send_raw_http(
             port,
             &format!(
@@ -3111,7 +3140,6 @@ mod tests {
             .contains("accept-ranges: bytes"));
         assert!(r_partial.ends_with("ABCDEFGHIJ"));
 
-        // 5. HEAD request -> 206 with empty body
         let r_head = send_raw_http(
             port,
             &format!(
@@ -3123,7 +3151,6 @@ mod tests {
         assert!(r_head.to_ascii_lowercase().contains("content-length: 5"));
         assert!(r_head.ends_with("\r\n\r\n"));
 
-        // 6. Out-of-bounds range -> 416
         let r_416 = send_raw_http(
             port,
             &format!(
@@ -3194,7 +3221,6 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let stream_tok = state.stream_token.clone();
 
-        // 1. Full 200 OK response (no Range header)
         let full_payload = Bytes::from_static(b"ABCDEFGHIJKLMNOPQRSTUVWXYZ012345");
         state
             .stream_engine
@@ -3221,7 +3247,6 @@ mod tests {
             full_payload.clone(),
         );
 
-        // 2. Zero-byte media
         state
             .stream_engine
             .put_media_meta(MediaStreamMeta {
@@ -3239,7 +3264,6 @@ mod tests {
             })
             .await;
 
-        // 3. Empty page -> UnexpectedEof guard
         state
             .stream_engine
             .put_media_meta(MediaStreamMeta {
@@ -3265,7 +3289,6 @@ mod tests {
             Bytes::new(),
         );
 
-        // 4. Short page (5 bytes) with Range: bytes=10-19 -> in_page_start >= len UnexpectedEof guard
         state
             .stream_engine
             .put_media_meta(MediaStreamMeta {
@@ -3316,11 +3339,9 @@ mod tests {
             ),
         )
         .await;
-        assert!(r_zero.starts_with("HTTP/1.1 200"));
-        assert!(r_zero.to_ascii_lowercase().contains("content-length: 0"));
+        assert!(r_zero.starts_with("HTTP/1.1 404"));
         assert!(r_zero.ends_with("\r\n\r\n"));
 
-        // Empty page triggers UnexpectedEof -> stream aborts cleanly without sending 32 bytes
         let r_empty_page = send_raw_http(
             port,
             &format!(
@@ -3336,7 +3357,6 @@ mod tests {
             assert!(empty_body.is_empty());
         }
 
-        // Short page with Range: bytes=10-19 triggers UnexpectedEof without panicking
         let r_short_page = send_raw_http(
             port,
             &format!(
@@ -3378,7 +3398,6 @@ mod tests {
             api_hash: "0123456789abcdef0123456789abcdef".to_string(),
         });
 
-        // Write a malformed/tampered TGS1 session file for slot 0
         let slot0_path = session_file_path(&files_dir, 0);
         std::fs::write(&slot0_path, b"TGS10123456789abtamperedciphertextandtagdata").unwrap();
 
