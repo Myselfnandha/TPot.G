@@ -147,14 +147,14 @@ class AudioTrackPrefs(
         }
     }
 
-    /** Returns the global fallback audio preference, falling back to legacy `audio_lang`. */
-    fun getGlobalPreference(): SavedAudioPreference? {
+    /**
+     * Returns the global fallback audio preference, falling back to legacy `audio_lang`
+     * (including priority chains like `"Tamil -> English -> ..."`) and finally to the
+     * default Tamil preference (`"tam"`).
+     */
+    fun getGlobalPreference(): SavedAudioPreference {
         synchronized(lock) {
-            val encoded = store.getString(KEY_GLOBAL_PREF)
-            decodeEntry(encoded)?.let { return it }
-            val legacy = store.getString(KEY_LEGACY_AUDIO_LANG)
-            val normLang = normalizeLanguage(legacy) ?: return null
-            return SavedAudioPreference(language = normLang)
+            return getGlobalPreferenceLocked()
         }
     }
 
@@ -230,12 +230,12 @@ class AudioTrackPrefs(
         }
     }
 
-    private fun getGlobalPreferenceLocked(): SavedAudioPreference? {
+    private fun getGlobalPreferenceLocked(): SavedAudioPreference {
         val encoded = store.getString(KEY_GLOBAL_PREF)
         decodeEntry(encoded)?.let { return it }
         val legacy = store.getString(KEY_LEGACY_AUDIO_LANG)
-        val normLang = normalizeLanguage(legacy) ?: return null
-        return SavedAudioPreference(language = normLang)
+        val normLang = normalizeLanguage(legacy)
+        return SavedAudioPreference(language = normLang ?: DEFAULT_PREFERRED_LANGUAGE)
     }
 
     private fun matchTrack(
@@ -364,6 +364,8 @@ class AudioTrackPrefs(
     companion object {
         const val PREFS_NAME = "tv_ui_prefs"
         const val MAX_MEDIA_ENTRIES = 200
+        const val DEFAULT_PREFERRED_LANGUAGE = "tam"
+        val DEFAULT_PREFERRED_AUDIO_CODES: List<String> = listOf("tam", "ta")
 
         private const val KEY_LEGACY_AUDIO_LANG = "audio_lang"
         private const val KEY_GLOBAL_PREF = "audio_pref_global_v1"
@@ -380,7 +382,7 @@ class AudioTrackPrefs(
         )
 
         private val LANG_DEFS = listOf(
-            LangDef("tam", "ta", setOf("ta", "tam", "tamil")),
+            LangDef("tam", "ta", setOf("ta", "tam", "tamil", "தமிழ்")),
             LangDef("eng", "en", setOf("en", "eng", "english")),
             LangDef("hin", "hi", setOf("hi", "hin", "hindi")),
             LangDef("tel", "te", setOf("te", "tel", "telugu")),
@@ -447,15 +449,29 @@ class AudioTrackPrefs(
         }
 
         /**
-         * Normalize ISO 639-1, ISO 639-2 (B/T), BCP-47 base tag (e.g. `en-US`), or display name
+         * Normalize ISO 639-1, ISO 639-2 (B/T), BCP-47 base tag (e.g. `en-US`), native/display
+         * name (e.g. `Tamil`, `தமிழ்`), or priority chain (e.g. `Tamil -> English -> ...`)
          * to canonical ISO 639-2/T lowercase code (e.g. `"tam"`, `"eng"`).
          */
         fun normalizeLanguage(raw: String?): String? {
             val clean = raw?.trim()?.lowercase(Locale.ROOT).orEmpty()
             if (isUndefinedToken(clean)) return null
+            ALIAS_TO_DEF[clean]?.let { return it.iso3 }
+            if (clean.contains("->") || clean.contains("→") || clean.contains(",") || clean.contains("/")) {
+                val first = clean.split("->", "→", ",", "/")
+                    .mapNotNull { normalizeSingleLanguage(it) }
+                    .firstOrNull()
+                if (first != null) return first
+            }
+            return normalizeSingleLanguage(clean)
+        }
+
+        private fun normalizeSingleLanguage(raw: String): String? {
+            val clean = raw.trim().lowercase(Locale.ROOT)
+            if (isUndefinedToken(clean)) return null
+            ALIAS_TO_DEF[clean]?.let { return it.iso3 }
             val base = clean.substringBefore('-').substringBefore('_').trim()
             if (isUndefinedToken(base)) return null
-            ALIAS_TO_DEF[clean]?.let { return it.iso3 }
             ALIAS_TO_DEF[base]?.let { return it.iso3 }
             // Fallback: keep short 2-3 char alphabetic ISO tags
             return if (base.length in 2..3 && base.all { it in 'a'..'z' }) base else null
@@ -463,17 +479,61 @@ class AudioTrackPrefs(
 
         /**
          * Infer a normalized language from a track title/label when the container omitted `lang`.
+         *
+         * Handles:
+         * - Native script names (e.g. `"தமிழ்"`)
+         * - Full display names (e.g. `"Track 2 - Tamil (AC3 5.1)"`, `"tamil_5.1"`)
+         * - 3-letter ISO codes (e.g. `"Tam"`, `"[TAM]"`, `"Track 2 - Tam"`)
+         * - Explicitly tagged 2-letter ISO codes (e.g. `"[TA]"`, `"(ta)"`, `"ta-IN"`, `"ta_IN"`, `"ta"`, `"Track 2 - TA"`)
          */
         fun inferLanguageFromText(text: String?): String? {
             val lower = text?.trim()?.lowercase(Locale.ROOT).orEmpty()
             if (lower.isEmpty()) return null
+
+            // 1. Native-script / non-ASCII aliases (e.g. "தமிழ்")
             for (def in LANG_DEFS) {
                 for (alias in def.aliases) {
-                    if (alias.length >= 4 && Regex("""\b${Regex.escape(alias)}\b""").containsMatchIn(lower)) {
+                    if (alias.any { it.code > 127 } && lower.contains(alias)) {
                         return def.iso3
                     }
                 }
             }
+
+            // 2. Full display name aliases (length >= 4), allowing underscores/brackets as boundaries
+            for (def in LANG_DEFS) {
+                for (alias in def.aliases) {
+                    if (alias.length >= 4 && alias.all { it.code <= 127 } &&
+                        Regex("""(?:^|[^a-z])${Regex.escape(alias)}(?:$|[^a-z])""").containsMatchIn(lower)
+                    ) {
+                        return def.iso3
+                    }
+                }
+            }
+
+            // 3. 3-letter ISO codes (e.g. "tam", "[TAM]", "Track 2 - Tam (AC3 5.1)")
+            for (def in LANG_DEFS) {
+                for (alias in def.aliases) {
+                    if (alias.length == 3 &&
+                        Regex("""(?:^|[^a-z])${Regex.escape(alias)}(?:$|[^a-z])""").containsMatchIn(lower)
+                    ) {
+                        return def.iso3
+                    }
+                }
+            }
+
+            // 4. 2-letter ISO codes only when explicitly tagged/delimited (avoids matching "or", "as", "id")
+            for (def in LANG_DEFS) {
+                val code = def.iso1
+                if (lower == code) return def.iso3
+                val esc = Regex.escape(code)
+                val taggedRegex = Regex(
+                    """(?:\[$esc\]|\($esc\)|(?:^|[^a-z])$esc[-_][a-z]{2}(?:$|[^a-z])|(?:[-|·/:]\s*)$esc(?:$|[^a-z]))"""
+                )
+                if (taggedRegex.containsMatchIn(lower)) {
+                    return def.iso3
+                }
+            }
+
             return null
         }
 

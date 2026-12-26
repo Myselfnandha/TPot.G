@@ -76,6 +76,7 @@ pub struct StreamEngine {
 }
 
 const MAX_FETCH_ATTEMPTS: usize = 3;
+const LOOKAHEAD_PAGES: usize = 6;
 const DC_DISCONNECT_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(5);
 const MTPROTO_RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
@@ -258,7 +259,7 @@ impl StreamEngine {
             per_account_limit: per_account_limit.max(1),
             account_semaphores: RwLock::new(HashMap::new()),
             express_semaphores: RwLock::new(HashMap::new()),
-            prefetch_semaphore: Arc::new(Semaphore::new(4)),
+            prefetch_semaphore: Arc::new(Semaphore::new(LOOKAHEAD_PAGES)),
             prefetch_gen_tx,
             prefetch_target: std::sync::Mutex::new(None),
             slot_rr: AtomicUsize::new(0),
@@ -295,7 +296,7 @@ impl StreamEngine {
                     c != chat_id
                         || m != message_id
                         || next_page_offset < last_off
-                        || next_page_offset > last_off + page_sz * 4
+                        || next_page_offset > last_off + page_sz * LOOKAHEAD_PAGES as i64
                 }
                 None => false,
             };
@@ -1168,7 +1169,7 @@ impl StreamEngine {
         let gen =
             self.advance_prefetch_gen_for_target(meta.chat_id, meta.message_id, next_page_offset);
         let page_sz = CHUNK_PAGE_SIZE as i64;
-        for step in 0..4i64 {
+        for step in 0..LOOKAHEAD_PAGES as i64 {
             let off = next_page_offset + step * page_sz;
             if off < 0 || (off as u64) >= meta.size_bytes {
                 break;

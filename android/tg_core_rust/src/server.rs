@@ -2845,6 +2845,17 @@ async fn stream_proxy_handler(
 
     let page_sz = CHUNK_PAGE_SIZE as u64;
     let is_small_probe = content_length <= page_sz * 2;
+    if !is_small_probe {
+        let start_page = start - (start % page_sz);
+        let next_page = start_page + page_sz;
+        if next_page <= end && next_page < meta.size_bytes {
+            state.stream_engine.spawn_lookahead(
+                Arc::clone(&state.pool),
+                meta.clone(),
+                next_page as i64,
+            );
+        }
+    }
     struct StreamCursor {
         cur: u64,
         end: u64,
@@ -2906,7 +2917,6 @@ async fn stream_proxy_handler(
 
         let slice = page_bytes.slice(in_page_start..in_page_end);
         let next_cur = slice_end_abs + 1;
-        let was_first = st.is_first;
         st.cur = next_cur;
         st.is_first = false;
 
@@ -2918,18 +2928,6 @@ async fn stream_proxy_handler(
                     st.meta.clone(),
                     next_page as i64,
                 );
-            }
-            // Pre-warm one extra page on the initial streaming read so legacy TV players
-            // (e.g., Homwee MMP / Stagefright) start smoothly without stalling between pages.
-            if was_first {
-                let second_page = next_page + st.page_sz;
-                if second_page < st.meta.size_bytes {
-                    st.state.stream_engine.spawn_lookahead(
-                        Arc::clone(&st.state.pool),
-                        st.meta.clone(),
-                        second_page as i64,
-                    );
-                }
             }
         }
 

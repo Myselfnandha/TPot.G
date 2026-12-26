@@ -87,6 +87,7 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
 
     private var controlsVisible = true
     private var isSeekBarTracking = false
+    private var isBuffering = false
     private var hasAttemptedFallback = false
     private var activeDialog: PickerDialog? = null
     private val seekAccumulator = SeekAccumulator(debounceMs = SEEK_DEBOUNCE_MS)
@@ -290,6 +291,7 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
                 val targetScale = if (hasFocus) 1.04f else 1.0f
                 v.translationZ = if (hasFocus) 4f else 0f
                 v.animate().scaleX(targetScale).scaleY(targetScale).setDuration(120L).start()
+                if (hasFocus) resetAutoHide()
             }
         }
 
@@ -306,13 +308,17 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
         btnSpeed.setOnClickListener { showSpeedPicker() }
         btnAspect.setOnClickListener { showAspectPicker() }
         btnSubStyle.setOnClickListener { showSubtitleStyleMenu() }
-        btnEngineSwitch.setOnClickListener { toggleEngineManually() }
+        btnEngineSwitch.setOnClickListener {
+            toggleEngineManually()
+            resetAutoHide()
+        }
         btnExternal.setOnClickListener {
             saveResumePosition()
             engine?.pause()
             if (!launchExternalPlayer()) {
                 showToast("No external video player installed")
             }
+            resetAutoHide()
         }
 
         findViewById<TextView>(R.id.btn_error_retry).setOnClickListener {
@@ -419,6 +425,8 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
 
     private fun startEngine(engineType: String, resumePosMs: Long) {
         releaseEngine()
+        isBuffering = true
+        handler.removeCallbacks(hideControlsRunnable)
         loadingContainer.visibility = View.VISIBLE
         loadingText.text = if (engineType == CredentialStore.TV_ENGINE_LIBMPV) {
             "Starting libmpv…"
@@ -459,6 +467,7 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
         handler.removeCallbacks(flushSeekRunnable)
         seekAccumulator.cancel()
         seekRepeatSeen = false
+        isBuffering = false
         engine?.listener = null
         engine?.release()
         engine = null
@@ -466,19 +475,25 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
 
     override fun onStateChanged(state: PlaybackState) {
         when (state) {
-            PlaybackState.IDLE -> Unit
+            PlaybackState.IDLE -> {
+                isBuffering = false
+            }
             PlaybackState.BUFFERING -> {
+                isBuffering = true
+                handler.removeCallbacks(hideControlsRunnable)
                 if (errorContainer.visibility != View.VISIBLE) {
                     loadingContainer.visibility = View.VISIBLE
                 }
             }
             PlaybackState.READY -> {
+                isBuffering = false
                 loadingContainer.visibility = View.GONE
                 errorContainer.visibility = View.GONE
                 updatePlayPauseLabel()
                 resetAutoHide()
             }
             PlaybackState.ENDED -> {
+                isBuffering = false
                 loadingContainer.visibility = View.GONE
                 clearSavedResumePosition(mediaId)
                 updatePlayPauseLabel()
@@ -486,6 +501,7 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
                 showToast("Playback finished")
             }
             PlaybackState.ERROR -> {
+                isBuffering = false
                 loadingContainer.visibility = View.GONE
             }
         }
@@ -939,7 +955,7 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
     }
 
     private fun hideControls(force: Boolean = false) {
-        if (isSeekBarTracking || activeDialog != null || (!force && engine?.isPlaying() != true)) return
+        if (isSeekBarTracking || activeDialog != null || (!force && (isBuffering || seekAccumulator.hasPending() || engine?.isPlaying() != true))) return
         controlsVisible = false
         topBar.animate().alpha(0f).setDuration(180L).withEndAction {
             if (!controlsVisible) topBar.visibility = View.GONE
@@ -951,7 +967,7 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
 
     private fun resetAutoHide() {
         handler.removeCallbacks(hideControlsRunnable)
-        if (controlsVisible && !isSeekBarTracking && activeDialog == null && engine?.isPlaying() == true) {
+        if (controlsVisible && !isSeekBarTracking && !seekAccumulator.hasPending() && !isBuffering && activeDialog == null && engine?.isPlaying() == true) {
             handler.postDelayed(hideControlsRunnable, AUTO_HIDE_DELAY_MS)
         }
     }
@@ -1219,7 +1235,7 @@ class MpvNovaPlayerActivity : AppCompatActivity(), PlayerEngineListener {
         private const val KEY_SUB_COLOR = "subtitle_color"
         private const val KEY_SUB_BG = "subtitle_bg"
 
-        private const val AUTO_HIDE_DELAY_MS = 4000L
+        private const val AUTO_HIDE_DELAY_MS = 6_000L
         private const val SEEK_STEP_SHORT_MS = 10_000L
         private const val SEEK_STEP_LONG_MS = 30_000L
         private const val SEEK_DEBOUNCE_MS = 260L
