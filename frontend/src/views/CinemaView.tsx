@@ -3,6 +3,7 @@ import { useApp } from '@/context/AppContext';
 import type { CinemaVideo, ContinueWatchingItem, LibraryShowSummary, LibraryStatus, TrackedSeriesRule } from '@/types';
 import { api, toContextualError } from '@/services/api';
 import { socketService } from '@/services/socket';
+import { cancelPendingPrewarm, schedulePrewarm } from '@/services/prewarm';
 import { cleanFileName, formatBytes, formatDuration, parseMediaInfo } from '@/lib/formatters';
 import { safeCopyToClipboard, readStorage, writeStorage, readJsonStorage, writeJsonStorage } from '@/lib/clipboard';
 import { scrollRightSideToTop } from '@/lib/scrollUtils';
@@ -144,7 +145,7 @@ function getDateGroupInfo(dateVal?: number | string): { key: string; label: stri
   };
 }
 
-const CINEMA_PANEL_CHROME_X = 14; // border-x (2px) + p-1.5 (12px)
+const CINEMA_PANEL_CHROME_X = 14;
 
 const CINEMA_GRID_LAYOUT_SPEC = {
   fit: { minCardWidth: 185, gap: 10 },
@@ -278,7 +279,6 @@ function packDateGroupsIntoRows<T extends { key: string; videos: CinemaVideo[] }
     while (offset < total) {
       const needed = total - offset;
 
-      // Skip a trailing 1-grid gap when more than 1 grid is needed
       if (remaining === 1 && needed > 1) {
         flushRow();
       }
@@ -304,8 +304,6 @@ function packDateGroupsIntoRows<T extends { key: string; videos: CinemaVideo[] }
 
   flushRow();
 
-  // Merge consecutive solo rows belonging to the same date group into one unified multi-row container
-  // so long dates (e.g., 30 items Today) render one container header instead of repeating per row.
   const mergedRows: CinemaDateRow<T>[] = [];
   for (const row of rows) {
     const prevRow = mergedRows[mergedRows.length - 1];
@@ -567,6 +565,7 @@ export const CinemaView: React.FC = () => {
   });
   const isAllVideosTab = filter === 'all';
   const isExperimentalCategory = libraryMode === 'new' && (filter === 'movies' || filter === 'series');
+  // keep legacy "all videos" view scoped to the selected chat even when library mode is on
   const effectiveScope: 'all' | 'chat' = isExperimentalCategory ? scope : 'chat';
   const [libraryStatus, setLibraryStatus] = useState<LibraryStatus | null>(null);
   const [triggeringScan, setTriggeringScan] = useState(false);
@@ -705,7 +704,6 @@ export const CinemaView: React.FC = () => {
     };
   }, []);
 
-  // Web Series Draft States
   const [seriesSortMode, setSeriesSortMode] = useState<SeriesSortOption>(initialCinemaState.seriesSortMode);
   const [episodeSortMode, setEpisodeSortMode] = useState<EpisodeSortOption>(initialCinemaState.episodeSortMode);
   const [activeSeasons, setActiveSeasons] = useState<Record<string, number>>({});
@@ -713,7 +711,6 @@ export const CinemaView: React.FC = () => {
   const [seriesViewStyle, setSeriesViewStyle] = useState<'split' | 'grouped'>(initialCinemaState.seriesViewStyle);
   const [selectedShowId, setSelectedShowId] = useState<string>('');
 
-  // Upcoming Series Watcher Modal State
   const [trackedRules, setTrackedRules] = useState<TrackedSeriesRule[]>([]);
   const [trackModalOpen, setTrackModalOpen] = useState(false);
   const [trackSaving, setTrackSaving] = useState(false);
@@ -778,7 +775,6 @@ export const CinemaView: React.FC = () => {
     for (const season of show.seasons || []) {
       for (const ep of season.episodes || []) {
         let epMax = ep.episodeNumber || 1;
-        // Handle multi-episode bundles like "S02 EP 77 80 COMBINED"
         const rangeMatch = (ep.video.filename || '').match(/\b(?:e|ep|episode)\s*\d{1,4}\s*(?:-|to|\s)\s*(\d{1,4})\b/i);
         if (rangeMatch) {
           const endCand = parseInt(rangeMatch[1], 10);
@@ -842,7 +838,6 @@ export const CinemaView: React.FC = () => {
     }
   };
 
-  // Movie Draft States
   const [movieSortMode, setMovieSortMode] = useState<MovieSortOption>(initialCinemaState.movieSortMode);
   const [movieCollectionType, setMovieCollectionType] = useState<'franchise' | 'year'>(
     initialCinemaState.movieCollectionType,
@@ -896,7 +891,6 @@ export const CinemaView: React.FC = () => {
     [gridContainerWidth, viewMode],
   );
 
-  // Centered Draggable Filter Navigation State
   const navDragRef = useRef<HTMLDivElement>(null);
   const [isNavDragging, setIsNavDragging] = useState(false);
   const navDragState = useRef({
@@ -1109,7 +1103,6 @@ export const CinemaView: React.FC = () => {
       }
     }
   }, [addToast]);
-
 
   const loadContinueWatching = async () => {
     try {
@@ -1423,7 +1416,6 @@ export const CinemaView: React.FC = () => {
     });
   };
 
-
   const handleCopyStreamLink = async (video: CinemaVideo) => {
     const url = await api.buildMediaAccessUrl(
       'stream',
@@ -1445,6 +1437,7 @@ export const CinemaView: React.FC = () => {
     const key = `${video.chat_id}_${video.message_id}`;
     if (launchingVlcId === key) return;
     setLaunchingVlcId(key);
+    schedulePrewarm(video.chat_id, video.message_id, 'critical');
 
     const scheduleClearVlc = () => {
       if (vlcTimerRef.current) clearTimeout(vlcTimerRef.current);
@@ -1634,7 +1627,6 @@ export const CinemaView: React.FC = () => {
     }
   };
 
-  // Web Series Season Binge Action
   const handleBingeSeason = async (showTitle: string, season: WebSeriesSeason) => {
     if (!season.episodes.length) return;
     const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
@@ -1667,7 +1659,6 @@ export const CinemaView: React.FC = () => {
     }
   };
 
-  // Web Series Season M3U Export Action
   const handleDownloadSeasonM3u = async (showTitle: string, season: WebSeriesSeason) => {
     if (!season.episodes.length) return;
     const bestEpisodes = pickBestEpisodesPerNumber(season.episodes);
@@ -1678,7 +1669,6 @@ export const CinemaView: React.FC = () => {
     );
   };
 
-  // Toggle selection of all episodes in a season
   const handleSelectSeason = (season: WebSeriesSeason) => {
     const epIds = season.episodes.map((e) => e.video.message_id);
     const allSelected = epIds.length > 0 && epIds.every((id) => selectedIds.has(id));
@@ -1700,7 +1690,6 @@ export const CinemaView: React.FC = () => {
     }));
   };
 
-  // Movie Collection Binge Action
   const handleBingeMovieCollection = async (collection: MovieCollectionDraft) => {
     if (!collection.movies.length) return;
     const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
@@ -1732,7 +1721,6 @@ export const CinemaView: React.FC = () => {
     }
   };
 
-  // Movie Collection M3U Export Action
   const handleDownloadMovieCollectionM3u = async (collection: MovieCollectionDraft) => {
     if (!collection.movies.length) return;
     await exportVideosAsM3u(
@@ -1742,7 +1730,6 @@ export const CinemaView: React.FC = () => {
     );
   };
 
-  // Toggle selection of all movies in a collection
   const handleSelectMovieCollection = (collection: MovieCollectionDraft) => {
     const movieIds = collection.movies.map((m) => m.video.message_id);
     const allSelected = movieIds.length > 0 && movieIds.every((id) => selectedIds.has(id));
@@ -1757,7 +1744,6 @@ export const CinemaView: React.FC = () => {
     });
   };
 
-  // Draggable Filter Navigation Mouse Handlers
   const handleNavMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     const el = navDragRef.current;
     if (!el) return;
@@ -1793,7 +1779,6 @@ export const CinemaView: React.FC = () => {
 
   const scopeChatTitle = effectiveScope === 'all' ? undefined : selectedChat?.name;
 
-  // Automatic Movies Drafting & Grouping by Franchise or Release Year
   const {
     franchises: movieFranchises,
     yearCollections: movieYearCollections,
@@ -1816,7 +1801,6 @@ export const CinemaView: React.FC = () => {
     return activeMovieCollections.find((c) => c.id === selectedMovieCollectionId) || activeMovieCollections[0];
   }, [activeMovieCollections, selectedMovieCollectionId]);
 
-  // Automatic Web Series Drafting & Grouping by Season
   const { drafts: webSeriesDrafts } = useMemo(() => {
     return draftWebSeriesBySeason(videos, {
       seriesSortBy: seriesSortMode,
@@ -1829,6 +1813,23 @@ export const CinemaView: React.FC = () => {
     if (!webSeriesDrafts.length) return null;
     return webSeriesDrafts.find((d) => d.id === selectedShowId) || webSeriesDrafts[0];
   }, [webSeriesDrafts, selectedShowId]);
+
+  useEffect(() => {
+    if (filter !== 'movies' || !activeSelectedMovieCollection?.movies?.length) return;
+    const leadMovie = activeSelectedMovieCollection.movies[0]?.video;
+    if (leadMovie?.chat_id !== undefined && leadMovie?.message_id) {
+      schedulePrewarm(leadMovie.chat_id, leadMovie.message_id, 'medium');
+    }
+  }, [filter, activeSelectedMovieCollection]);
+
+  useEffect(() => {
+    if (filter !== 'series' || !activeSelectedShow?.seasons?.length) return;
+    const firstSeason = activeSelectedShow.seasons[0];
+    const leadEp = firstSeason?.episodes?.[0]?.video;
+    if (leadEp?.chat_id !== undefined && leadEp?.message_id) {
+      schedulePrewarm(leadEp.chat_id, leadEp.message_id, 'medium');
+    }
+  }, [filter, activeSelectedShow]);
 
   const isMoviesSplitActive =
     filter === 'movies' && (!loading || videos.length > 0) && activeMovieCollections.length > 0;
@@ -1849,7 +1850,6 @@ export const CinemaView: React.FC = () => {
     [videos, deferredSearch, filter, sortBy, selectedChatName],
   );
 
-  // Infinite timeline grouping differentiated by date with break lines
   const dateGroups = useMemo(
     () => groupCinemaVideosByDate(filteredVideos),
     [filteredVideos],
@@ -2010,6 +2010,7 @@ export const CinemaView: React.FC = () => {
   }, [handlePlayInVlc]);
 
   const handleStartPlay = useCallback((v: CinemaVideo, forceBrowser: boolean = false) => {
+    schedulePrewarm(v.chat_id, v.message_id, 'critical');
     const playerPref = readStorage('tg_player_pref', 'vlc');
     if (playerPref === 'vlc' && !forceBrowser && !previewVideo) {
       void handlePlayInVlcRef.current(v);
@@ -2080,22 +2081,19 @@ export const CinemaView: React.FC = () => {
 
   useEffect(() => {
     if (nextPrewarmChatId === null || nextPrewarmMsgId === null) return;
-    const controller = new AbortController();
-    api.prewarmMedia(nextPrewarmChatId, nextPrewarmMsgId, { signal: controller.signal }).catch(() => { });
+    schedulePrewarm(nextPrewarmChatId, nextPrewarmMsgId, 'high');
     return () => {
-      controller.abort();
+      cancelPendingPrewarm();
     };
   }, [nextPrewarmChatId, nextPrewarmMsgId]);
 
   return (
     <div id="cinema-view-container" className="w-full h-full p-2 sm:p-2.5 flex flex-col gap-2 min-h-0 overflow-hidden animate-in fade-in duration-300">
-      {/* Top Header & Archive Controls (Single consolidated bar on xl+ screens) */}
       <div
         inert={isMobileDrawerActive ? true : undefined}
         aria-hidden={isMobileDrawerActive ? true : undefined}
         className="shrink-0 px-2.5 py-1.5 rounded-xl border border-border/60 bg-card/90 shadow-xs flex flex-wrap 2xl:flex-nowrap items-center justify-between gap-2 relative min-h-[38px]"
       >
-        {/* Left: Permanent Chat Dock Toggle + Cinema Catalog Badge + Active Channel Pill */}
         <div className="flex items-center gap-1.5 min-w-0 shrink-0">
           <button
             type="button"
@@ -2132,7 +2130,6 @@ export const CinemaView: React.FC = () => {
             </div>
           </div>
 
-          {/* Experimental Method Switcher: Old Method (default) vs New Method (Movies / Web Series only) */}
           {(filter === 'movies' || filter === 'series') && (
             <div
               role="group"
@@ -2214,7 +2211,6 @@ export const CinemaView: React.FC = () => {
           </button>
         </div>
 
-        {/* Center: Category Filter Tabs + Sort + Search + Sync */}
         <div className="flex flex-wrap sm:flex-nowrap items-center justify-center gap-1.5 min-w-0 xl:mx-auto">
           <div
             ref={navDragRef}
@@ -2401,7 +2397,6 @@ export const CinemaView: React.FC = () => {
           })()}
         </div>
 
-        {/* Right: Bulk Selection Actions + Selection Mode Toggle + View Mode Switcher */}
         <div className="flex items-center gap-1.5 flex-wrap shrink-0 ml-auto justify-end">
           {selectedIds.size > 0 && (
             <div
@@ -2542,9 +2537,7 @@ export const CinemaView: React.FC = () => {
         </div>
       </div>
 
-      {/* Main Layout Area: Docked Left Channels, Center Scrolling Files Catalog, Docked Right Continue Watching */}
       <div className="flex-1 min-h-0 flex flex-row gap-2 sm:gap-2.5 items-stretch w-full overflow-hidden relative">
-        {/* Left Side Docked Telegram Chat Picker (toggled via permanent upper-left button) */}
         {isChannelDockOpen && (
           <DockedChannelPicker
             selectedChat={selectedChat}
@@ -2556,7 +2549,6 @@ export const CinemaView: React.FC = () => {
           />
         )}
 
-        {/* Video Catalog (Expands to full remaining width; ONLY container that scrolls!) */}
         <div
           ref={catalogScrollRef}
           id="cinema-files-catalog"
@@ -2591,10 +2583,8 @@ export const CinemaView: React.FC = () => {
             </div>
           )}
 
-          {/* Dedicated Movies Showcase (active when filter === 'movies') */}
           {filter === 'movies' && (!loading || videos.length > 0) && (
             <div className="space-y-4 lg:space-y-2.5 lg:flex-1 lg:min-h-0 lg:flex lg:flex-col">
-              {/* Movies Toolbar */}
               <div className="shrink-0 px-3 py-2 rounded-2xl border border-border/70 bg-card/90 flex flex-col md:flex-row items-start md:items-center justify-between gap-2 shadow-xs">
                 <div className="flex items-center gap-2 min-w-0">
                   <div className="w-7 h-7 rounded-lg bg-primary/15 text-primary flex items-center justify-center shrink-0 shadow-inner">
@@ -2643,7 +2633,6 @@ export const CinemaView: React.FC = () => {
                     </button>
                   </div>
 
-                  {/* Movie Sort Mode */}
                   <div className="flex items-center gap-1.5 px-2.5 h-7.5 rounded-lg border border-border bg-background text-xs shrink-0 whitespace-nowrap">
                     <ArrowDownUp className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
                     <span className="text-muted-foreground font-medium">Sort:</span>
@@ -2666,7 +2655,6 @@ export const CinemaView: React.FC = () => {
                 </div>
               </div>
 
-              {/* Split View for Movies (Default & Exclusive Layout) */}
               {activeMovieCollections.length === 0 ? (
                 <div className="p-12 text-center rounded-2xl border border-dashed border-border/80 bg-card/20 flex flex-col items-center justify-center gap-2">
                   <Film className="w-10 h-10 text-muted-foreground/40 mb-1" />
@@ -2711,7 +2699,6 @@ export const CinemaView: React.FC = () => {
 
                       return (
                         <>
-                          {/* Collection Header & Quick Actions */}
                           <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pb-3 border-b border-border/40">
                             <div className="flex items-center gap-3">
                               <div className="w-12 h-12 rounded-xl overflow-hidden bg-zinc-950 border border-border/60 shrink-0 flex items-center justify-center">
@@ -2750,7 +2737,6 @@ export const CinemaView: React.FC = () => {
                               </div>
                             </div>
 
-                            {/* Action Buttons for Collection */}
                             <div className="flex items-center gap-2 flex-wrap">
                               <Button
                                 size="sm"
@@ -2785,7 +2771,6 @@ export const CinemaView: React.FC = () => {
                             </div>
                           </div>
 
-                          {/* Movie Cards Grid */}
                           <MediaCardGrid className={`${uniformGridClass} pt-1`}>
                             {activeSelectedMovieCollection.movies.map((item) => {
                               const movieVideo = item.video;
@@ -2903,10 +2888,8 @@ export const CinemaView: React.FC = () => {
             </div>
           )}
 
-          {/* Dedicated Web Series by Season Showcase (active when filter === 'series') */}
           {filter === 'series' && webSeriesDrafts.length > 0 && (
             <div className={`space-y-4 ${seriesViewStyle === 'split' ? 'lg:space-y-2.5 lg:flex-1 lg:min-h-0 lg:flex lg:flex-col' : ''}`}>
-              {/* Web Series Toolbar */}
               <div className="shrink-0 px-3 py-2 rounded-2xl border border-border/70 bg-card/90 flex flex-col md:flex-row items-start md:items-center justify-between gap-2 shadow-xs">
                 <div className="flex items-center gap-2 min-w-0">
                   <div className="w-7 h-7 rounded-lg bg-primary/15 text-primary flex items-center justify-center shrink-0 shadow-inner">
@@ -2931,7 +2914,6 @@ export const CinemaView: React.FC = () => {
                 </div>
 
                 <div className="flex items-center gap-2 flex-wrap xl:flex-nowrap shrink-0">
-                  {/* Series Sort Order */}
                   <div className="flex items-center gap-1.5 px-2.5 h-7.5 rounded-lg border border-border bg-background text-xs shrink-0 whitespace-nowrap">
                     <ArrowDownUp className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
                     <span className="text-muted-foreground font-medium">Show:</span>
@@ -2948,7 +2930,6 @@ export const CinemaView: React.FC = () => {
                     />
                   </div>
 
-                  {/* Episode Sort Order within Seasons */}
                   <div className="flex items-center gap-1.5 px-2.5 h-7.5 rounded-lg border border-border bg-background text-xs shrink-0 whitespace-nowrap">
                     <SlidersHorizontal className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
                     <span className="text-muted-foreground font-medium">Episodes:</span>
@@ -2965,7 +2946,6 @@ export const CinemaView: React.FC = () => {
                     />
                   </div>
 
-                  {/* View Style Toggle: Split vs Grouped vs Flat */}
                   <div className="flex items-center p-0.5 rounded-lg border border-border bg-background text-xs shrink-0">
                     <button
                       type="button"
@@ -2991,7 +2971,6 @@ export const CinemaView: React.FC = () => {
                 </div>
               </div>
 
-              {/* Split View (Shows List on Left, Seasons & Episodes on Right) */}
               {seriesViewStyle === 'split' && (
                 webSeriesDrafts.length === 0 ? (
                   <div className="p-12 text-center rounded-2xl border border-dashed border-border/80 bg-card/20 flex flex-col items-center justify-center gap-2">
@@ -3063,7 +3042,6 @@ export const CinemaView: React.FC = () => {
 
                         return (
                           <>
-                            {/* Show Header & Quick Actions */}
                             <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pb-3 border-b border-border/40">
                               <div className="flex items-center gap-3">
                                 <div className="w-12 h-12 rounded-xl overflow-hidden bg-zinc-950 border border-border/60 shrink-0 flex items-center justify-center">
@@ -3094,7 +3072,6 @@ export const CinemaView: React.FC = () => {
                                 </div>
                               </div>
 
-                              {/* Action Buttons for Active Season */}
                               {currentSeason && (
                                 <div className="flex items-center gap-2 flex-wrap">
                                   <Button
@@ -3144,7 +3121,6 @@ export const CinemaView: React.FC = () => {
                               )}
                             </div>
 
-                            {/* Season Selector Tabs */}
                             {activeSelectedShow.seasons.length > 0 && (
                               <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
                                 {activeSelectedShow.seasons.map((season) => {
@@ -3172,7 +3148,6 @@ export const CinemaView: React.FC = () => {
                               </div>
                             )}
 
-                            {/* Episodes Grid in Right Pane */}
                             {currentSeason && (
                               <MediaCardGrid className={`${uniformGridClass} pt-1`}>
                                 {currentSeason.episodes.map((ep) => {
@@ -3276,7 +3251,6 @@ export const CinemaView: React.FC = () => {
                 )
               )}
 
-              {/* Web Series Draft Cards (Stacked Bundles view) */}
               {seriesViewStyle === 'grouped' && (
                 webSeriesDrafts.length === 0 ? (
                   <div className="p-12 text-center rounded-2xl border border-dashed border-border/80 bg-card/20 flex flex-col items-center justify-center gap-2">
@@ -3300,10 +3274,8 @@ export const CinemaView: React.FC = () => {
                           style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 300px' }}
                           className="rounded-2xl border border-border/80 bg-card/95 overflow-hidden shadow-xs hover:border-primary/40 transition-colors duration-150 ease-out p-4 space-y-3.5"
                         >
-                          {/* Show Header */}
                           <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-3">
                             <div className="flex items-center gap-3 min-w-0">
-                              {/* Poster / Thumbnail Lead */}
                               <div className="relative w-14 h-14 rounded-xl overflow-hidden bg-zinc-950 border border-border/60 shrink-0 shadow-sm flex items-center justify-center">
                                 {draft.leadThumbUrl ? (
                                   <img
@@ -3346,7 +3318,6 @@ export const CinemaView: React.FC = () => {
                               </div>
                             </div>
 
-                            {/* Show & Season Action Buttons */}
                             {activeSeason && (
                               <div className="flex items-center gap-2 flex-wrap">
                                 <Button
@@ -3395,7 +3366,6 @@ export const CinemaView: React.FC = () => {
                             )}
                           </div>
 
-                          {/* Season Tabs Selector */}
                           {draft.seasons.length > 0 && (
                             <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none pt-1 border-t border-border/40">
                               {draft.seasons.map((season) => {
@@ -3423,10 +3393,8 @@ export const CinemaView: React.FC = () => {
                             </div>
                           )}
 
-                          {/* Expandable Episode Drawer */}
                           {isExpanded && activeSeason && (
                             <div className="pt-2">
-                              {/* Horizontal Episode Track */}
                               <div className="flex items-stretch gap-3 overflow-x-auto pb-3 scrollbar-thin scroll-smooth">
                                 {activeSeason.episodes.map((ep) => {
                                   const epVideo = ep.video;
@@ -3448,9 +3416,7 @@ export const CinemaView: React.FC = () => {
                                             : 'border-border/60 hover:border-primary/40'
                                         }`}
                                     >
-                                      {/* Episode Thumbnail Frame */}
                                       <div className="relative aspect-video rounded-lg overflow-hidden bg-zinc-950 flex items-center justify-center">
-                                        {/* Fallback */}
                                         <div className="absolute inset-0 flex items-center justify-center bg-zinc-900 pointer-events-none z-0">
                                           <Film className="w-6 h-6 text-zinc-600" />
                                         </div>
@@ -3477,7 +3443,6 @@ export const CinemaView: React.FC = () => {
                                           </div>
                                         )}
 
-                                        {/* Badges Overlay */}
                                         <div className="absolute top-1.5 left-1.5 z-10 flex items-center gap-1">
                                           <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase bg-primary text-primary-foreground shadow-xs">
                                             {ep.episodeLabel}
@@ -3490,7 +3455,6 @@ export const CinemaView: React.FC = () => {
                                           </span>
                                         </div>
 
-                                        {/* Play Hover Overlay */}
                                         <div
                                           className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center z-20 pointer-events-none"
                                         >
@@ -3509,7 +3473,6 @@ export const CinemaView: React.FC = () => {
                                         </div>
                                       </div>
 
-                                      {/* Episode Info */}
                                       <div className="pt-2 space-y-1.5 flex-1 flex flex-col justify-between">
                                         <div>
                                           <div className="flex items-center justify-between gap-1.5">
@@ -3534,7 +3497,6 @@ export const CinemaView: React.FC = () => {
                                           {renderAllChatsBadges(epVideo, scope)}
                                         </div>
 
-                                        {/* Episode Actions */}
                                         <div className="flex items-center gap-1.5 pt-1.5 border-t border-border/40">
                                           <Button
                                             size="sm"
@@ -3592,7 +3554,6 @@ export const CinemaView: React.FC = () => {
             </div>
           )}
 
-          {/* Videos Grid / Table Content (Shown when in all, hd, or flat mode for series/movies) */}
           {((filter !== 'series' && filter !== 'movies') || (filter === 'series' && webSeriesDrafts.length === 0)) && (
             <>
               {loading && videos.length === 0 ? (
@@ -3686,7 +3647,6 @@ export const CinemaView: React.FC = () => {
                               style={{ ...panelStyle, contain: 'layout style' }}
                               className="cinema-date-panel rounded-2xl border border-border/60 bg-card/90 overflow-hidden shadow-xs flex flex-col"
                             >
-                              {/* Date Container Header (matching h-10 bar for continuation panels so row cards align) */}
                               <div
                                 data-date-marker={!isContinuation ? group.key : undefined}
                                 data-date-continuation-header={isContinuation ? 'true' : undefined}
@@ -3755,7 +3715,6 @@ export const CinemaView: React.FC = () => {
                                 )}
                               </div>
 
-                              {/* Cards Grid Inside Date Container */}
                               <div className="p-1.5 grid items-stretch flex-1" style={innerGridStyle}>
                                 {chunkVideos.map((video) => {
                                   const media = visibleMediaInfoMap.get(`${video.chat_id}_${video.message_id}`) || parseMediaInfo(video.filename);
@@ -3793,6 +3752,7 @@ export const CinemaView: React.FC = () => {
                                       selected={isSelected}
                                       selectionMode={isSelectionMode}
                                       dataDateGroup={group.key}
+                                      onHoverPrepare={() => schedulePrewarm(video.chat_id, video.message_id, 'medium')}
                                       role={isSelectionMode ? 'checkbox' : undefined}
                                       ariaChecked={isSelectionMode ? isSelected : undefined}
                                       onClickCapture={handleCardSelectCapture(video.message_id)}
@@ -3983,7 +3943,6 @@ export const CinemaView: React.FC = () => {
                   })}
                 </div>
               ) : (
-                /* Files Explorer Table View */
                 <div className="rounded-2xl border border-border/70 bg-card/90 overflow-hidden shadow-xs">
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-xs">
@@ -4015,7 +3974,6 @@ export const CinemaView: React.FC = () => {
                           const groupSelected = group.videos.length > 0 && group.videos.every((v) => selectedIds.has(v.message_id));
                           return (
                             <React.Fragment key={`date-group-table-${group.key}`}>
-                              {/* Date Break Line in Table */}
                               <tr className="bg-muted/15 select-none hover:bg-muted/15">
                                 <td colSpan={7} className="py-1.5 px-3">
                                   <div className="flex items-center justify-start sm:justify-center gap-2">
@@ -4047,7 +4005,6 @@ export const CinemaView: React.FC = () => {
                                 </td>
                               </tr>
 
-                              {/* Infinite Video Rows for this Date */}
                               {group.videos.map((video) => {
                                 const media = visibleMediaInfoMap.get(`${video.chat_id}_${video.message_id}`) || parseMediaInfo(video.filename);
                                 const isSelected = selectedIds.has(video.message_id);
@@ -4233,7 +4190,6 @@ export const CinemaView: React.FC = () => {
                 </div>
               )}
 
-              {/* Infinite Timeline Archive Summary */}
               {filteredVideos.length > 0 && (
                 <div className="flex flex-col sm:flex-row items-center justify-between gap-4 p-4 rounded-2xl border border-border/60 bg-card/85 shadow-xs select-none">
                   <div className="text-xs text-muted-foreground flex items-center gap-2">
@@ -4277,7 +4233,6 @@ export const CinemaView: React.FC = () => {
             </>)}
         </div>
 
-        {/* Right Side Docked Continue Watching Shelf */}
         {isContinueWatchingOpen && hasContinueWatching ? (
           <DockedContinueWatching
             items={continueWatching}
@@ -4312,7 +4267,6 @@ export const CinemaView: React.FC = () => {
         ) : null}
       </div>
 
-      {/* Global Modals */}
       <ChatPickerModal
         open={isChatPickerOpen}
         onOpenChange={setChatPickerOpen}

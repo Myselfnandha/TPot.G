@@ -2,11 +2,6 @@ package com.tgpowersuite.app.tv.ui.models
 
 import java.util.Locale
 
-enum class TvNavDestination(val label: String) {
-    CINEMA("Cinema"),
-    SETTINGS("Settings"),
-}
-
 enum class TvChatCategory(val label: String) {
     ALL("All"),
     CHANNELS("Channels"),
@@ -154,47 +149,6 @@ data class TvContinueItem(
     val title: String,
     val positionMs: Long,
     val durationMs: Long,
-)
-
-data class TvChatMsgItem(
-    val messageId: Long,
-    val text: String,
-    val mediaBadge: String? = null,
-    val outgoing: Boolean = false,
-)
-
-data class TvWatchlistItem(
-    val id: Long,
-    val pattern: String,
-    val chatTitle: String,
-    val enabled: Boolean,
-    val lastSeason: Int,
-    val lastEpisode: Int,
-)
-
-data class TvDetectionItem(
-    val id: Long,
-    val title: String,
-    val filename: String,
-    val sizeBytes: Long,
-    val watched: Boolean,
-)
-
-data class TvTransferItem(
-    val id: String,
-    val filename: String,
-    val kind: String,
-    val progressPercent: Int,
-    val progressBytes: Long,
-    val totalBytes: Long,
-)
-
-data class TvHistoryItem(
-    val id: Long,
-    val filename: String,
-    val kind: String,
-    val sizeBytes: Long,
-    val status: String,
 )
 
 object TvFormatters {

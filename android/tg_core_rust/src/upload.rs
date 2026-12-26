@@ -607,7 +607,6 @@ mod tests {
         let cancelled = engine.cancel_upload("t1").await.expect("t1 exists");
         assert_eq!(cancelled.status, "cancelled");
 
-        // Completed task remains completed on cancel_upload
         let completed = engine.cancel_upload("t2").await.expect("t2 exists");
         assert_eq!(completed.status, "completed");
     }
@@ -648,7 +647,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
 
-        // Missing file
         let missing = base.join("does_not_exist.bin");
         let err = engine
             .start_upload(
@@ -663,7 +661,6 @@ mod tests {
             .unwrap_err();
         assert!(err.contains("Cannot read upload file"));
 
-        // Directory instead of file
         let err_dir = engine
             .start_upload(
                 Arc::clone(&pool),
@@ -677,7 +674,6 @@ mod tests {
             .unwrap_err();
         assert!(err_dir.contains("not a file"));
 
-        // Empty 0-byte file
         let empty = base.join("empty.bin");
         std::fs::write(&empty, b"").unwrap();
         let err_empty = engine
@@ -693,7 +689,6 @@ mod tests {
             .unwrap_err();
         assert!(err_empty.contains("empty file"));
 
-        // Valid non-empty file, but primary account not connected
         let valid = base.join("valid.bin");
         std::fs::write(&valid, b"hello world").unwrap();
         let err_pool = engine
@@ -739,7 +734,6 @@ mod tests {
         let work = async {
             let mut handles = Vec::new();
 
-            // Concurrent list_tasks() & get_task() readers
             for _ in 0..4 {
                 let eng = Arc::clone(&engine);
                 handles.push(tokio::spawn(async move {
@@ -752,7 +746,6 @@ mod tests {
                 }));
             }
 
-            // Concurrent cancel_upload() callers
             for w in 0..4 {
                 let eng = Arc::clone(&engine);
                 handles.push(tokio::spawn(async move {
@@ -764,7 +757,6 @@ mod tests {
                 }));
             }
 
-            // Concurrent start_upload() callers + simulated store writes
             for w in 0..4 {
                 let eng = Arc::clone(&engine);
                 let p = Arc::clone(&pool);

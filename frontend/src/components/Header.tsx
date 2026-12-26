@@ -32,6 +32,7 @@ export const Header: React.FC = () => {
   const [installPrompt, setInstallPrompt] = useState<any>(null);
 
   useEffect(() => {
+    // stash the deferred pwa install prompt so we can trigger it from our own button
     const handleBeforeInstall = (e: any) => {
       e.preventDefault();
       setInstallPrompt(e);
@@ -193,7 +194,6 @@ export const Header: React.FC = () => {
   return (
     <header className="sticky top-0 z-40 w-full border-b border-border/60 bg-card/90 backdrop-blur-xl transition-colors shrink-0">
       <div className="w-full px-3 sm:px-6 lg:px-8 h-13 sm:h-14 flex items-center justify-between gap-2 sm:gap-3">
-        {/* Brand Section */}
         <button
           type="button"
           onClick={() => setActiveTab('cinema')}
@@ -211,7 +211,6 @@ export const Header: React.FC = () => {
           </div>
         </button>
 
-        {/* Slidable ReUI Navigation Quick Access */}
         <div className="hidden md:flex items-center max-w-full overflow-hidden">
           <nav
             ref={navRef}
@@ -219,7 +218,6 @@ export const Header: React.FC = () => {
             aria-label="Main Navigation"
             className="relative flex items-center gap-1 p-1 rounded-2xl bg-muted/50 border border-border/60 overflow-x-auto scrollbar-none scroll-smooth shadow-inner"
           >
-            {/* Smooth Slidable Pill Indicator */}
             <div
               aria-hidden="true"
               className={`absolute left-0 top-1 bottom-1 rounded-xl bg-background border border-border/70 shadow-sm shadow-black/10 transition-[transform,width,opacity] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] will-change-transform pointer-events-none ${
@@ -268,9 +266,7 @@ export const Header: React.FC = () => {
           </nav>
         </div>
 
-        {/* Right Action Items */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 min-w-0">
-          {/* PWA Install Button */}
           {installPrompt && (
             <Button
               variant="outline"
@@ -325,7 +321,6 @@ export const Header: React.FC = () => {
             )}
           </Button>
 
-          {/* Telegram MTProto Auth Status Button */}
           <button
             onClick={() => setAuthModalOpen(true)}
             aria-label={
@@ -349,7 +344,6 @@ export const Header: React.FC = () => {
         </div>
       </div>
 
-      {/* Mobile Nav Bar */}
       <nav
         role="tablist"
         aria-label="Mobile Navigation"

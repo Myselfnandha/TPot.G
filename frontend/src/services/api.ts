@@ -1,5 +1,6 @@
 import type { ContextualErrorInfo } from '@/components/ErrorStateBanner';
 import type {
+  AppSettingsResponse,
   AuthStatus,
   DeviceAuthStatus,
   SecondaryAuthStatus,
@@ -24,6 +25,7 @@ import type {
   SnifferFeedItem,
   SystemNetworkInfo,
   TelemetryStats,
+  UpdateSettingsResponse,
   UploadHistoryItem,
   WatchlistItem,
 } from '@/types';
@@ -82,6 +84,7 @@ class ApiService {
   private accountResetListeners = new Set<(reason: string) => void>();
 
   constructor() {
+    // drop old plaintext tokens left in storage by earlier builds
     this.scrubLegacyInsecureTokens();
   }
 
@@ -211,7 +214,6 @@ class ApiService {
           errorMsg = errorData.message;
         }
       } catch {
-        // Fallback to HTTP status
       }
       throw new ApiRequestError(errorMsg, {
         status: res.status,
@@ -225,7 +227,6 @@ class ApiService {
     return res.json() as Promise<T>;
   }
 
-  // Device Auth endpoints
   async getDeviceAuthStatus(): Promise<DeviceAuthStatus> {
     return this.request<DeviceAuthStatus>('/api/auth/device/status');
   }
@@ -271,7 +272,18 @@ class ApiService {
     });
   }
 
-  // Auth endpoints
+  async getSettings(): Promise<AppSettingsResponse> {
+    return this.request<AppSettingsResponse>('/api/settings');
+  }
+
+  async updateSettings(settings: Record<string, string | number | boolean>): Promise<UpdateSettingsResponse> {
+    return this.request<UpdateSettingsResponse>('/api/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ settings }),
+    });
+  }
+
   async getAuthStatus(): Promise<AuthStatus> {
     return this.request<AuthStatus>('/api/auth/status');
   }
@@ -317,7 +329,6 @@ class ApiService {
     return this.request('/api/auth/logout', { method: 'POST' });
   }
 
-  // Secondary Account (Multi-Account Turbo 2x Speed) endpoints
   async startSecondaryQrLogin(): Promise<QrStartResponse> {
     return this.request<QrStartResponse>('/api/auth/secondary/qr/start', { method: 'POST' });
   }
@@ -374,7 +385,6 @@ class ApiService {
     });
   }
 
-  // Multi-Account Turbo Add-Another-Account workflow endpoints
   async getTurboAccounts(): Promise<{ accounts: import('@/types').TurboLinkedAccount[]; turbo_accounts: import('@/types').TurboLinkedAccount[]; max_accounts: number }> {
     return this.request('/api/auth/turbo/accounts');
   }
@@ -427,7 +437,6 @@ class ApiService {
     return this.request(`/api/auth/turbo/accounts/${slot}/logout`, { method: 'POST' });
   }
 
-  // Chats endpoints
   async getChats(forceRefresh = false): Promise<ChatItem[]> {
     return this.request<ChatItem[]>(`/api/chats${forceRefresh ? '?force_refresh=true' : ''}`);
   }
@@ -718,7 +727,6 @@ class ApiService {
     return this.request(`/api/chats/${encodeURIComponent(chatId)}/leave`, { method: 'POST' });
   }
 
-  // Upload endpoints
   async uploadFileDirect(formData: FormData): Promise<any> {
     return this.request('/api/upload', {
       method: 'POST',
@@ -843,7 +851,6 @@ class ApiService {
     });
   }
 
-  // History endpoints
   async getHistory(): Promise<UploadHistoryItem[]> {
     return this.request<UploadHistoryItem[]>('/api/history');
   }
@@ -852,7 +859,6 @@ class ApiService {
     return this.request<{ deleted: number }>('/api/history/clear', { method: 'DELETE' });
   }
 
-  // Sniffer endpoints
   async getSnifferStatus(): Promise<{
     active: boolean;
     active_channels: string[];
@@ -921,7 +927,6 @@ class ApiService {
     });
   }
 
-  // Cinema endpoints
   private normalizeCinemaVideos(rawVideos: any[], useLibraryThumb = false): CinemaVideo[] {
     return (rawVideos || []).map((v) => {
       const sizeVal = Number(v.size ?? v.file_size ?? 0);
@@ -1112,7 +1117,6 @@ class ApiService {
     });
   }
 
-  // System & Telemetry endpoints
   async getSystemStats(): Promise<TelemetryStats> {
     return this.request<TelemetryStats>('/api/system/stats');
   }
@@ -1166,8 +1170,6 @@ class ApiService {
     return this.request<PlaybackDiagnosticsResponse>('/api/system/playback-diagnostics');
   }
 
-  // v3.0 media grant API
-
   async v3IssueGrant(
     chatId: string | number,
     messageId: number,
@@ -1207,12 +1209,9 @@ class ApiService {
         return chosen;
       }
     } catch {
-      // Fallback to base relative/origin path when grant/info endpoint unavailable
     }
     return `${origin}${basePath}`;
   }
-
-  // Upcoming series watcher & quality picker
 
   async getSeriesTrackerState(limit = 80): Promise<import('@/types').SeriesTrackerState> {
     return this.request<import('@/types').SeriesTrackerState>(`/api/series-tracker/state?limit=${limit}`);
@@ -1319,7 +1318,48 @@ class ApiService {
     });
   }
 
-  // Release Tracker endpoints
+  async getDiscoveryBots(): Promise<{
+    success: boolean;
+    bots: import('@/types').DiscoveryBotDialog[];
+    configured_bot_ids: string[];
+  }> {
+    return this.request('/api/series-tracker/discovery/bots');
+  }
+
+  async getDiscoveryConfig(): Promise<import('@/types').DiscoveryConfig> {
+    return this.request('/api/series-tracker/discovery/config');
+  }
+
+  async updateDiscoveryConfig(payload: {
+    bot_ids?: string[];
+    stale_days?: number;
+    public_only?: boolean;
+  }): Promise<import('@/types').DiscoveryConfig> {
+    return this.request('/api/series-tracker/discovery/config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async runShowDiscovery(payload: {
+    rule_id?: string;
+    undiscovered_only?: boolean;
+  }): Promise<{ success: boolean; results: import('@/types').DiscoveryRuleStatus[] }> {
+    return this.request('/api/series-tracker/discovery/run', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async getShowDiscoveryStatus(
+    ruleId: string,
+    limit = 20
+  ): Promise<import('@/types').DiscoveryRuleStatus> {
+    return this.request(
+      `/api/series-tracker/discovery/${encodeURIComponent(ruleId)}?limit=${limit}`
+    );
+  }
+
   async getReleases(
     params: {
       window?: ReleaseWindow;

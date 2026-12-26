@@ -109,16 +109,13 @@ def test_stream_engine_dc_cache_by_media_key_and_doc_id():
 
     engine._set_cached_dc_id(mk1, 4, doc_id=777001, ttl=60.0)
     assert engine._get_cached_dc_id(mk1) == 4
-    # Different chat/message sharing the same document ID resolves straight to DC 4
     assert engine._get_cached_dc_id(mk2, doc_id=777001) == 4
 
-    # Invalid values are ignored
     engine._set_cached_dc_id(mk2, 0)
     engine._set_cached_dc_id(mk2, -2)
     engine._set_cached_dc_id(mk2, None)
     assert engine._get_cached_dc_id(mk2) is None
 
-    # Expired entries are evicted
     engine._file_dc_cache[mk1] = (4, time.monotonic() - 1.0)
     engine._file_dc_cache[("doc", 777001)] = (4, time.monotonic() - 1.0)
     assert engine._get_cached_dc_id(mk1, doc_id=777001) is None

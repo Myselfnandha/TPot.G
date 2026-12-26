@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-pub use tg_core_common::TokenBucket;
+pub use tg_core_common::{TokenBucket, EXPRESS_MAX_COOLDOWN_SLEEP};
 use tokio::sync::RwLock;
 
 #[allow(dead_code)]
@@ -47,6 +47,7 @@ impl AntiBanPacer {
     }
 
     async fn get_bucket(&self, tenant_id: &str, account_idx: usize) -> Arc<TokenBucket> {
+        // evict idle non-default buckets under pressure so tenant churn can't grow memory forever
         let key = (tenant_id.to_string(), account_idx);
         {
             let map = self.scoped_buckets.read().await;
@@ -79,7 +80,7 @@ impl AntiBanPacer {
         account_idx: usize,
         chunk_size: usize,
         is_unlimited: bool,
-    ) {
+    ) -> Result<(), u64> {
         let key = (tenant_id.to_string(), account_idx);
         let cooldown = {
             let map = self.account_cooldowns.read().await;
@@ -90,18 +91,29 @@ impl AntiBanPacer {
             let now = Instant::now();
             if now < until {
                 let rem = until - now;
+                // On the Express lane, never permit premature RPCs before the server-imposed deadline;
+                // fail fast with remaining seconds so callers respect FLOOD_WAIT and remain cancellable.
+                if is_unlimited && rem > EXPRESS_MAX_COOLDOWN_SLEEP {
+                    return Err(rem.as_millis().div_ceil(1000).max(1) as u64);
+                }
                 tokio::time::sleep(rem).await;
             }
         }
 
         let bucket = self.get_bucket(tenant_id, account_idx).await;
         bucket.acquire(chunk_size, is_unlimited).await;
+        Ok(())
     }
 
     #[allow(dead_code)]
-    pub async fn wait_for_slot(&self, account_idx: usize, chunk_size: usize, is_unlimited: bool) {
+    pub async fn wait_for_slot(
+        &self,
+        account_idx: usize,
+        chunk_size: usize,
+        is_unlimited: bool,
+    ) -> Result<(), u64> {
         self.wait_for_slot_scoped("default", account_idx, chunk_size, is_unlimited)
-            .await;
+            .await
     }
 
     pub async fn report_success_scoped(&self, tenant_id: &str, account_idx: usize, bytes: usize) {
@@ -180,6 +192,7 @@ impl AntiBanPacer {
                 map.retain(|_, v| *v > now);
             }
             map.entry(key.clone())
+                // never let a shorter flood wait shrink an active longer cooldown
                 .and_modify(|existing| {
                     if until > *existing {
                         *existing = until;
@@ -250,10 +263,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_express_lane_rejects_flood_cooldown_without_premature_rpc() {
+        let pacer = AntiBanPacer::new(10.0, 20.0);
+        pacer.report_flood_wait_scoped("default", 0, 30).await;
+        let t0 = Instant::now();
+        let res = pacer
+            .wait_for_slot_scoped("default", 0, 512 * 1024, true)
+            .await;
+        let elapsed = t0.elapsed();
+        let rem_secs = res.expect_err(
+            "Express lane must fail fast instead of issuing RPC before FLOOD_WAIT expires",
+        );
+        assert!(
+            rem_secs >= 29,
+            "Expected remaining FLOOD_WAIT >= 29s, got {rem_secs}s"
+        );
+        assert!(
+            elapsed < Duration::from_millis(250),
+            "Expected immediate rejection without sleeping 30s, took {elapsed:?}"
+        );
+        assert!(pacer.is_account_cooling_scoped("default", 0).await);
+    }
+
+    #[tokio::test]
     async fn test_antiban_pacer_flood_cooldown_preserves_longest_wait() {
         let pacer = AntiBanPacer::new(10.0, 20.0);
         pacer.report_flood_wait_scoped("tenant_a", 1, 10).await;
-        // Shorter flood wait must not shrink an active longer cooldown
         pacer.report_flood_wait_scoped("tenant_a", 1, 1).await;
         tokio::time::sleep(Duration::from_millis(1200)).await;
         assert!(pacer.is_account_cooling_scoped("tenant_a", 1).await);

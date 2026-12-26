@@ -126,9 +126,10 @@ def _sample_tv_detail(tmdb_id: int = 202, name: str = "Suzhal") -> dict[str, Any
     }
 
 
+# date windows and cache ttls drive whether we re-hit upstream apis
 class TestWindowAndTtl:
     def test_all_seven_windows_compute_valid_ranges(self):
-        ref = date(2026, 12, 23)  # Wednesday
+        ref = date(2026, 12, 23)
         expected = {
             "today": (date(2026, 12, 23), date(2026, 12, 23)),
             "this_week": (date(2026, 12, 21), date(2026, 12, 27)),
@@ -155,6 +156,7 @@ class TestWindowAndTtl:
             assert get_window_ttl(long_w) == 7 * 24 * 3600
 
 
+# cbfc cert strings are messy in the wild; guard the regex edge cases
 class TestCbfcParsing:
     @pytest.mark.parametrize(
         "raw,expected",
@@ -194,10 +196,10 @@ class TestCbfcParsing:
         assert providers[0].kind == "flatrate"
         assert providers[0].logo_url == "https://image.tmdb.org/t/p/w92/prime.png"
         assert providers[1].kind == "rent"
-        # Different region returns empty
         assert parse_ott_providers(payload, region="US") == []
 
 
+# ratings come from mixed scales, so normalize before merging into catalog rows
 class TestMdblistRatings:
     def test_normalize_full_mdblist_payload(self):
         payload = {
@@ -294,12 +296,11 @@ async def test_list_releases_all_windows_and_mdblist_429_fallback(
         series = next(i for i in resp.items if i.media_type == "series")
         assert movie.cbfc_cert == "U/A 16+"
         assert movie.is_on_ott is False
-        assert movie.ratings.tmdb == 8.3  # Fallback on MDBList 429
+        assert movie.ratings.tmdb == 8.3
         assert movie.ratings.imdb is None
         assert series.cbfc_cert == "U/A 13+"
         assert series.is_on_ott is True
 
-    # Filter not_on_ott=True should exclude Suzhal
     filtered = await svc.list_releases(window="this_week", not_on_ott=True)
     assert [i.tmdb_id for i in filtered.items] == [101]
 
@@ -332,7 +333,6 @@ async def test_watchlist_crud_and_ott_transition(tmp_path: Path, monkeypatch: py
         client_factory=_mock_client_factory(handler),
     )
 
-    # Create
     created = await svc.add_to_watchlist(
         WatchlistCreateRequest(
             media_type="movie",
@@ -347,17 +347,14 @@ async def test_watchlist_crud_and_ott_transition(tmp_path: Path, monkeypatch: py
     assert created.status == "watching_ott"
     assert created.is_on_ott is False
 
-    # List
     items = await svc.list_watchlist()
     assert len(items) == 1
     assert items[0].id == created.id
 
-    # First refresh: still not on OTT
     checked, newly = await svc.refresh_watchlist()
     assert checked == 1
     assert newly == []
 
-    # Second refresh: transitions False -> True
     ott_available = True
     checked, newly = await svc.refresh_watchlist()
     assert checked == 1
@@ -366,12 +363,10 @@ async def test_watchlist_crud_and_ott_transition(tmp_path: Path, monkeypatch: py
     assert newly[0].status == "released_ott"
     assert newly[0].ott_providers[0].name == "Netflix"
 
-    # Third refresh: already on OTT, should NOT re-fire newly_available
     checked, newly = await svc.refresh_watchlist()
     assert checked == 1
     assert newly == []
 
-    # Delete
     assert await svc.remove_from_watchlist(created.id) is True
     assert await svc.remove_from_watchlist(created.id) is False
     assert await svc.list_watchlist() == []
@@ -399,7 +394,6 @@ def test_releases_routes_smoke(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         assert data["window"] == "this_week"
         assert data["items"] == []
 
-        # Watchlist route must not be captured by /{media_type}/{tmdb_id}
         wl_res = client.get("/api/releases/watchlist")
         assert wl_res.status_code == 200
         assert wl_res.json() == {"items": []}
@@ -422,7 +416,6 @@ def test_releases_routes_smoke(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         assert del_res.status_code == 200
         assert del_res.json() == {"ok": True}
 
-        # Detail endpoint returns 503 cleanly when TMDB_API_KEY is missing
         det_res = client.get("/api/releases/movie/777?region=IN")
         assert det_res.status_code == 503
 
@@ -640,7 +633,6 @@ async def test_tmdb_network_error_triggers_fallback_with_cooldown(
     assert "TVmaze" in resp1.attribution.tmdb
     assert tmdb_calls == 1
 
-    # Second call during cooldown must NOT re-hit TMDB
     resp2 = await svc.get_detail("series", 82, region="IN")
     assert resp2 is not None
     assert resp2.title == "Severance"
@@ -648,6 +640,7 @@ async def test_tmdb_network_error_triggers_fallback_with_cooldown(
     assert tmdb_calls == 1
 
 
+# older sqlite files lack the split release columns; make sure migration fills them cleanly
 class TestDiscreteReleaseColumnsAndMigration:
     def test_compute_effective_release_date(self):
         assert compute_effective_release_date("2026-10-01", "2026-12-10", "2026-12-05") == "2026-12-05"
@@ -680,7 +673,6 @@ class TestDiscreteReleaseColumnsAndMigration:
     @pytest.mark.asyncio
     async def test_legacy_release_cache_migrates_without_data_loss(self, tmp_path: Path):
         db_path = tmp_path / "legacy.db"
-        # Create old release_cache table WITHOUT discrete columns and seed a row
         conn = sqlite3.connect(str(db_path))
         conn.execute(
             """
@@ -751,6 +743,7 @@ class TestDiscreteReleaseColumnsAndMigration:
         assert row == ("2026-12-18", "2026-12-22", "2026-12-28")
 
 
+# when tmdb misses or lacks a key, detail views should still degrade gracefully
 class TestDetailEndpointFallback:
     def test_detail_series_fallback_and_404_and_503_without_tmdb_key(
         self,
@@ -778,7 +771,6 @@ class TestDetailEndpointFallback:
         monkeypatch.setattr(rc_mod.release_catalog_service, "_client_factory", _mock_client_factory(handler))
 
         with TestClient(app) as client:
-            # TVmaze finds series -> 200 (no longer 503!)
             res_ok = client.get("/api/releases/series/82?region=IN")
             assert res_ok.status_code == 200
             body = res_ok.json()
@@ -786,11 +778,9 @@ class TestDetailEndpointFallback:
             assert body["digital_release"] == "2026-12-20"
             assert body["effective_release_date"] == "2026-12-20"
 
-            # TVmaze returns 404 -> 404
             res_404 = client.get("/api/releases/series/99999?region=IN")
             assert res_404.status_code == 404
 
-            # Movie with no TMDB key, no cache, no OMDb -> 503
             res_503 = client.get("/api/releases/movie/777?region=IN")
             assert res_503.status_code == 503
 
@@ -815,7 +805,6 @@ class TestDetailEndpointFallback:
             client_factory=_mock_client_factory(handler),
         )
 
-        # 1) Cached movie serves offline even without TMDB_API_KEY
         cached_item = ReleaseItem(
             tmdb_id=101,
             media_type="movie",
@@ -829,7 +818,6 @@ class TestDetailEndpointFallback:
         assert status_cached == 200
         assert got_cached is not None and got_cached.title == "Cached Film"
 
-        # 2) Watchlist movie with imdb_id falls back to OMDb
         await svc.add_to_watchlist(
             WatchlistCreateRequest(
                 media_type="movie",
@@ -845,12 +833,12 @@ class TestDetailEndpointFallback:
         assert got_omdb is not None
         assert got_omdb.ratings.imdb == 8.7
 
-        # 3) Series when TVmaze is unreachable and no TMDB key -> 503
         got_series, status_series = await svc.get_detail_with_status("series", 12345, region="IN")
         assert got_series is None
         assert status_series == 503
 
 
+# image proxy fetches user/upstream urls so block private nets and redirects
 class TestImageCacheAndSsrfProtection:
     @pytest.mark.parametrize(
         "bad_url",
@@ -910,14 +898,12 @@ class TestImageCacheAndSsrfProtection:
         valid_url = "https://image.tmdb.org/t/p/w500/abc.jpg"
 
         with TestClient(app) as client:
-            # SSRF URL rejected with 400 (and route is NOT shadowed by /{media_type}/{tmdb_id})
             r_bad = client.get("/api/releases/image", params={"url": "https://127.0.0.1/secret.jpg"})
             assert r_bad.status_code == 400
             r_http = client.get("/api/releases/image", params={"url": "http://image.tmdb.org/t/p/w500/abc.jpg"})
             assert r_http.status_code == 400
             assert upstream_calls == 0
 
-            # Redirect SSRF blocked with 400
             upstream_mode = "redirect_evil"
             r_redir = client.get("/api/releases/image", params={"url": valid_url})
             assert r_redir.status_code == 400
@@ -925,17 +911,14 @@ class TestImageCacheAndSsrfProtection:
             r_redir2 = client.get("/api/releases/image", params={"url": valid_url})
             assert r_redir2.status_code == 400
 
-            # Non-image content-type rejected with 502
             upstream_mode = "not_image"
             r_html = client.get("/api/releases/image", params={"url": valid_url})
             assert r_html.status_code == 502
 
-            # Oversized image rejected with 413
             upstream_mode = "too_big"
             r_big = client.get("/api/releases/image", params={"url": valid_url})
             assert r_big.status_code == 413
 
-            # First valid fetch -> MISS and written to disk
             upstream_mode = "ok"
             calls_before = upstream_calls
             r1 = client.get("/api/releases/image", params={"url": valid_url})
@@ -947,14 +930,12 @@ class TestImageCacheAndSsrfProtection:
             cached_files = list(cache_dir.glob("*.jpg"))
             assert len(cached_files) == 1
 
-            # Second valid fetch -> HIT without hitting upstream
             r2 = client.get("/api/releases/image", params={"url": valid_url})
             assert r2.status_code == 200
             assert r2.content == fake_jpeg
             assert r2.headers["x-image-cache"] == "HIT"
             assert upstream_calls == calls_before + 1
 
-            # Expire cache file mtime & fail upstream -> STALE fallback
             old_ts = time.time() - (IMAGE_CACHE_TTL_SECS + 60)
             os.utime(cached_files[0], (old_ts, old_ts))
             upstream_mode = "fail"
@@ -981,7 +962,6 @@ def test_optional_cbfc_fallback_helper(monkeypatch: pytest.MonkeyPatch):
     assert updated.cbfc_cert == "U/A 16+"
     assert updated.cbfc_descriptors == ["Violence", "Action"]
 
-    # Non-Indian film should not call/overwrite via CBFC fallback
     en_item = ReleaseItem(
         tmdb_id=1000,
         media_type="movie",

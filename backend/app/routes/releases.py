@@ -111,6 +111,7 @@ async def get_release_detail(
         tmdb_id=tmdb_id,
         region=region,
     )
+    # distinguish missing tmdb key (503) from genuine unknown release (404)
     if item is None:
         if status_code == 503:
             raise HTTPException(

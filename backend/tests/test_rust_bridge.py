@@ -259,6 +259,7 @@ async def test_rust_bridge_409_raises_cancelled_without_tripping_circuit():
     assert bridge._is_account_circuit_open(None, 0) is False
 
 
+# tripping the breaker on one flaky dc shouldnt block requests to healthy dcs
 @pytest.mark.asyncio
 async def test_rust_bridge_dc_circuit_breaker_does_not_poison_healthy_dc():
     bridge = RustBridge()
@@ -284,14 +285,12 @@ async def test_rust_bridge_dc_circuit_breaker_does_not_poison_healthy_dc():
         assert bridge._is_dc_circuit_open(None, 0, 4) is False
         assert bridge._is_dc_circuit_open(None, 1, 1) is False
 
-        # DC 1 is now short-circuited
         mock_post.reset_mock()
         assert await bridge.stream_chunk(
             dc_id=1, doc_id=10, access_hash=20, file_reference=b"\x01", offset=0, limit=1024, account_idx=0
         ) is None
         assert mock_post.call_count == 0
 
-        # Healthy DC 4 and alternate account on DC 1 remain completely unaffected
         assert await bridge.stream_chunk(
             dc_id=4, doc_id=11, access_hash=21, file_reference=b"\x02", offset=0, limit=1024, account_idx=0
         ) == b"DC4_OK"
@@ -324,7 +323,6 @@ async def test_rust_bridge_sender_pool_runner_dropped_invalidates_dc_auth():
 
 def test_rust_bridge_telemetry_snapshot_and_delta():
     bridge = RustBridge()
-    # Pre-existing global counters from prior stream
     bridge.chunks_requested = 10
     bridge.chunks_completed = 8
     bridge.bytes_delivered = 4 * 1024 * 1024
@@ -333,7 +331,6 @@ def test_rust_bridge_telemetry_snapshot_and_delta():
     bridge.last_latency_ms = 1000.0
 
     baseline = bridge.get_telemetry_snapshot()
-    # Simulate current stream activity
     bridge.chunks_requested += 3
     bridge.chunks_completed += 2
     bridge.chunks_timed_out += 1
@@ -352,7 +349,6 @@ def test_rust_bridge_telemetry_snapshot_and_delta():
     assert delta["python_fallback_chunks"] == 1
     assert delta["avg_latency_ms"] == 500.0
     assert delta["last_latency_ms"] == 600.0
-    # Original get_telemetry() remains cumulative and unchanged
     cum = bridge.get_telemetry()
     assert cum["chunks_completed"] == 10
     assert cum["python_fallback_chunks"] == 6

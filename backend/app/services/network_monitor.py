@@ -65,6 +65,7 @@ class NetworkMonitor:
         has_netlink = hasattr(socket, "AF_NETLINK") and hasattr(socket, "NETLINK_ROUTE")
         netlink_started = False
 
+        # prefer linux netlink for instant link-drop events; poll on mac/windows or restricted containers
         if has_netlink:
             try:
                 self._sock = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, socket.NETLINK_ROUTE)

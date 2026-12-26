@@ -211,7 +211,6 @@ class LocalDbHelper(
     private fun migrateCompositePrimaryKeysV7(db: SQLiteDatabase) {
         db.beginTransaction()
         try {
-            // 1. Rebuild continue_watching with PRIMARY KEY (account_id, chat_id, message_id)
             val tmpContinue = "${TABLE_CONTINUE_WATCHING}_v7"
             db.execSQL("DROP TABLE IF EXISTS $tmpContinue")
             db.execSQL(
@@ -243,7 +242,6 @@ class LocalDbHelper(
             db.execSQL("ALTER TABLE $tmpContinue RENAME TO $TABLE_CONTINUE_WATCHING")
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_continue_updated ON $TABLE_CONTINUE_WATCHING(updated_at DESC)")
 
-            // 2. Rebuild library_cache with PRIMARY KEY (account_id, chat_id, message_id)
             val tmpCache = "${TABLE_LIBRARY_CACHE}_v7"
             db.execSQL("DROP TABLE IF EXISTS $tmpCache")
             db.execSQL(
@@ -315,7 +313,6 @@ class LocalDbHelper(
                 )
             }
         }
-        // Preserve existing v5 indexes and add account-scoped composite indexes.
         createAccountIndexes(db)
     }
 
@@ -794,7 +791,6 @@ class LocalDbHelper(
             arrayOf(ruleId.toString()),
         )
 
-        // Reconcile unwatched detections for this rule that are <= (season, episode)
         val detections = db.query(
             TABLE_SNIFFER_DETECTIONS,
             null,

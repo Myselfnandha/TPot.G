@@ -14,7 +14,6 @@ test.describe('TPot.G auth and backend connectivity', () => {
   test('page loads without backend disconnect overlay when backend is running', async ({ page }) => {
     await page.goto('/');
     await page.waitForTimeout(3000);
-    // Backend is running, so no disconnect overlay should appear
     await expect(page.locator('text=Backend Disconnected')).not.toBeVisible();
   });
 
@@ -22,11 +21,9 @@ test.describe('TPot.G auth and backend connectivity', () => {
     await page.goto('/');
     await page.waitForTimeout(3000);
 
-    // Click cinema tab via keyboard shortcut (Alt+1 = slot 1 = cinema)
     await page.keyboard.press('Alt+1');
     await page.waitForTimeout(2000);
 
-    // Either login required message or auth modal should appear (not cached videos)
     const loginMsg = page.getByText(/Telegram login required/);
     const authModal = page.getByRole('dialog');
     const hasLoginOrAuth = (await loginMsg.count() > 0) || (await authModal.count() > 0);

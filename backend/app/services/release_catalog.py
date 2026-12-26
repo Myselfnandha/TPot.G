@@ -48,14 +48,15 @@ TVMAZE_BASE_URL = "https://api.tvmaze.com"
 TMDB_UNREACHABLE_COOLDOWN_SECS = 60.0
 TVMAZE_MAX_ITEMS = 20
 
+# allowlist image proxy hosts to avoid turning /api/releases/image into an open ssrf relay
 IMAGE_HOST_ALLOWLIST = frozenset({
     "static.tvmaze.com",
     "m.media-amazon.com",
     "image.tmdb.org",
     "img.omdbapi.com",
 })
-IMAGE_CACHE_TTL_SECS = 7 * 24 * 3600  # 7 days
-IMAGE_MAX_BYTES = 5 * 1024 * 1024     # 5 MB
+IMAGE_CACHE_TTL_SECS = 7 * 24 * 3600
+IMAGE_MAX_BYTES = 5 * 1024 * 1024
 IMAGE_MAX_REDIRECTS = 3
 IMAGE_CACHE_MAX_FILES = 500
 _IMAGE_CONTENT_TYPE_TO_EXT = {
@@ -126,10 +127,10 @@ VALID_WINDOWS = (
 )
 
 SHORT_TTL_WINDOWS = {"today", "this_week", "upcoming"}
-TTL_SHORT_SECS = 12 * 3600       # 12 hours
-TTL_LONG_SECS = 7 * 24 * 3600    # 7 days
-TTL_RATINGS_SECS = 24 * 3600     # 24 hours
-TTL_DETAIL_SECS = 12 * 3600      # 12 hours
+TTL_SHORT_SECS = 12 * 3600
+TTL_LONG_SECS = 7 * 24 * 3600
+TTL_RATINGS_SECS = 24 * 3600
+TTL_DETAIL_SECS = 12 * 3600
 
 MediaType = Literal["movie", "series"]
 OttKind = Literal["flatrate", "free", "ads", "rent", "buy"]
@@ -441,7 +442,6 @@ def normalize_cbfc_cert(raw_cert: Optional[str]) -> Optional[str]:
     if not cleaned:
         return None
     upper = cleaned.upper()
-    # Normalize common spaced forms like "U/A13+" -> "U/A 13+"
     m_age = re.match(r"^(U/A|UA)\s*-?\s*(7|13|16)\+$", upper)
     if m_age:
         prefix = m_age.group(1)
@@ -463,7 +463,6 @@ def _extract_descriptors(entry: Dict[str, Any]) -> List[str]:
                 out.append(d.strip())
     note = entry.get("note")
     if isinstance(note, str) and note.strip() and not out:
-        # Only pull note descriptors when explicit descriptors list is absent
         parts = [p.strip() for p in re.split(r"[,;/|]+", note) if p.strip()]
         for p in parts:
             if len(p) <= 40:
@@ -505,7 +504,6 @@ def parse_cbfc_from_movie_release_dates(
     descriptors: List[str] = []
     digital_dates: List[str] = []
 
-    # Sort by preferred release type for certification selection: theatrical (3) -> limited (2) -> premiere (1) -> others
     type_priority = {3: 0, 2: 1, 1: 2, 4: 3, 5: 4, 6: 5}
     sorted_entries = sorted(
         (e for e in release_list if isinstance(e, dict)),
@@ -524,7 +522,6 @@ def parse_cbfc_from_movie_release_dates(
                 cert = norm
                 descriptors = _extract_descriptors(e)
 
-    # Even if cert was found on an entry without descriptors, keep checking descriptors from same region
     if not descriptors:
         for e in sorted_entries:
             d = _extract_descriptors(e)
@@ -1034,7 +1031,6 @@ class ReleaseCatalogService:
                     )
                     """
                 )
-                # Safe additive migration for existing DBs created before discrete release columns
                 cur = await db.execute("PRAGMA table_info(release_cache)")
                 existing_cols = {str(r[1]) for r in await cur.fetchall()}
                 for col in ("in_cinemas", "digital_release", "physical_release"):
@@ -1697,7 +1693,6 @@ class ReleaseCatalogService:
                         physical_release=item.physical_release,
                     )
 
-        # Fallback to SQLite release_cache (both TMDB-cached and fallback-cached)
         if item is None:
             for key in (cache_key, fb_cache_key):
                 cached = await self._cache_get(key)
@@ -1711,7 +1706,6 @@ class ReleaseCatalogService:
         fallback_unreachable = False
         fallback_attempted = False
 
-        # Fallback to TVmaze (+ optional OMDb/MDBList) for series when TMDB is missing or unreachable
         if item is None and media_type == "series" and (not has_tmdb_key or self._is_tmdb_temporarily_unreachable()):
             fallback_attempted = True
             async with self._make_client() as client:
@@ -1747,7 +1741,6 @@ class ReleaseCatalogService:
                     physical_release=item.physical_release,
                 )
 
-        # Fallback to OMDb/MDBList for movies when TMDB is missing/unreachable and we know imdb_id or title via watchlist
         if item is None and media_type == "movie" and (not has_tmdb_key or self._is_tmdb_temporarily_unreachable()):
             if self._omdb_api_key():
                 wl_entry = await self._get_watchlist_entry(media_type, tmdb_id)
@@ -1806,7 +1799,6 @@ class ReleaseCatalogService:
         if not cache_dir.exists():
             return
         files = [p for p in cache_dir.iterdir() if p.is_file() and not p.name.endswith(".tmp")]
-        # Delete very old files (> 2x TTL)
         stale_cutoff = now - (IMAGE_CACHE_TTL_SECS * 2)
         remaining: List[Tuple[float, Path]] = []
         for p in files:
@@ -1992,7 +1984,6 @@ class ReleaseCatalogService:
                     get_window_ttl(window),
                 )
             elif media_type == "movie":
-                # Report configured only if enrichment keys exist even when Wikidata is unreachable
                 has_enrichment = bool(self._omdb_api_key() or self._mdblist_api_key())
                 if has_enrichment:
                     return ReleaseListResponse(
@@ -2185,7 +2176,6 @@ class ReleaseCatalogService:
                             )
                             return self._build_detail_item(mtype, detail_data, region=reg, ratings=ratings)
 
-                        # Minimal fallback if detail fetch fails
                         tmdb_score = _to_float(entry.get("vote_average"))
                         rdate = entry.get("release_date") if mtype == "movie" else entry.get("first_air_date")
                         title = str(entry.get("title") if mtype == "movie" else entry.get("name") or "Untitled")

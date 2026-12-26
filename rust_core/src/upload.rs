@@ -45,10 +45,14 @@ impl UploadEngine {
             ));
         }
 
-        // Wait on tenant/account pacer BEFORE acquiring global upload concurrency permits
-        self.pacer
+        // wait on the per-account pacer before holding a global upload permit
+        if let Err(wait_secs) = self
+            .pacer
             .wait_for_slot_scoped(tenant_id, account_idx, bytes_len, false)
-            .await;
+            .await
+        {
+            return Err(format!("FLOOD_WAIT_{wait_secs}: Account cooling down"));
+        }
 
         let _permit = self
             .upload_semaphore
@@ -97,5 +101,6 @@ impl UploadEngine {
 }
 
 fn extract_upload_flood_wait_secs(err_str: &str) -> Option<u64> {
+    // share the anchored parser with streaming so random error digits aren't misread
     tg_core_common::extract_flood_wait_secs(err_str)
 }

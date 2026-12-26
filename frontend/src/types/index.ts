@@ -426,6 +426,44 @@ export interface SeriesTrackerState {
   status: SeriesTrackerStatus;
 }
 
+export interface DiscoveryBotDialog {
+  id: string;
+  username?: string | null;
+  title: string;
+}
+
+export interface DiscoveryConfig {
+  success?: boolean;
+  user_id?: string | number;
+  bot_ids: string[];
+  stale_days: number;
+  public_only?: boolean;
+  updated_at?: number;
+}
+
+export interface DiscoveryLogEntry {
+  id?: number | string;
+  level?: string;
+  message: string;
+  created_at?: number;
+}
+
+export interface DiscoveryRuleStatus {
+  success?: boolean;
+  rule_id: string;
+  status: string;
+  last_discovered_at?: number;
+  last_reason?: string | null;
+  joined_count: number;
+  best_resolution?: number;
+  target_quality?: number;
+  met_target_quality: boolean;
+  joined_chats?: string[];
+  last_error?: string | null;
+  updated_at?: number;
+  logs?: DiscoveryLogEntry[];
+}
+
 export interface CinemaVideo {
   chat_id: string | number;
   message_id: number;
@@ -580,8 +618,6 @@ export interface SystemNetworkInfo {
 
 export type ThemeType = 'cyber-emerald' | 'crimson-neon' | 'dark' | 'light';
 
-// v3.0 multi-tenant types
-
 export interface V3UserProfile {
   user_id: string;
   username: string;
@@ -688,8 +724,6 @@ export interface V3PlaybackGrant {
   download_url: string;
 }
 
-// Release Tracker (Plan A)
-
 export type ReleaseWindow =
   | 'today'
   | 'this_week'
@@ -795,4 +829,17 @@ export interface ReleaseWatchlistCreatePayload {
   auto_notify?: boolean;
 }
 
+export interface AppSettingsResponse {
+  TG_API_ID?: string;
+  TG_API_HASH?: string;
+  TG_PHONE?: string;
+  TG_BOT_TOKEN?: string;
+  [key: string]: string | undefined;
+}
+
+export interface UpdateSettingsResponse {
+  success: boolean;
+  message: string;
+  updated?: string[];
+}
 

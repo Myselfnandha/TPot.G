@@ -26,20 +26,18 @@ WIKIDATA_UNREACHABLE_COOLDOWN_SECS = 60.0
 WIKIDATA_MAX_LIMIT = 50
 WIKIDATA_DEFAULT_LIMIT = 20
 
-# Wikidata entity QIDs for media types (strict allowlist)
 MEDIA_TYPE_TO_QID: Dict[str, str] = {
-    "movie": "Q11424",   # film
-    "series": "Q5398426",  # television series
+    "movie": "Q11424",
+    "series": "Q5398426",
 }
 
-# ISO 639-1 language code -> Wikidata language entity QID (strict allowlist)
 LANG_TO_QID: Dict[str, str] = {
-    "ta": "Q5885",   # Tamil
-    "en": "Q1860",   # English
-    "hi": "Q1568",   # Hindi
-    "te": "Q8097",   # Telugu
-    "ml": "Q36236",  # Malayalam
-    "kn": "Q33673",  # Kannada
+    "ta": "Q5885",
+    "en": "Q1860",
+    "hi": "Q1568",
+    "te": "Q8097",
+    "ml": "Q36236",
+    "kn": "Q33673",
 }
 
 QID_TO_LANG: Dict[str, str] = {qid: iso for iso, qid in LANG_TO_QID.items()}
@@ -48,7 +46,6 @@ _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _QID_RE = re.compile(r"Q(\d+)$")
 _IMDB_ID_RE = re.compile(r"^tt\d{5,}$")
 
-# Module-level unreachable cooldown timestamp (time.monotonic())
 _wikidata_unreachable_until: float = 0.0
 
 
@@ -80,7 +77,6 @@ def _validate_iso_date(value: Union[date, str], field_name: str) -> str:
     text = value.strip()
     if not _ISO_DATE_RE.fullmatch(text):
         raise ValueError(f"{field_name} must match YYYY-MM-DD format")
-    # Also verify calendar validity (rejects e.g. 2026-02-30)
     return date.fromisoformat(text).isoformat()
 
 
@@ -100,7 +96,6 @@ def _normalize_lang(lang: Optional[str]) -> Optional[str]:
         return None
     if norm in LANG_TO_QID:
         return norm
-    # Reject arbitrary strings so nothing unsafe can ever approach SPARQL
     if not re.fullmatch(r"[a-z]{2,3}", norm):
         raise ValueError(f"Invalid language code: {lang!r}")
     return norm
@@ -121,6 +116,7 @@ def wikidata_qid_to_synthetic_id(qid: str) -> int:
     num = int(m.group(1))
     if num <= 0:
         raise ValueError(f"Invalid Wikidata QID number: {qid!r}")
+    # negative ids keep wikidata items from colliding with positive tmdb/tvmaze ids
     return -num
 
 
@@ -238,7 +234,6 @@ def parse_wikidata_bindings(
             continue
 
         label = _binding_value(row, "itemLabel")
-        # Skip unresolved QID-only labels when no human title is present
         if not label or label == qid:
             continue
 
@@ -299,8 +294,6 @@ async def discover_wikidata_media(
         return [], False
 
     lang_norm = _normalize_lang(lang)
-    # If caller requested a valid ISO language outside our curated QID map,
-    # return cleanly without sending an unsupported filter to SPARQL.
     if lang_norm is not None and lang_norm not in LANG_TO_QID:
         return [], True
 

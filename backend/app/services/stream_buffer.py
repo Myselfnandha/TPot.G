@@ -26,7 +26,7 @@ class StreamSlidingBuffer:
     MAX_ENTRIES = 4 if _IS_RENDER_FREE else 8
     HEADER_SIZE = (8 if _IS_RENDER_FREE else 16) * 1024 * 1024
     TAIL_SIZE = (8 if _IS_RENDER_FREE else 16) * 1024 * 1024
-    EVICT_AGE = 300                    # Evict entries idle >300s (5 minutes)
+    EVICT_AGE = 300
 
     @staticmethod
     def _canonical_cid(chat_id: Union[str, int]) -> str:
@@ -86,6 +86,10 @@ class StreamSlidingBuffer:
         self._tails: Dict[Tuple[str, int], dict] = {}
         self._last_access: Dict[Tuple[str, int], float] = {}
         self._retained_until: Dict[Tuple[str, int], Dict[int, float]] = {}
+        self._last_evict_ts: float = 0.0
+        self._hits: int = 0
+        self._misses: int = 0
+        self._evictions: int = 0
 
     def retain_chunk(self, chat_id: Union[str, int], message_id: int, offset: int, ttl: float = 30.0, tenant_id: Optional[Any] = None):
         with self._lock:
@@ -150,6 +154,7 @@ class StreamSlidingBuffer:
             | set(self._tails.keys())
             | set(self._last_access.keys())
         )
+        # keep ring buffer segments around the active scrub point so back/forth seeks hit ram
         candidate_keys = sorted(
             [k for k in list(all_keys) if k != current_key],
             key=lambda k: self._get_key_last_active(k)
@@ -200,8 +205,8 @@ class StreamSlidingBuffer:
             self._headers.pop(k, None)
             self._tails.pop(k, None)
             self._last_access.pop(k, None)
+            self._evictions += 1
 
-        # Prune expired chunk retention entries
         for rk in list(self._retained_until.keys()):
             rmap = self._retained_until[rk]
             for off in [o for o, exp_ts in list(rmap.items()) if exp_ts <= now]:
@@ -238,7 +243,6 @@ class StreamSlidingBuffer:
         now = time.time()
         self._last_access[key] = now
 
-        # Extend contiguous header cache only without sparse zero-byte holes
         if offset < self.HEADER_SIZE:
             h = self._headers.get(key)
             if offset == 0 or (h is not None and offset <= len(h)):
@@ -251,29 +255,29 @@ class StreamSlidingBuffer:
                 copy_len = min(len(data), self.HEADER_SIZE - offset)
                 h[offset : offset + copy_len] = data[:copy_len]
 
-        # 2. Update multi-segment scrubbing buffer
         if key not in self._segments:
             self._evict_stale(key)
+            self._last_evict_ts = now
             self._segments[key] = []
+        elif (now - self._last_evict_ts) >= 30.0:
+            self._evict_stale(key)
+            self._last_evict_ts = now
 
         segments = self._segments[key]
         data_len = len(data)
         data_end = offset + data_len
 
-        # Check if adjacent or overlapping with an existing segment
         merged = False
         for seg in segments:
             seg_start = seg["start"]
             seg_end = seg["end"]
             if offset == seg_end:
-                # Contiguous append to end of segment
                 seg["data"].extend(data)
                 seg["end"] = data_end
                 seg["last_active"] = now
                 merged = True
                 break
             elif data_end == seg_start:
-                # Contiguous prepend to front of segment
                 new_ba = bytearray(data)
                 new_ba.extend(seg["data"])
                 seg["data"] = new_ba
@@ -282,7 +286,6 @@ class StreamSlidingBuffer:
                 merged = True
                 break
             elif offset <= seg_end and data_end >= seg_start:
-                # Overlapping segment - merge into one
                 min_s = min(seg_start, offset)
                 max_e = max(seg_end, data_end)
                 merged_ba = bytearray(max_e - min_s)
@@ -303,7 +306,6 @@ class StreamSlidingBuffer:
                 "last_active": now
             })
 
-        # Sort segments by start offset and merge any that now touch
         segments.sort(key=lambda s: s["start"])
         i = 0
         while i < len(segments) - 1:
@@ -320,7 +322,6 @@ class StreamSlidingBuffer:
             else:
                 i += 1
 
-        # Enforce MAX_RING_SIZE across segments for this key
         total_size = sum(len(s["data"]) for s in segments)
         if total_size > self.MAX_RING_SIZE:
             by_age = sorted(segments, key=lambda s: s["last_active"])
@@ -337,7 +338,6 @@ class StreamSlidingBuffer:
                     total_size -= excess
                     break
 
-        # Maintain self._buffers[key] referencing the most recent segment for backwards compatibility
         most_recent = max(segments, key=lambda s: s["last_active"], default=None)
         if most_recent:
             self._buffers[key] = {
@@ -397,14 +397,15 @@ class StreamSlidingBuffer:
             for key in candidate_keys:
                 res = self._get_slice_for_key(key, chat_id, message_id, start, length)
                 if res is not None:
+                    self._hits += 1
                     return res
+            self._misses += 1
             return None
 
     def _get_slice_for_key(self, key: Tuple[str, int], chat_id: str, message_id: int, start: int, length: int) -> Optional[bytes]:
         now = time.time()
         self._last_access[key] = now
 
-        # Fast Path 1: Exact / Contained Header Cache Hit (0ms playback start)
         if key in self._headers and start < len(self._headers[key]):
             h = self._headers[key]
             available = len(h) - start
@@ -414,7 +415,6 @@ class StreamSlidingBuffer:
                 logger.info(f"BUFFER [{chat_id}:{message_id}] RAM Header Cache HIT: {length:,}B at offset {start:,} (instant 0ms playback start)")
                 return bytes(h[start:start + length])
 
-        # Fast Path 2: Exact / Contained Tail (MKV Cues / MP4 Moov atoms) Cache Hit
         if key in self._tails:
             t = self._tails[key]
             t_start = t["start"]
@@ -428,7 +428,6 @@ class StreamSlidingBuffer:
                     logger.info(f"BUFFER [{chat_id}:{message_id}] RAM Tail Cache HIT: {length:,}B at offset {start:,} (cues/moov metadata)")
                     return bytes(t["data"][offset_in_tail : offset_in_tail + length])
 
-        # Fast Path 3: Exact / Contained Multi-Segment Scrubbing Buffer Hit
         if key in self._segments:
             for seg in self._segments[key]:
                 if seg["start"] <= start < seg["end"]:
@@ -441,8 +440,6 @@ class StreamSlidingBuffer:
                         logger.info(f"BUFFER [{chat_id}:{message_id}] RAM Multi-Segment HIT: {length:,}B at offset {start:,} (instant scrub)")
                         return bytes(seg["data"][offset_in_seg : offset_in_seg + length])
 
-        # Enhanced Path 4: Contiguous Multi-Source Assembly (Header + Segments + Tail)
-        # Stitches contiguous bytes if a chunk spans across segment boundaries or header/segment borders
         assembled = bytearray()
         cur_offset = start
         end_offset = start + length
@@ -450,7 +447,6 @@ class StreamSlidingBuffer:
         while cur_offset < end_offset:
             chunk_found = False
 
-            # Check header
             if key in self._headers and cur_offset < len(self._headers[key]):
                 h = self._headers[key]
                 take = min(end_offset - cur_offset, len(h) - cur_offset)
@@ -459,7 +455,6 @@ class StreamSlidingBuffer:
                     cur_offset += take
                     chunk_found = True
 
-            # Check segments
             if not chunk_found and key in self._segments:
                 for seg in self._segments[key]:
                     if seg["start"] <= cur_offset < seg["end"]:
@@ -471,7 +466,6 @@ class StreamSlidingBuffer:
                         chunk_found = True
                         break
 
-            # Check tail
             if not chunk_found and key in self._tails:
                 t = self._tails[key]
                 t_start = t["start"]
@@ -492,7 +486,6 @@ class StreamSlidingBuffer:
             logger.info(f"BUFFER [{chat_id}:{message_id}] RAM Stitched Buffer HIT: {len(assembled):,}B at offset {start:,} (instant scrub)")
             return bytes(assembled)
 
-        # Fallback check for single _buffers (compat)
         if key in self._buffers:
             buf = self._buffers[key]
             buf_start = buf["start"]
@@ -542,7 +535,6 @@ class StreamSlidingBuffer:
                 data = getattr(res, "bytes", None) or (bytes(res) if isinstance(res, (bytes, bytearray)) else b"")
                 if data:
                     self.push_tail(str(chat_id), message_id, offset, data, tenant_id=t_uid)
-                    self.push(str(chat_id), message_id, offset, data, tenant_id=t_uid)
 
             tail_tasks = [_fetch_tail_part(tail_start)]
             if tail_chunk_idx > 0 and (tail_start - chunk_size) > 0:
@@ -572,7 +564,6 @@ class StreamSlidingBuffer:
             if rate_governor.is_cooling_down:
                 return
 
-            # Pre-warm 2 header chunks (1MB total) in parallel for instantaneous start
             async def _fetch_hdr_chunk(offset: int):
                 req = GetFileRequest(file_loc, offset=offset, limit=512 * 1024)
                 res = None
@@ -596,7 +587,6 @@ class StreamSlidingBuffer:
             await asyncio.gather(*tasks, return_exceptions=True)
             logger.info(f"BUFFER [{chat_id}:{message_id}] Initial header pre-warmed (up to 1MB ready for instant start)")
 
-            # Fetch tail if file > 2MB
             if actual_file_size > 2 * 1024 * 1024 and not self.get_tail_entry(chat_id, message_id, tenant_id=t_uid):
                 await self.prewarm_tail(client, chat_id, message_id, msg, actual_file_size, tenant_id=t_uid)
         except Exception as e:
@@ -604,13 +594,29 @@ class StreamSlidingBuffer:
 
     def get_stats(self) -> Dict[str, Any]:
         with self._lock:
+            total_header_bytes = sum(len(b) for b in list(self._headers.values()))
+            total_tail_bytes = sum(len(b.get("data", b"")) for b in list(self._tails.values()) if isinstance(b, dict))
+            total_seg_bytes = sum(
+                sum(len(seg.get("data", b"")) for seg in segs if isinstance(seg, dict))
+                for segs in list(self._segments.values())
+            )
             total_bytes = self._get_total_ram_bytes()
+            total_lookups = self._hits + self._misses
             return {
                 "active_streams_count": len(self._buffers),
                 "total_buffered_bytes": total_bytes,
                 "total_buffered_mb": round(total_bytes / (1024 * 1024), 2),
+                "global_budget_bytes": self.TOTAL_GLOBAL_RAM_BUDGET,
+                "header_bytes": total_header_bytes,
+                "tail_bytes": total_tail_bytes,
+                "segment_bytes": total_seg_bytes,
                 "headers_cached_count": len(self._headers),
                 "tails_cached_count": len(self._tails),
+                "retained_keys_count": len(self._retained_until),
+                "hits": self._hits,
+                "misses": self._misses,
+                "hit_ratio": round(self._hits / total_lookups, 4) if total_lookups else 0.0,
+                "evictions": self._evictions,
                 "max_buffer_bytes": self.MAX_RING_SIZE
             }
 
@@ -622,6 +628,10 @@ class StreamSlidingBuffer:
             self._tails.clear()
             self._last_access.clear()
             self._retained_until.clear()
+            self._last_evict_ts = 0.0
+            self._hits = 0
+            self._misses = 0
+            self._evictions = 0
 
 
 stream_buffer = StreamSlidingBuffer()

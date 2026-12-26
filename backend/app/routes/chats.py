@@ -198,6 +198,7 @@ def _canonicalize_disk_chat_item(raw_item: Dict[str, Any]) -> ChatItem:
     data = dict(raw_item)
     raw_id = data.get("id")
     ptype = str(data.get("type") or "").strip().lower()
+    # legacy caches stored raw positive ids; infer peer prefix from item type
     if isinstance(raw_id, int) and raw_id > 0:
         if ptype in ("channel", "supergroup"):
             marked = int(tg_utils.get_peer_id(PeerChannel(raw_id), add_mark=True))
@@ -269,6 +270,7 @@ def _schedule_disk_cache_save(tenant_uid: Optional[str] = None) -> None:
         _save_disk_cache(tenant_uid)
         return
 
+    # coalesce bursts of dialog updates into a single atomic disk write
     existing = _DISK_SAVE_TIMERS.get(key)
     if existing is not None and not existing.cancelled():
         return
@@ -843,8 +845,6 @@ def clear_chats_cache():
     _cache_time = 0
 
 
-
-
 @router.get("/chats", response_model=List[ChatItem])
 async def list_chats(
     request: Request,
@@ -892,7 +892,6 @@ async def list_chats(
             else:
                 raise HTTPException(status_code=500, detail=f"Failed to fetch Telegram dialogs: {str(e)}")
 
-    # Apply search filter if provided
     if search and search.strip():
         q = search.strip().lower()
         return [c for c in chats if q in c.name.lower() or (c.username and q in c.username.lower())]
@@ -958,7 +957,7 @@ class ResolveChatRequest(BaseModel):
 
 _MEDIA_CACHE_DIR = Path(tempfile.gettempdir()) / "tg_power_suite_chat_media"
 _MEDIA_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-_MAX_INLINE_MEDIA_BYTES = 25 * 1024 * 1024  # Guard RAM/tmp for direct inline chat downloads
+_MAX_INLINE_MEDIA_BYTES = 25 * 1024 * 1024
 
 
 async def _authorize_account_param(request: Optional[Request], account_id: Optional[str] = None) -> Optional[str]:
@@ -1175,7 +1174,6 @@ async def _fetch_forward_messages_range(
         if len(batch) < page_limit:
             has_more = False
             break
-        # Hit full page limit -> either fetch next page or signal caller has_more=True
         if page_idx == pages - 1:
             has_more = True
 
@@ -1205,6 +1203,7 @@ async def list_chat_topics(
     Lists forum/supergroup topics via Telethon `messages.GetForumTopicsRequest`.
     Returns `[]` cleanly for non-forum chats and degrades gracefully on timeouts/RPC errors.
     """
+    account_id = account_id if isinstance(account_id, str) else None
     client = await (_require_authorized_chat_client(request, account_id=account_id) if account_id is not None else _require_authorized_chat_client(request))
     limit = limit if isinstance(limit, int) else 100
     search_q = q.strip() if isinstance(q, str) and q.strip() else None
@@ -1303,6 +1302,7 @@ async def get_chat_messages(
     Separates `highest_observed_id`, `reconciled_boundary_id`, and `next_cursor` so WS pushes never
     advance the contiguous HTTP reconciliation boundary over gaps.
     """
+    account_id = account_id if isinstance(account_id, str) else None
     client = await (_require_authorized_chat_client(request, account_id=account_id) if account_id is not None else _require_authorized_chat_client(request))
     limit = limit if isinstance(limit, int) else 35
     offset_id = offset_id if isinstance(offset_id, int) else 0
@@ -1349,7 +1349,6 @@ async def get_chat_messages(
             raw_msgs = await client.get_messages(entity, **kwargs)
             valid_msgs = [m for m in (raw_msgs or []) if m]
 
-        # Optionally include latest N messages to catch missed edits during initial/incremental catch-up
         if reconcile_recent > 0 and not (search or msg_filter):
             try:
                 recent_kwargs: Dict[str, Any] = {"limit": reconcile_recent, "offset_id": 0}
@@ -1377,15 +1376,12 @@ async def get_chat_messages(
         batch_max_id = max(valid_ids) if valid_ids else 0
 
         if topic_id is not None:
-            # Topic-filtered reads must not advance chat-level reconciliation watermarks.
             wm = prev_wm
         elif is_forward:
             contiguous_top = batch_max_id if valid_ids else min_id
-            # Advance reconciled_boundary_id ONLY through contiguously returned messages
             next_cursor = contiguous_top
             reconciled_boundary = max(int(prev_wm.get("reconciled_boundary_id") or 0), contiguous_top)
             if hi_obs > reconciled_boundary and valid_ids and not has_more_forward and len(valid_ids) < limit:
-                # Reached end of Telegram history for this range
                 reconciled_boundary = max(reconciled_boundary, hi_obs)
             elif hi_obs > reconciled_boundary:
                 has_more_forward = has_more_forward or (len(valid_ids) >= limit)
@@ -1398,7 +1394,6 @@ async def get_chat_messages(
                 next_reconcile_cursor=next_cursor,
             )
         else:
-            # Backward initial load (`offset_id == 0`, unfiltered) establishes clean initial reconciled tip
             reconciled_val = batch_max_id if (offset_id == 0 and not search and msg_filter is None and batch_max_id > 0) else None
             wm = await sync_journal.update_watermarks(
                 tenant_id=tenant_uid,
@@ -1514,6 +1509,7 @@ async def reconcile_chat_state(
     account_id: Optional[str] = Query(None),
 ):
     """Unified gap, edit, deletion, and watermark reconciliation for one chat."""
+    account_id = account_id if isinstance(account_id, str) else None
     if account_id is not None and str(account_id).strip() not in ("", "default"):
         await _authorize_account_param(request, account_id)
     try:
@@ -1565,7 +1561,6 @@ async def reconcile_chat_state(
                 fetch_all=payload.fetch_all,
             )
 
-        # Fetch bounded recent window from tip (`offset_id=0`) to detect edits and candidate deletions
         win_limit = max(1, min(payload.window_size, 200))
         recent_raw = await client.get_messages(entity, limit=win_limit, offset_id=0)
         if not isinstance(recent_raw, list):
@@ -1573,7 +1568,6 @@ async def reconcile_chat_state(
 
         reported_total = getattr(recent_raw, "total", None)
         recent_msgs = [m for m in recent_raw if _is_valid_message_obj(m)]
-        # Guard against an incomplete/malformed empty batch when Telegram reports non-zero history total
         if isinstance(reported_total, int) and reported_total > 0 and len(recent_msgs) == 0:
             raise RuntimeError("Incomplete empty response from Telegram while total history > 0.")
 
@@ -1587,20 +1581,17 @@ async def reconcile_chat_state(
                 win_min = min(recent_ids)
                 for kid in clean_known:
                     if kid not in recent_ids:
-                        # Any ID >= win_min (including newest message > win_max!) OR all remaining if reached bottom of history
                         if kid >= win_min or len(recent_msgs) < win_limit:
                             candidate_deleted.append(kid)
                         else:
                             older_known_to_verify.append(kid)
             elif len(new_msgs) == 0:
-                # Chat returned zero messages cleanly (empty chat): check all known_ids carefully
                 candidate_deleted = list(clean_known)
 
         supports_ids = _supports_ids_lookup(client)
         extra_verified_msgs: List[Any] = []
         deleted_ids: List[int] = []
 
-        # Explicitly verify candidate deletions and older scrollback edits/deletes when client supports `ids=`
         ids_to_probe = sorted(set(candidate_deleted) | set(older_known_to_verify[-100:]))
         if ids_to_probe and supports_ids:
             try:
@@ -1611,7 +1602,6 @@ async def reconcile_chat_state(
                 logger.debug(f"Exact IDs verification failed (preserving without false tombstones): {probe_err}")
                 deleted_ids = []
         elif candidate_deleted:
-            # Mock clients without `ids=` param: only delete when `recent_ids` proved window coverage cleanly
             deleted_ids = candidate_deleted if (recent_ids or getattr(recent_raw, "total", None) == 0) else []
 
         combined_by_id: Dict[int, Any] = {}
@@ -1890,7 +1880,6 @@ async def send_chat_file(
                     break
                 tmp.write(chunk)
 
-        # Preserve original filename if NamedTemporaryFile altered stem
         target_path = str(Path(tmp_path).with_name(safe_name))
         if target_path != tmp_path:
             try:
@@ -2428,7 +2417,6 @@ async def get_inline_chat_media(chat_id: str, message_id: int, request: Request)
     safe_chat = sanitize_safe_id(chat_id)
     cache_stem = f"{safe_chat}_{message_id}"
 
-    # Check if already cached
     existing = list(_MEDIA_CACHE_DIR.glob(f"{cache_stem}.*"))
     if existing and existing[0].is_file() and existing[0].stat().st_size > 0:
         cached_path = existing[0]
@@ -2477,7 +2465,6 @@ async def get_inline_chat_media(chat_id: str, message_id: int, request: Request)
             else:
                 ext = ".bin"
 
-        # For TGS animated stickers, fall back to thumbnail bytes when available
         if mime_type == "application/x-tgsticker":
             thumb_bytes = await client.download_media(msg, thumb=-1, file=bytes)
             if thumb_bytes:

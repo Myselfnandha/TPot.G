@@ -1,4 +1,5 @@
 import os
+import subprocess
 import asyncio
 import logging
 from collections import OrderedDict
@@ -46,6 +47,7 @@ async def _resolve_subtitle_client(
     from app.auth import _get_verified_principal
     import app.config as app_config
     principal = _get_verified_principal(request) if request is not None else None
+    # ignore mock objects on request.state so tests don't trip tenant resolution
     raw_grant = getattr(getattr(request, "state", None), "grant", None) if request is not None else None
     grant = raw_grant if (raw_grant is not None and not hasattr(raw_grant, "assert_called")) else None
     tenant_user_id = principal.user_id if principal else getattr(grant, "user_id", None)
@@ -128,6 +130,7 @@ async def get_stream_subtitles(chat_id: str, message_id: int, sub_index: int, re
         raise HTTPException(status_code=503, detail="Telegram client is not connected.")
 
     cache_key = (str(tenant_user_id or "default"), clean_chat_id, message_id, sub_index, fmt)
+    # lru touch so hot subtitle tracks stay in memory across seeks
     if cache_key in _SUBTITLE_CACHE:
         _SUBTITLE_CACHE.move_to_end(cache_key)
         return Response(content=_SUBTITLE_CACHE[cache_key], media_type=media_type)
@@ -264,11 +267,13 @@ async def get_stream_subtitles(chat_id: str, message_id: int, sub_index: int, re
     ])
     sub_timeout = 25.0 if is_loopback_http else 10.0
     try:
+        _win_no_win = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
         proc = await asyncio.create_subprocess_exec(
             *cmd,
             stdin=asyncio.subprocess.PIPE if sub_target == "pipe:0" else None,
             stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE
+            stderr=asyncio.subprocess.PIPE,
+            **_win_no_win,
         )
         try:
             stdout_data, _ = await asyncio.wait_for(
@@ -371,7 +376,6 @@ async def download_media_subtitles(chat_id: str, message_id: int, request: Reque
     if not filename:
         filename = f"media_{message_id}.bin"
 
-    # Check local cache first
     scoped_name = _scoped_subtitle_name(filename, t_uid_str)
     cached_sub = subtitle_service.get_cached_subtitle(scoped_name)
     if not cached_sub:
@@ -400,7 +404,6 @@ async def download_media_subtitles(chat_id: str, message_id: int, request: Reque
         except Exception as read_err:
             logger.debug(f"Subtitle download read error: {read_err}")
 
-    # Return valid blank SRT with 200 OK so media player does not display network error popup
     blank_srt = b"1\n00:00:00,000 --> 00:00:01,000\n\n"
     return Response(
         content=blank_srt,

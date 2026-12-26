@@ -48,20 +48,23 @@ def _get_or_create_auth_token() -> str:
     from app.config import DATA_DIR
     token_file = DATA_DIR / ".rust_core_token"
     try:
-        if token_file.exists():
-            content = token_file.read_text().strip()
-            if content:
-                os.environ["TG_RUST_CORE_AUTH_TOKEN"] = content
-                return content
-    except Exception:
+        content = token_file.read_text().strip()
+        if content:
+            os.environ["TG_RUST_CORE_AUTH_TOKEN"] = content
+            return content
+    except FileNotFoundError:
         pass
+    except Exception as read_err:
+        # fail loud if token file exists but isn't readable instead of silently rotating and breaking sidecar auth
+        logger.warning(f"Failed to read {token_file}: {read_err}; refusing to silently rotate token")
+        raise RuntimeError(f"Unable to read Rust core auth token at {token_file}: {read_err}") from read_err
     new_token = secrets.token_hex(32)
     try:
         token_file.parent.mkdir(parents=True, exist_ok=True)
         token_file.write_text(new_token)
         os.chmod(token_file, 0o600)
-    except Exception:
-        pass
+    except Exception as write_err:
+        logger.warning(f"Failed to persist Rust core auth token to {token_file}: {write_err}")
     os.environ["TG_RUST_CORE_AUTH_TOKEN"] = new_token
     return new_token
 
@@ -245,7 +248,6 @@ class RustBridge:
                 self._client_loop = current_loop
             if self._client_loop == current_loop:
                 return self._client
-            # Close stale client cleanly when event loop changed to avoid socket leaks
             old_client = self._client
             old_loop = getattr(self, "_client_loop", None)
             if old_loop and not old_loop.is_closed():
@@ -294,41 +296,81 @@ class RustBridge:
                 return c
         return None
 
-    async def is_healthy(self) -> bool:
+    async def is_healthy(self, force_refresh: bool = False) -> bool:
         now = time.monotonic()
         if getattr(self, "_token_mismatch", False):
             return False
         if now < getattr(self, "_circuit_broken_until", 0.0):
             return False
         ttl = 10.0 if getattr(self, "_cached_healthy", False) else 2.0
-        if (now - getattr(self, "_last_health_time", 0.0)) < ttl:
+        if not force_refresh and (now - getattr(self, "_last_health_time", 0.0)) < ttl:
             return getattr(self, "_cached_healthy", False)
         try:
-            # Use a dedicated lightweight client to avoid pool contention with streaming
-            health_client = httpx.AsyncClient(
-                base_url=self.base_url,
-                headers={"Authorization": f"Bearer {_RUST_CORE_AUTH_TOKEN}"},
-                timeout=httpx.Timeout(2.0, connect=1.0),
-                limits=httpx.Limits(max_connections=4),
-            )
+            health_client = self._get_client()
             resp = await health_client.get("/health", timeout=2.0)
-            await health_client.aclose()
             if resp.status_code == 200:
                 data = resp.json()
-                active = data.get("active_accounts", 0)
-                ok = data.get("status") == "ok" and active > 0
-                if data.get("status") == "ok" and active == 0:
+                active = int(data.get("active_accounts", 0) or 0)
+                process_ok = data.get("status") == "ok"
+                ready = bool(data.get("ready", active > 0))
+                ok = process_ok and (active > 0 or ready)
+                self._process_healthy = process_ok
+                self._last_active_accounts = active
+                if process_ok and active == 0:
                     self._schedule_session_registration()
                 self._cached_healthy = ok
                 self._last_health_time = now
                 return ok
         except Exception as e:
             logger.warning(f"RustBridge is_healthy() exception: {type(e).__name__}: {e}")
+            self._process_healthy = False
             self._cached_healthy = False
             self._last_health_time = now
             return False
+        self._process_healthy = False
         self._cached_healthy = False
         self._last_health_time = now
+        return False
+
+    async def wait_until_ready(
+        self,
+        timeout_s: float = 5.0,
+        cancel_event: Optional[asyncio.Event] = None,
+    ) -> bool:
+        """Bounded, cancellation-aware readiness wait separating process health from session registration."""
+        if await self.is_healthy():
+            return True
+        if getattr(self, "_token_mismatch", False):
+            return False
+        if time.monotonic() < getattr(self, "_circuit_broken_until", 0.0):
+            return False
+
+        # Re-probe process health once without reusing stale negative cache.
+        if await self.is_healthy(force_refresh=True):
+            return True
+        if not getattr(self, "_process_healthy", False):
+            return False
+
+        deadline = time.monotonic() + max(0.2, float(timeout_s))
+        self._schedule_session_registration()
+        while time.monotonic() < deadline:
+            if cancel_event is not None and cancel_event.is_set():
+                return False
+            reg_task = getattr(self, "_register_task", None)
+            remaining = max(0.05, deadline - time.monotonic())
+            if reg_task is not None and not reg_task.done():
+                try:
+                    await asyncio.wait_for(asyncio.shield(reg_task), timeout=min(0.5, remaining))
+                except asyncio.TimeoutError:
+                    pass
+                except Exception:
+                    pass
+            else:
+                await asyncio.sleep(min(0.1, remaining))
+            if await self.is_healthy(force_refresh=True):
+                return True
+            if not getattr(self, "_process_healthy", False):
+                return False
         return False
 
     async def _verify_auth_token(self) -> bool:
@@ -364,7 +406,6 @@ class RustBridge:
 
     async def start_daemon(self, binary_path: Optional[str] = None) -> bool:
         async with self._lock:
-            # Check if an instance is already bound to target port
             try:
                 probe = await self._get_client().get("/health", timeout=1.5)
                 if probe.status_code == 200:
@@ -374,6 +415,10 @@ class RustBridge:
                     return True
             except Exception:
                 pass
+
+            if self._process is not None and self._process.poll() is None:
+                logger.warning("tg-rust-core process %s is still running; refusing duplicate spawn", self._process.pid)
+                return False
 
             path = Path(binary_path) if binary_path else self.find_binary()
             if not path or not path.exists():
@@ -389,6 +434,12 @@ class RustBridge:
                 env["DATA_DIR"] = str(DATA_DIR)
                 log_path = DATA_DIR / "rust_core.log"
                 log_path.parent.mkdir(parents=True, exist_ok=True)
+                if log_path.exists() and log_path.stat().st_size > 10 * 1024 * 1024:
+                    rotated = DATA_DIR / "rust_core.log.1"
+                    try:
+                        os.replace(log_path, rotated)
+                    except OSError as rot_err:
+                        logger.warning(f"Failed to rotate rust_core.log: {rot_err}")
                 if self._log_file and not self._log_file.closed:
                     try:
                         self._log_file.close()
@@ -518,7 +569,13 @@ class RustBridge:
             )
             if resp.status_code == 200:
                 self._token_mismatch = False
-                return resp.json().get("success", False)
+                ok = bool(resp.json().get("success", False))
+                if ok:
+                    # Immediately invalidate stale negative health cache after session registration.
+                    self._process_healthy = True
+                    self._cached_healthy = True
+                    self._last_health_time = time.monotonic()
+                return ok
             elif resp.status_code == 401:
                 self._token_mismatch = True
                 self.trip_circuit(60.0)
@@ -563,7 +620,10 @@ class RustBridge:
             if clean_tid:
                 payload["tenant_id"] = clean_tid
             resp = await client.post("/api/session/unregister", json=payload, timeout=5.0)
-            return resp.status_code == 200 and bool(resp.json().get("success", False))
+            ok = resp.status_code == 200 and bool(resp.json().get("success", False))
+            if ok:
+                self._last_health_time = 0.0
+            return ok
         except Exception as e:
             logger.debug(f"unregister_session notice: {e}")
             return False
@@ -645,7 +705,6 @@ class RustBridge:
                 if ok2:
                     logger.info("Successfully registered secondary Telegram session with Rust core")
 
-            # Register Slot 3 (extra Turbo account) when authorized
             try:
                 from app.telegram_client import TelegramClientManager
                 from telethon.sessions import StringSession
@@ -660,7 +719,6 @@ class RustBridge:
             except Exception as e:
                 logger.debug(f"Could not extract StringSession from Turbo slot #3 client: {e}")
 
-            # Register connected v3 multi-tenant accounts when feature flag enabled
             if RUST_MULTI_TENANT_ENABLED and API_ID:
                 try:
                     from app.telegram.client_manager import multi_tenant_manager

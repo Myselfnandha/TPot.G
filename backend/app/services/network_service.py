@@ -6,6 +6,7 @@ zero-configuration Cloudflare Quick Tunnel management for mobile VLC and cellula
 """
 
 import os
+import subprocess
 import re
 import io
 import socket
@@ -166,7 +167,6 @@ class NetworkService:
 
             bin_path = CLOUDFLARED_BIN
             if not bin_path.exists() or not os.access(bin_path, os.X_OK):
-                # Check system path
                 import shutil
                 sys_bin = shutil.which("cloudflared")
                 if sys_bin:
@@ -185,17 +185,18 @@ class NetworkService:
 
             logger.info(f"Starting Cloudflare Quick Tunnel: {' '.join(cmd)}")
             try:
+                _win_no_win = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
                 self._tunnel_proc = await asyncio.create_subprocess_exec(
                     *cmd,
                     stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE
+                    stderr=asyncio.subprocess.PIPE,
+                    **_win_no_win,
                 )
             except Exception as e:
                 self._tunnel_error = f"Failed to spawn cloudflared: {e}"
                 logger.error(self._tunnel_error)
                 return {"active": False, "url": None, "error": self._tunnel_error}
 
-            # Monitor output to extract https://*.trycloudflare.com URL
             url_future: asyncio.Future[str] = asyncio.get_event_loop().create_future()
 
             async def read_stream(stream, name):

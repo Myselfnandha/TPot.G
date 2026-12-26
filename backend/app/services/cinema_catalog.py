@@ -69,11 +69,12 @@ class CinemaCatalog:
         self._peer_write_locks: Dict[Tuple[str, str, str], asyncio.Lock] = {}
         self._hydrating_keys: set[str] = set()
         self._duration_probe_attempted: set[Tuple[str, int]] = set()
-        self.file_ref_max_age = 7200.0  # 2 hours file_reference freshness window
-        self.cache_ttl = 300.0  # 5 minutes in-memory cache TTL
+        self.file_ref_max_age = 7200.0
+        self.cache_ttl = 300.0
 
     def _get_peer_lock(self, tenant_id: str, account_id: str, canonical_id: str) -> asyncio.Lock:
         key = (str(tenant_id or "default"), str(account_id or "default"), str(canonical_id))
+        # per-peer locks keep concurrent syncs from interleaving sqlite writes for the same chat
         lock = self._peer_write_locks.get(key)
         if lock is None:
             lock = asyncio.Lock()
@@ -302,7 +303,6 @@ class CinemaCatalog:
             self._videos_cache[f"{canon_sk}_0"] = mem_entry
             self._trim_caches()
 
-            # Await SQLite persistence inside per-peer lock so add/delete order is strictly preserved
             await save_cinema_cached_videos_db(
                 canonical_id,
                 updated_videos,
@@ -1133,7 +1133,6 @@ class CinemaCatalog:
             if dur > 0:
                 return (dur, w, h)
 
-        # Fallback for non-faststart MP4/MOV whose moov atom resides at EOF
         file_size = int(getattr(doc, "size", 0) or video.get("size") or video.get("file_size") or 0)
         fname = str(video.get("filename", "")).lower()
         if file_size > 262144 and fname.endswith((".mp4", ".m4v", ".mov")):

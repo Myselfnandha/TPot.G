@@ -8,6 +8,7 @@ import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.TypedValue
 import android.view.KeyEvent
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -135,6 +136,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.session.MediaSession
@@ -143,6 +145,7 @@ import androidx.media3.ui.PlayerView
 import com.tgpowersuite.app.TgPowerApp
 import com.tgpowersuite.app.core.RustCoreBridge
 import com.tgpowersuite.app.core.TelemetryClient
+import com.tgpowersuite.app.data.CredentialStore
 import com.tgpowersuite.app.tv.player.AudioTrackCandidate
 import com.tgpowersuite.app.tv.player.AudioTrackPrefs
 import com.tgpowersuite.app.tv.player.SeekAccumulator
@@ -272,14 +275,51 @@ fun TvPlayerScreen(
     var playbackError by remember { mutableStateOf<String?>(null) }
 
     val tvPrefs = remember { context.getSharedPreferences("tv_ui_prefs", android.content.Context.MODE_PRIVATE) }
+    val credentialStore = remember { TgPowerApp.instance.credentialStore }
     val audioTrackPrefs = remember(tvPrefs) { AudioTrackPrefs(tvPrefs) }
-    val mediaKey = remember(request.chatId, request.messageId) { "${request.chatId}:${request.messageId}" }
-    var subtitleStyle by remember { mutableStateOf(SubtitleStylePrefs.loadFrom(tvPrefs)) }
+    val mediaKey = remember(request.chatId, request.messageId, request.streamUrl) {
+        AudioTrackPrefs.buildMediaKey(request.chatId, request.messageId)
+            ?: AudioTrackPrefs.buildUrlMediaKey(request.streamUrl)
+    }
+    val decoderMode = remember(request.streamUrl) { credentialStore.tvDecoderMode }
+    val initialSubSizeSp = remember(request.streamUrl) { credentialStore.tvSubtitleSizeSp }
+    var subtitleStyle by remember(request.streamUrl, initialSubSizeSp) {
+        mutableStateOf(SubtitleStylePrefs.loadFrom(tvPrefs, defaultSizeSp = initialSubSizeSp))
+    }
     val playbackStartElapsedMs = remember(request.streamUrl) { SystemClock.elapsedRealtime() }
 
-    val player = remember(request.streamUrl) {
-        val renderersFactory = DefaultRenderersFactory(context)
-            .setEnableDecoderFallback(true)
+    val player = remember(request.streamUrl, decoderMode) {
+        val renderersFactory = DefaultRenderersFactory(context).apply {
+            when (decoderMode) {
+                CredentialStore.TV_DECODER_SW -> {
+                    setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+                    setEnableDecoderFallback(true)
+                    setMediaCodecSelector(
+                        MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
+                            val infos = MediaCodecSelector.DEFAULT.getDecoderInfos(
+                                mimeType,
+                                requiresSecureDecoder,
+                                requiresTunnelingDecoder,
+                            )
+                            val (sw, hw) = infos.partition { info ->
+                                info.softwareOnly ||
+                                    info.name.startsWith("c2.android.", ignoreCase = true) ||
+                                    info.name.startsWith("omx.google.", ignoreCase = true)
+                            }
+                            if (sw.isNotEmpty()) sw + hw else infos
+                        },
+                    )
+                }
+                CredentialStore.TV_DECODER_HW -> {
+                    setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+                    setEnableDecoderFallback(true)
+                }
+                else -> {
+                    setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
+                    setEnableDecoderFallback(true)
+                }
+            }
+        }
         val authToken = if (StreamAuthHeaders.isLocalCoreUrl(request.streamUrl)) {
             RustCoreBridge.authToken
         } else {
@@ -504,7 +544,18 @@ fun TvPlayerScreen(
                 .build()
         }.getOrNull()
         var streamReadyReported = false
+        var playbackCompleteReported = false
         var audioPrefApplied = false
+        TelemetryClient.track(
+            context = context,
+            event = "playback_start",
+            player = "media3",
+            meta = buildMap {
+                put("decoder_mode", decoderMode.lowercase(Locale.ROOT))
+                put("resumed", request.resumePositionMs > 2_000L)
+                sanitizeMimeForTelemetry(request.mimeType)?.let { put("mime", it) }
+            },
+        )
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
@@ -523,9 +574,26 @@ fun TvPlayerScreen(
                                 fallbackMime = request.mimeType,
                                 error = null,
                                 decoderFallbackEnabled = true,
+                                decoderMode = decoderMode,
                             ),
                         )
                     }
+                } else if (playbackState == Player.STATE_ENDED && !playbackCompleteReported) {
+                    playbackCompleteReported = true
+                    val elapsedMs = (SystemClock.elapsedRealtime() - playbackStartElapsedMs).coerceAtLeast(0L)
+                    TelemetryClient.track(
+                        context = context,
+                        event = "playback_complete",
+                        player = "media3",
+                        durationMs = elapsedMs,
+                        meta = buildSanitizedPlaybackMeta(
+                            tracks = tracksSnapshot,
+                            fallbackMime = request.mimeType,
+                            error = null,
+                            decoderFallbackEnabled = true,
+                            decoderMode = decoderMode,
+                        ),
+                    )
                 }
             }
 
@@ -588,6 +656,7 @@ fun TvPlayerScreen(
                         fallbackMime = request.mimeType,
                         error = error,
                         decoderFallbackEnabled = true,
+                        decoderMode = decoderMode,
                     ),
                 )
                 playbackError = formatPlaybackError(error)
@@ -687,13 +756,12 @@ fun TvPlayerScreen(
             } else {
                 rootFocus
             }
+            val focused = requestFocusWithRetry(target, attempts = 6, delayMs = 16L)
             if (hudVisible) {
+                if (!focused && target !== playPauseFocus) {
+                    requestFocusWithRetry(playPauseFocus, attempts = 4, delayMs = 16L)
+                }
                 pendingDialogReturnTarget = null
-            }
-            for (attempt in 0 until 6) {
-                withFrameNanos {}
-                if (runCatching { target.requestFocus() }.isSuccess) break
-                delay(16L)
             }
         }
     }
@@ -755,7 +823,11 @@ fun TvPlayerScreen(
                         } else false
                     }
                     KeyEvent.KEYCODE_DPAD_LEFT -> {
-                        if ((!hudVisible || seekHoldFromHidden) && playbackError == null) {
+                        val isHeldFromHidden = seekHoldFromHidden && ev.nativeKeyEvent.repeatCount > 0
+                        if (seekHoldFromHidden && ev.nativeKeyEvent.repeatCount == 0 && hudVisible) {
+                            seekHoldFromHidden = false
+                        }
+                        if ((!hudVisible || isHeldFromHidden) && playbackError == null) {
                             if (!hudVisible && ev.nativeKeyEvent.repeatCount == 0) seekHoldFromHidden = true
                             if (ev.nativeKeyEvent.repeatCount > 0) seekRepeatSeen = true
                             val step = if (ev.nativeKeyEvent.repeatCount > 0) -30_000L else -10_000L
@@ -765,7 +837,11 @@ fun TvPlayerScreen(
                         } else false
                     }
                     KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                        if ((!hudVisible || seekHoldFromHidden) && playbackError == null) {
+                        val isHeldFromHidden = seekHoldFromHidden && ev.nativeKeyEvent.repeatCount > 0
+                        if (seekHoldFromHidden && ev.nativeKeyEvent.repeatCount == 0 && hudVisible) {
+                            seekHoldFromHidden = false
+                        }
+                        if ((!hudVisible || isHeldFromHidden) && playbackError == null) {
                             if (!hudVisible && ev.nativeKeyEvent.repeatCount == 0) seekHoldFromHidden = true
                             if (ev.nativeKeyEvent.repeatCount > 0) seekRepeatSeen = true
                             val step = if (ev.nativeKeyEvent.repeatCount > 0) 30_000L else 10_000L
@@ -906,7 +982,7 @@ fun TvPlayerScreen(
 
         CompositionLocalProvider(LocalTPotPalette provides playerPalette) {
             AnimatedVisibility(
-                visible = hudVisible,
+                visible = hudVisible && playbackError == null,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize(),
@@ -1268,6 +1344,7 @@ fun TvPlayerScreen(
                 onStyleChange = { updated ->
                     subtitleStyle = updated
                     updated.saveTo(tvPrefs)
+                    credentialStore.tvSubtitleSizeSp = updated.sizeSp
                 },
                 onSelect = { opt ->
                     player.trackSelectionParameters = player.trackSelectionParameters
@@ -1579,11 +1656,18 @@ private fun TrackPickerRow(
     }
 }
 
-private enum class SubtitleTextSize(val label: String, val fraction: Float, val previewSp: Float) {
-    SMALL("Small", 0.040f, 12f),
-    NORMAL("Normal", 0.0533f, 15f),
-    LARGE("Large", 0.068f, 18f),
-    XL("XL", 0.084f, 21f),
+private enum class SubtitleTextSize(val label: String, val fraction: Float, val previewSp: Float, val sizeSp: Int) {
+    SMALL("Small", 0.040f, 12f, 20),
+    NORMAL("Normal", 0.0533f, 15f, 24),
+    LARGE("Large", 0.068f, 18f, 28),
+    XL("XL", 0.084f, 21f, 32),
+}
+
+private fun subtitleTextSizeForSp(sizeSp: Int): SubtitleTextSize = when {
+    sizeSp <= 20 -> SubtitleTextSize.SMALL
+    sizeSp <= 26 -> SubtitleTextSize.NORMAL
+    sizeSp <= 30 -> SubtitleTextSize.LARGE
+    else -> SubtitleTextSize.XL
 }
 
 private enum class SubtitleTextColor(val label: String, val argb: Int) {
@@ -1611,6 +1695,7 @@ private data class SubtitleStylePrefs(
     val textColor: SubtitleTextColor = SubtitleTextColor.WHITE,
     val background: SubtitleBackground = SubtitleBackground.SHADOW,
     val position: SubtitlePosition = SubtitlePosition.NORMAL,
+    val sizeSp: Int = CredentialStore.DEFAULT_TV_SUBTITLE_SIZE_SP,
 ) {
     val isCustomized: Boolean
         get() = this != DEFAULT
@@ -1631,10 +1716,9 @@ private data class SubtitleStylePrefs(
         private const val KEY_BG = "sub_style_bg"
         private const val KEY_POS = "sub_style_pos"
 
-        fun loadFrom(prefs: SharedPreferences): SubtitleStylePrefs {
-            val size = prefs.getString(KEY_SIZE, null)
-                ?.let { runCatching { SubtitleTextSize.valueOf(it) }.getOrNull() }
-                ?: DEFAULT.textSize
+        fun loadFrom(prefs: SharedPreferences, defaultSizeSp: Int = CredentialStore.DEFAULT_TV_SUBTITLE_SIZE_SP): SubtitleStylePrefs {
+            val resolvedSizeSp = defaultSizeSp.coerceIn(14, 48)
+            val size = subtitleTextSizeForSp(resolvedSizeSp)
             val color = prefs.getString(KEY_COLOR, null)
                 ?.let { runCatching { SubtitleTextColor.valueOf(it) }.getOrNull() }
                 ?: DEFAULT.textColor
@@ -1644,7 +1728,7 @@ private data class SubtitleStylePrefs(
             val pos = prefs.getString(KEY_POS, null)
                 ?.let { runCatching { SubtitlePosition.valueOf(it) }.getOrNull() }
                 ?: DEFAULT.position
-            return SubtitleStylePrefs(size, color, bg, pos)
+            return SubtitleStylePrefs(size, color, bg, pos, resolvedSizeSp)
         }
     }
 }
@@ -1664,7 +1748,11 @@ private fun applySubtitleStyle(playerView: PlayerView, prefs: SubtitleStylePrefs
             null,
         ),
     )
-    subView.setFractionalTextSize(prefs.textSize.fraction)
+    if (prefs.sizeSp != CredentialStore.DEFAULT_TV_SUBTITLE_SIZE_SP || prefs.textSize != SubtitleTextSize.NORMAL) {
+        subView.setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, prefs.sizeSp.toFloat())
+    } else {
+        subView.setFractionalTextSize(prefs.textSize.fraction)
+    }
     subView.setBottomPaddingFraction(prefs.position.bottomPaddingFraction)
 }
 
@@ -1761,6 +1849,16 @@ private fun SubtitlePickerDialog(
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.40f)),
         ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .focusProperties { canFocus = false }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismiss,
+                    ),
+            )
             val panelWidth = (maxWidth * 0.50f)
                 .coerceAtLeast(420.dp.coerceAtMost(maxWidth))
                 .coerceAtMost(640.dp.coerceAtMost(maxWidth))
@@ -1777,6 +1875,9 @@ private fun SubtitlePickerDialog(
                         color = p.borderSubtle.copy(alpha = 0.8f),
                         shape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp),
                     )
+                    .pointerInput(Unit) {
+                        detectTapGestures {}
+                    }
                     .verticalScroll(rememberScrollState())
                     .padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1860,7 +1961,7 @@ private fun SubtitlePickerDialog(
                             SubtitleStylePill(
                                 label = opt.label,
                                 selected = style.textSize == opt,
-                                onClick = { onStyleChange(style.copy(textSize = opt)) },
+                                onClick = { onStyleChange(style.copy(textSize = opt, sizeSp = opt.sizeSp)) },
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -1941,6 +2042,16 @@ private fun TrackPickerDialog(
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.40f)),
         ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .focusProperties { canFocus = false }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismiss,
+                    ),
+            )
             val panelWidth = (maxWidth * 0.50f)
                 .coerceAtLeast(420.dp.coerceAtMost(maxWidth))
                 .coerceAtMost(640.dp.coerceAtMost(maxWidth))
@@ -1957,6 +2068,9 @@ private fun TrackPickerDialog(
                         color = p.borderSubtle.copy(alpha = 0.8f),
                         shape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp),
                     )
+                    .pointerInput(Unit) {
+                        detectTapGestures {}
+                    }
                     .verticalScroll(rememberScrollState())
                     .padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -2029,6 +2143,7 @@ private fun buildSanitizedPlaybackMeta(
     fallbackMime: String?,
     error: PlaybackException?,
     decoderFallbackEnabled: Boolean,
+    decoderMode: String,
 ): Map<String, Any?> {
     val rawError = if (error != null) {
         buildString {
@@ -2066,6 +2181,7 @@ private fun buildSanitizedPlaybackMeta(
             put("error_code", error.errorCode)
         }
         put("decoder_fallback", decoderFallbackEnabled)
+        put("decoder_mode", decoderMode.lowercase(Locale.ROOT))
         if (safeMime != null) {
             put("mime", safeMime)
         }

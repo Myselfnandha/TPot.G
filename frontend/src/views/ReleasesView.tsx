@@ -367,6 +367,7 @@ export const ReleasesView: React.FC = () => {
 
   const [watchlist, setWatchlist] = useState<WatchlistItem[]>([]);
   const [watchlistLoading, setWatchlistLoading] = useState(false);
+  // track per-item toggle state so double-clicks don't race watchlist requests
   const [watchlistBusyKeys, setWatchlistBusyKeys] = useState<Record<string, boolean>>({});
   const [newlyAvailableIds, setNewlyAvailableIds] = useState<number[]>([]);
 
@@ -909,14 +910,12 @@ export const ReleasesView: React.FC = () => {
 
   const rightContent = (
     <div className="flex flex-col min-h-full gap-4">
-      {/* Compact single-row toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-border/50">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           <h2 className="text-sm font-bold tracking-tight text-foreground mr-1 whitespace-nowrap">
             {activeWindowLabel}
           </h2>
 
-          {/* Type pills */}
           <div
             role="group"
             aria-label="Filter by media type"
@@ -942,7 +941,6 @@ export const ReleasesView: React.FC = () => {
             ))}
           </div>
 
-          {/* Language chips */}
           {!isWatchlistMode && (
             <div
               role="group"
@@ -1003,7 +1001,6 @@ export const ReleasesView: React.FC = () => {
         </div>
       </div>
 
-      {/* Unconfigured graceful banner */}
       {!isWatchlistMode && !configured && !loading && (
         <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 flex items-start gap-3">
           <div className="w-9 h-9 rounded-lg bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-300 shrink-0">
@@ -1029,7 +1026,6 @@ export const ReleasesView: React.FC = () => {
         </div>
       )}
 
-      {/* Newly available notification banner */}
       {isWatchlistMode && newlyAvailableIds.length > 0 && (
         <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2.5 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs text-emerald-200">
@@ -1059,7 +1055,6 @@ export const ReleasesView: React.FC = () => {
         />
       )}
 
-      {/* Content Area */}
       <div className="flex-1 min-h-0">
         {isWatchlistMode ? (
           watchlistLoading ? (
@@ -1098,7 +1093,6 @@ export const ReleasesView: React.FC = () => {
         )}
       </div>
 
-      {/* Pagination */}
       {!isWatchlistMode && configured && items.length > 0 && (page > 1 || hasNextPage) && (
         <div className="flex items-center justify-between pt-2 border-t border-border/40 text-xs">
           <span className="text-muted-foreground font-mono text-[11px]">
@@ -1132,7 +1126,6 @@ export const ReleasesView: React.FC = () => {
         </div>
       )}
 
-      {/* Required Attribution Footer */}
       <footer className="mt-auto pt-3 border-t border-border/40 flex flex-wrap items-center justify-between gap-2 text-[10px] text-muted-foreground">
         <div className="flex items-center gap-2">
           <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-sky-300 font-bold tracking-wider text-[9px]">
@@ -1166,12 +1159,10 @@ export const ReleasesView: React.FC = () => {
         resetScrollKey={`${selection}-${typeFilter}-${langFilter}-${notOnOttOnly}-${page}`}
       />
 
-      {/* Release Detail Modal */}
       <Dialog open={Boolean(selectedItem)} onOpenChange={(open) => !open && setSelectedItem(null)}>
         <DialogContent className="sm:max-w-3xl max-h-[90vh] overflow-y-auto scrollbar-thin p-0 gap-0 border-border/70">
           {selectedItem && (
             <>
-              {/* Hero Backdrop */}
               <div className="relative h-44 sm:h-56 w-full bg-zinc-950 overflow-hidden rounded-t-xl">
                 {(selectedItem.backdrop_url || selectedItem.poster_url) && (
                   <img
@@ -1229,7 +1220,6 @@ export const ReleasesView: React.FC = () => {
                 </div>
               </div>
 
-              {/* Modal Body */}
               <div className="p-4 sm:p-5 space-y-5">
                 {detailLoading && (
                   <div className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -1244,7 +1234,6 @@ export const ReleasesView: React.FC = () => {
                   </div>
                 )}
 
-                {/* Watchlist action row */}
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-1.5">
                     {selectedItem.cbfc_descriptors?.map((desc) => (
@@ -1279,7 +1268,6 @@ export const ReleasesView: React.FC = () => {
                   </Button>
                 </div>
 
-                {/* Release Timeline */}
                 {(selectedItem.in_cinemas || selectedItem.digital_release || selectedItem.physical_release) && (
                   <section className="space-y-1.5">
                     <h4 className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
@@ -1333,7 +1321,6 @@ export const ReleasesView: React.FC = () => {
                   </section>
                 )}
 
-                {/* Synopsis */}
                 <section className="space-y-1.5">
                   <h4 className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
                     Synopsis
@@ -1343,7 +1330,6 @@ export const ReleasesView: React.FC = () => {
                   </p>
                 </section>
 
-                {/* All 7 Platform Ratings */}
                 <section className="space-y-2">
                   <h4 className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
                     <Star className="w-3.5 h-3.5 text-amber-400" />
@@ -1371,7 +1357,6 @@ export const ReleasesView: React.FC = () => {
                   </div>
                 </section>
 
-                {/* OTT Availability */}
                 <section className="space-y-2">
                   <h4 className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
                     <TvMinimalPlay className="w-3.5 h-3.5 text-emerald-400" />
@@ -1414,7 +1399,6 @@ export const ReleasesView: React.FC = () => {
                   )}
                 </section>
 
-                {/* Cast */}
                 {selectedItem.cast && selectedItem.cast.length > 0 && (
                   <section className="space-y-2">
                     <h4 className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
@@ -1463,7 +1447,6 @@ export const ReleasesView: React.FC = () => {
                   </section>
                 )}
 
-                {/* Attribution line inside modal */}
                 <p className="text-[10px] text-muted-foreground pt-2 border-t border-border/40">
                   {attribution.tmdb} {attribution.justwatch}
                 </p>

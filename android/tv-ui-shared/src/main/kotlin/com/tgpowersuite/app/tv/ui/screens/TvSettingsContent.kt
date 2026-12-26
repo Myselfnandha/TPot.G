@@ -55,7 +55,6 @@ import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Icon
@@ -98,7 +97,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.tgpowersuite.app.tv.ui.components.LocalTvLastFocus
 import com.tgpowersuite.app.tv.ui.components.TvBadge
-import com.tgpowersuite.app.tv.ui.components.TvDpadTextField
 import com.tgpowersuite.app.tv.ui.components.TvFocusPill
 import com.tgpowersuite.app.tv.ui.components.TvPrimaryButton
 import com.tgpowersuite.app.tv.ui.components.TvSecondaryButton
@@ -116,10 +114,9 @@ private enum class TvSettingsCategory(
     val subtitle: String,
     val icon: ImageVector,
 ) {
-    PLAYBACK("Playback", "Default player, audio & subtitle fallbacks, and advanced buffering", Icons.Rounded.PlayArrow),
-    ACCOUNTS("Telegram accounts", "Primary session, additional accounts, and multi-account downloads", Icons.Rounded.People),
+    PLAYBACK("Playback", "Built-in vs external player, decoder, subtitles, and audio fallbacks", Icons.Rounded.PlayArrow),
+    ACCOUNTS("Telegram accounts", "Primary session and account status", Icons.Rounded.People),
     STORAGE("Storage & cache", "Temporary stream cache and automatic cleanup", Icons.Rounded.Storage),
-    DEVICES("Devices & pairing", "LAN access status, pairing codes, and paired device management", Icons.Rounded.Smartphone),
     APPEARANCE("Appearance", "Interface theme previews and visual style", Icons.Rounded.Palette),
     SYSTEM("System", "Playback diagnostics, app updates, telemetry, and reset", Icons.Rounded.Memory),
 }
@@ -135,25 +132,6 @@ private data class TvSettingsDrawerSpec(
     val title: String,
     val options: List<TvDrawerOption>,
     val returnFocus: FocusRequester? = null,
-)
-
-private data class PlayerEngineOption(
-    val key: String,
-    val label: String,
-    val subtitle: String,
-)
-
-private val PLAYER_ENGINE_OPTIONS = listOf(
-    PlayerEngineOption(
-        key = "exoplayer",
-        label = "Default player",
-        subtitle = "Media3 ExoPlayer with native Dolby Vision, HDR10, Atmos, and 5.1 / 7.1 bitstream passthrough on Android TV.",
-    ),
-    PlayerEngineOption(
-        key = "libmpv",
-        label = "New player",
-        subtitle = "Built-in mpvNova (libmpv) player.",
-    ),
 )
 
 private val DECODER_OPTIONS = listOf("HW+", "HW", "SW")
@@ -182,16 +160,13 @@ private val LocalSettingsDetailFocusTracker =
 @Composable
 fun TvSettingsContent(
     currentTheme: TPotThemeMode,
-    useVlcPlayer: Boolean,
+    useExternalPlayer: Boolean,
     accountSummary: String,
-    initialLanUrl: String,
-    initialLanToken: String,
     diagStatus: String,
     onSelectTheme: (TPotThemeMode) -> Unit,
-    onSelectPlayer: (Boolean) -> Unit,
+    onToggleExternalPlayer: (Boolean) -> Unit,
     onLogout: () -> Unit,
     onClearCache: () -> Unit,
-    onSaveLanConfig: (String, String) -> Unit,
     onRunHealthCheck: () -> Unit,
     autoTimeTheme: Boolean = false,
     dayTheme: TPotThemeMode = TPotThemeMode.ONYX_DARK,
@@ -201,34 +176,28 @@ fun TvSettingsContent(
     onSelectNightTheme: (TPotThemeMode) -> Unit = {},
     initialAudioLang: String = AUDIO_FALLBACK_OPTIONS.first(),
     initialSubtitleLang: String = SUBTITLE_FALLBACK_OPTIONS.first(),
-    initialMultiAccount: Boolean = true,
     onAudioLangChange: (String) -> Unit = {},
     onSubtitleLangChange: (String) -> Unit = {},
-    onMultiAccountChange: (Boolean) -> Unit = {},
     appVersion: String = "—",
     autoUpdateEnabled: Boolean = true,
     minorUpdatesEnabled: Boolean = false,
-    betaUpdatesEnabled: Boolean = false,
     updateStatusText: String = "Ready",
     availableUpdateTag: String? = null,
     availableUpdateNotes: String? = null,
     updateDownloadPercent: Int? = null,
     onToggleAutoUpdate: (Boolean) -> Unit = {},
     onToggleMinorUpdates: (Boolean) -> Unit = {},
-    onToggleBetaUpdates: (Boolean) -> Unit = {},
     onCheckForUpdates: () -> Unit = {},
     onDownloadAndInstallUpdate: () -> Unit = {},
     telemetryEnabled: Boolean = true,
     onToggleTelemetry: (Boolean) -> Unit = {},
-    playerEngine: String = "libmpv",
+    preferredExternalPlayer: String? = null,
+    availableExternalPlayers: List<Pair<String, String>> = emptyList(),
+    onSelectPreferredExternalPlayer: (String?) -> Unit = {},
     decoderMode: String = "HW+",
     subtitleSizeSp: Int = 24,
-    onSelectPlayerEngine: ((String) -> Unit)? = null,
     onSelectDecoderMode: (String) -> Unit = {},
     onSelectSubtitleSize: (Int) -> Unit = {},
-    initialBuiltInPlayerEngine: String? = null,
-    onSelectBuiltInPlayerEngine: ((String) -> Unit)? = null,
-    onToggleExternalPlayer: ((Boolean) -> Unit)? = null,
     updateState: TvUpdateState? = null,
     updateReadyToInstall: Boolean = false,
     onInstallUpdate: (() -> Unit)? = null,
@@ -240,7 +209,6 @@ fun TvSettingsContent(
     val lastFocus = LocalTvLastFocus.current
     var category by rememberSaveable { mutableStateOf(TvSettingsCategory.PLAYBACK) }
     var lastFocusedInDetailPane by rememberSaveable { mutableStateOf(false) }
-    var lastFocusedDetailTitle by rememberSaveable { mutableStateOf<String?>(null) }
     var savedScrollIndex by rememberSaveable { mutableIntStateOf(0) }
     var savedScrollOffset by rememberSaveable { mutableIntStateOf(0) }
     var lastDetailRequester by remember { mutableStateOf<FocusRequester?>(null) }
@@ -275,13 +243,12 @@ fun TvSettingsContent(
         }
     }
 
-    val defaultPlayerFocus = remember { FocusRequester() }
     val externalPlayerFocus = remember { FocusRequester() }
+    val preferredExternalPlayerFocus = remember { FocusRequester() }
     val decoderFocus = remember { FocusRequester() }
     val subtitleSizeFocus = remember { FocusRequester() }
     val audioFocus = remember { FocusRequester() }
     val subtitleFocus = remember { FocusRequester() }
-    val advancedFocus = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {
         requestFocusWithRetry(categoryRequesters[category.ordinal])
@@ -305,14 +272,10 @@ fun TvSettingsContent(
 
     var audioLang by remember(initialAudioLang) { mutableStateOf(initialAudioLang) }
     var subtitleLang by remember(initialSubtitleLang) { mutableStateOf(initialSubtitleLang) }
-    var multiAccountEnabled by remember(initialMultiAccount) { mutableStateOf(initialMultiAccount) }
-    var lanUrl by remember(initialLanUrl) { mutableStateOf(initialLanUrl) }
-    var lanToken by remember(initialLanToken) { mutableStateOf(initialLanToken) }
     val logoutFocus = remember { FocusRequester() }
     val clearCacheFocus = remember { FocusRequester() }
     val resetPrefsFocus = remember { FocusRequester() }
 
-    // Effective update state merges optional TvUpdateState model with flat legacy params.
     val resolvedVersion = updateState?.currentVersion?.takeIf { it.isNotBlank() } ?: appVersion
     val resolvedAutoUpdate = updateState?.autoUpdateEnabled ?: autoUpdateEnabled
     val resolvedMinorUpdates = updateState?.minorUpdatesEnabled ?: minorUpdatesEnabled
@@ -347,24 +310,11 @@ fun TvSettingsContent(
         }
     }
 
-    val isExternalPlayerEnabled = playerEngine == "external" || useVlcPlayer
-    var builtInEngine by remember(initialBuiltInPlayerEngine) {
-        mutableStateOf(
-            when {
-                initialBuiltInPlayerEngine == "exoplayer" || initialBuiltInPlayerEngine == "libmpv" -> initialBuiltInPlayerEngine
-                playerEngine == "exoplayer" || playerEngine == "libmpv" -> playerEngine
-                else -> "exoplayer"
-            },
-        )
+    val selectedExternalLabel = when {
+        preferredExternalPlayer.isNullOrBlank() -> "Auto (first installed)"
+        else -> availableExternalPlayers.firstOrNull { it.first == preferredExternalPlayer }?.second
+            ?: preferredExternalPlayer
     }
-    LaunchedEffect(playerEngine) {
-        if (playerEngine == "exoplayer" || playerEngine == "libmpv") {
-            builtInEngine = playerEngine
-        }
-    }
-    val selectedEngineOption = PLAYER_ENGINE_OPTIONS.firstOrNull { it.key == builtInEngine }
-        ?: PLAYER_ENGINE_OPTIONS.first()
-    val engineDisplay = selectedEngineOption.label
 
     Box(modifier = Modifier.fillMaxSize()) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -390,7 +340,6 @@ fun TvSettingsContent(
                     .focusGroup(),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                // Settings Header
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -493,7 +442,6 @@ fun TvSettingsContent(
                     horizontalArrangement = Arrangement.spacedBy(if (isCompact) 0.dp else 24.dp),
                 ) {
                     if (!isCompact) {
-                        // Left Sidebar
                         Column(
                             modifier = Modifier
                                 .width(235.dp)
@@ -521,16 +469,14 @@ fun TvSettingsContent(
                     }
 
                     val detailFocusTracker = remember(category, detailState) {
-                        { title: String, req: FocusRequester ->
+                        { _: String, req: FocusRequester ->
                             lastFocusedInDetailPane = true
-                            lastFocusedDetailTitle = title
                             lastDetailRequester = req
                             savedScrollIndex = detailState.firstVisibleItemIndex
                             savedScrollOffset = detailState.firstVisibleItemScrollOffset
                         }
                     }
 
-                    // Right Detail Pane
                     CompositionLocalProvider(LocalSettingsDetailFocusTracker provides detailFocusTracker) {
                     LazyColumn(
                         state = detailState,
@@ -563,63 +509,61 @@ fun TvSettingsContent(
                                 item {
                                     SettingsGroupCard {
                                         SettingsRow(
-                                            title = "Default player",
-                                            description = selectedEngineOption.subtitle,
-                                            modifier = Modifier.focusRequester(defaultPlayerFocus),
+                                            title = "External player",
+                                            description = "Launch videos in an external player (VLC, MX Player, etc.) instead of the built-in TV player.",
+                                            badgeText = if (useExternalPlayer) "External" else "Built-in",
+                                            badgeBg = if (useExternalPlayer) p.accentDim else p.bgSurfaceAlt,
+                                            badgeFg = if (useExternalPlayer) p.accentBright else p.textSecondary,
+                                            modifier = Modifier.focusRequester(externalPlayerFocus),
+                                            onClick = { onToggleExternalPlayer(!useExternalPlayer) },
+                                        ) {
+                                            TvFocusSwitch(checked = useExternalPlayer)
+                                        }
+                                        SettingsDivider()
+                                        SettingsRow(
+                                            title = "Preferred external player",
+                                            description = if (availableExternalPlayers.isEmpty()) {
+                                                "No external players detected on this TV. Uses Android system chooser."
+                                            } else {
+                                                "Player app launched when External player is enabled."
+                                            },
+                                            modifier = Modifier.focusRequester(preferredExternalPlayerFocus),
                                             onClick = {
-                                                activeDrawer = TvSettingsDrawerSpec(
-                                                    title = "Built-in player",
-                                                    returnFocus = defaultPlayerFocus,
-                                                    options = PLAYER_ENGINE_OPTIONS.map { option ->
+                                                val options = buildList {
+                                                    add(
                                                         TvDrawerOption(
-                                                            label = option.label,
-                                                            subtitle = option.subtitle,
-                                                            selected = builtInEngine == option.key,
-                                                            onSelect = {
-                                                                builtInEngine = option.key
-                                                                if (onSelectBuiltInPlayerEngine != null) {
-                                                                    onSelectBuiltInPlayerEngine(option.key)
-                                                                } else {
-                                                                    onSelectPlayerEngine?.invoke(option.key)
-                                                                    onSelectPlayer(false)
-                                                                }
-                                                            },
+                                                            label = "Auto (first installed)",
+                                                            subtitle = "Automatically picks the best installed player.",
+                                                            selected = preferredExternalPlayer.isNullOrBlank(),
+                                                            onSelect = { onSelectPreferredExternalPlayer(null) },
+                                                        ),
+                                                    )
+                                                    availableExternalPlayers.forEach { (pkg, label) ->
+                                                        add(
+                                                            TvDrawerOption(
+                                                                label = label,
+                                                                subtitle = pkg,
+                                                                selected = preferredExternalPlayer == pkg,
+                                                                onSelect = { onSelectPreferredExternalPlayer(pkg) },
+                                                            ),
                                                         )
-                                                    },
+                                                    }
+                                                }
+                                                activeDrawer = TvSettingsDrawerSpec(
+                                                    title = "Preferred external player",
+                                                    returnFocus = preferredExternalPlayerFocus,
+                                                    options = options,
                                                 )
                                             },
                                         ) {
                                             TvSettingsValuePill(
-                                                value = engineDisplay,
+                                                value = selectedExternalLabel,
                                             )
                                         }
                                         SettingsDivider()
                                         SettingsRow(
-                                            title = "External player",
-                                            description = "Launch videos in an external player (mpvNova, VLC, etc.) instead of the built-in player.",
-                                            badgeText = if (isExternalPlayerEnabled) "On" else "Off",
-                                            badgeBg = if (isExternalPlayerEnabled) p.accentDim else p.bgSurfaceAlt,
-                                            badgeFg = if (isExternalPlayerEnabled) p.accentBright else p.textSecondary,
-                                            modifier = Modifier.focusRequester(externalPlayerFocus),
-                                            onClick = {
-                                                val next = !isExternalPlayerEnabled
-                                                if (onToggleExternalPlayer != null) {
-                                                    onToggleExternalPlayer(next)
-                                                } else if (next) {
-                                                    onSelectPlayerEngine?.invoke("external")
-                                                    onSelectPlayer(true)
-                                                } else {
-                                                    onSelectPlayerEngine?.invoke(builtInEngine)
-                                                    onSelectPlayer(false)
-                                                }
-                                            },
-                                        ) {
-                                            TvFocusSwitch(checked = isExternalPlayerEnabled)
-                                        }
-                                        SettingsDivider()
-                                        SettingsRow(
                                             title = "Decoder mode",
-                                            description = "Hardware or software decoding for the built-in mpvNova / libmpv player.",
+                                            description = "Hardware or software decoding for the built-in TV player.",
                                             modifier = Modifier.focusRequester(decoderFocus),
                                             onClick = {
                                                 activeDrawer = TvSettingsDrawerSpec(
@@ -777,21 +721,6 @@ fun TvSettingsContent(
                                         }
                                         SettingsDivider()
                                         SettingsRow(
-                                            title = "Multi-account downloads",
-                                            description = "Distributes media chunk downloads across connected MTProto sessions to reduce throttling.",
-                                            badgeText = if (multiAccountEnabled) "Enabled" else "Off",
-                                            badgeBg = p.accentAmber.copy(alpha = if (p.isDark) 0.18f else 0.14f),
-                                            badgeFg = p.accentAmber,
-                                            onClick = {
-                                                val next = !multiAccountEnabled
-                                                multiAccountEnabled = next
-                                                onMultiAccountChange(next)
-                                            },
-                                        ) {
-                                            TvFocusSwitch(checked = multiAccountEnabled)
-                                        }
-                                        SettingsDivider()
-                                        SettingsRow(
                                             title = "Additional accounts",
                                             description = "Only the primary authorized account is active on this TV. Additional account login is not yet available on Android TV.",
                                             badgeText = "Primary only",
@@ -843,55 +772,6 @@ fun TvSettingsContent(
                                             description = "Temporary preview chunks, stream cache files, and orphaned staging data are cleared automatically on app startup and exit. Telegram sessions and settings are never removed.",
                                         ) {
                                             TvSettingsValuePill(value = "On start & exit")
-                                        }
-                                    }
-                                }
-                            }
-
-                            TvSettingsCategory.DEVICES -> {
-                                item {
-                                    SettingsGroupCard {
-                                        SettingsRow(
-                                            title = "LAN access status",
-                                            description = "Local server endpoint reachable by TVs, phones, and browsers on your network.",
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(TvTokens.CardRadiusSmall))
-                                                    .background(p.bgRoot)
-                                                    .border(1.dp, p.borderSubtle, RoundedCornerShape(TvTokens.CardRadiusSmall))
-                                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                                            ) {
-                                                Text(
-                                                    lanUrl.ifBlank { "Not configured" },
-                                                    color = p.textPrimary,
-                                                    fontSize = 12.sp,
-                                                    fontFamily = FontFamily.Monospace,
-                                                )
-                                            }
-                                        }
-                                        SettingsDivider()
-                                        Column(
-                                            modifier = Modifier.fillMaxWidth().padding(16.dp),
-                                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                                        ) {
-                                            Text("Desktop / LAN Sync Endpoint", color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                                TvDpadTextField(value = lanUrl, onValueChange = { lanUrl = it }, label = "LAN URL", modifier = Modifier.weight(1f))
-                                                TvDpadTextField(value = lanToken, onValueChange = { lanToken = it }, label = "Token", modifier = Modifier.width(180.dp))
-                                            }
-                                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                TvPrimaryButton(
-                                                    label = "Save LAN Config",
-                                                    onClick = { onSaveLanConfig(lanUrl.trim(), lanToken.trim()) },
-                                                    compact = true,
-                                                )
-                                                Text(
-                                                    text = "Applies to LAN sync on your local network.",
-                                                    color = p.textSecondary,
-                                                    fontSize = 12.sp,
-                                                )
-                                            }
                                         }
                                     }
                                 }
@@ -968,7 +848,6 @@ fun TvSettingsContent(
                                                 TvBadge("${currentTheme.displayName} (${currentTheme.subtitle})", p.bgSurfaceAlt, p.textPrimary)
                                             }
 
-                                            // Exactly 2 theme cards side-by-side
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
@@ -1150,7 +1029,7 @@ fun TvSettingsContent(
                                                     }
                                                     else -> {
                                                         TvPrimaryButton(
-                                                            label = "Install update",
+                                                            label = "Download & Install",
                                                             icon = Icons.Rounded.Download,
                                                             onClick = onDownloadAndInstallUpdate,
                                                             compact = true,
@@ -1234,19 +1113,18 @@ fun TvSettingsContent(
                                                                     val defaultSub = SUBTITLE_FALLBACK_OPTIONS.first()
                                                                     audioLang = defaultAudio
                                                                     subtitleLang = defaultSub
-                                                                    multiAccountEnabled = true
                                                                     onAudioLangChange(defaultAudio)
                                                                     onSubtitleLangChange(defaultSub)
-                                                                    onMultiAccountChange(true)
-                                                                    onSelectPlayerEngine?.invoke("libmpv")
-                                                                    onSelectPlayer(false)
+                                                                    onToggleExternalPlayer(false)
+                                                                    onSelectPreferredExternalPlayer(null)
+                                                                    onSelectDecoderMode("HW+")
+                                                                    onSelectSubtitleSize(24)
                                                                     onSelectTheme(TPotThemeMode.MIDNIGHT_EMERALD)
                                                                     onSelectDayTheme(TPotThemeMode.ONYX_DARK)
                                                                     onSelectNightTheme(TPotThemeMode.MIDNIGHT_EMERALD)
                                                                     onToggleAutoTimeTheme(false)
                                                                     onToggleAutoUpdate(true)
                                                                     onToggleMinorUpdates(false)
-                                                                    onToggleBetaUpdates(false)
                                                                     onToggleTelemetry(true)
                                                                 },
                                                             ),
@@ -1267,7 +1145,6 @@ fun TvSettingsContent(
             }
         }
 
-        // Right-side slide-over drawer backdrop
         AnimatedVisibility(
             visible = activeDrawer != null,
             enter = fadeIn(),
@@ -1287,7 +1164,6 @@ fun TvSettingsContent(
             )
         }
 
-        // Right-side slide-over drawer panel
         AnimatedVisibility(
             visible = activeDrawer != null,
             enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),

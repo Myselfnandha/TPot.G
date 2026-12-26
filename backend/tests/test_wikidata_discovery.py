@@ -44,6 +44,7 @@ def _clean_cooldown():
     reset_wikidata_cooldown()
 
 
+# keep generated sparql well-formed so wikidata doesnt reject escaped titles
 class TestSparqlQueryBuilder:
     def test_movie_query_with_language_filter(self):
         q = build_wikidata_sparql_query(
@@ -117,6 +118,7 @@ class TestSparqlQueryBuilder:
             build_wikidata_sparql_query("anime", "2026-12-01", "2026-12-31")
 
 
+# synthetic ids need to stay stable across reruns for deduping
 class TestSyntheticIdAndParsing:
     def test_synthetic_id_is_stable_negative(self):
         assert wikidata_qid_to_synthetic_id("Q123456") == -123456
@@ -139,14 +141,12 @@ class TestSyntheticIdAndParsing:
                     "imdbId": {"value": "not-an-imdb-id"},
                     "duration": {"value": "168"},
                 },
-                # Duplicate QID row supplies valid IMDb ID
                 {
                     "item": {"value": "http://www.wikidata.org/entity/Q555123"},
                     "itemLabel": {"value": "Coolie"},
                     "pubDate": {"value": "2026-12-20T00:00:00Z"},
                     "imdbId": {"value": "tt27441481"},
                 },
-                # Unresolved QID-only label should be skipped
                 {
                     "item": {"value": "http://www.wikidata.org/entity/Q999000"},
                     "itemLabel": {"value": "Q999000"},
@@ -199,13 +199,11 @@ async def test_discover_headers_and_cooldown():
         assert items[0]["original_language"] == "ta"
         assert calls == 1
 
-        # Unsupported ISO language outside allowlist returns empty cleanly without hitting network
         empty_items, empty_ok = await discover_wikidata_media(client, "movie", "2026-12-15", "2026-12-25", lang="fr")
         assert empty_ok is True
         assert empty_items == []
         assert calls == 1
 
-    # Timeout triggers 60s unreachable cooldown
     fail_calls = 0
 
     def fail_handler(request: httpx.Request) -> httpx.Response:
@@ -219,12 +217,12 @@ async def test_discover_headers_and_cooldown():
         assert is_wikidata_temporarily_unreachable() is True
         assert fail_calls == 1
 
-        # Second call during cooldown must not hit endpoint
         items2, ok2 = await discover_wikidata_movies(client, "2026-12-15", "2026-12-25")
         assert ok2 is False and items2 == []
         assert fail_calls == 1
 
 
+# verify wikidata movies and tvmaze series merge cleanly without clobbering each other
 @pytest.mark.asyncio
 async def test_release_catalog_integrates_wikidata_movies_and_tvmaze_series(
     tmp_path: Path,
@@ -335,7 +333,6 @@ async def test_release_catalog_integrates_wikidata_movies_and_tvmaze_series(
     assert series.tmdb_id == 82
     assert series.title == "Severance"
 
-    # Attribution honesty while keeping tmdb/justwatch keys intact
     assert "Wikidata (CC0)" in resp.attribution.tmdb
     assert "TVmaze" in resp.attribution.tmdb
     assert "OMDb" in resp.attribution.tmdb

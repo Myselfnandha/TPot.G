@@ -12,6 +12,7 @@ from typing import Iterable, Optional, Tuple
 _SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
 _VERSION_CODE_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
 _MAJOR_RE = re.compile(r"(?:^[a-z0-9_-]+(?:\([^)]+\))?!:|BREAKING CHANGE\b|\[major\])", re.IGNORECASE | re.MULTILINE)
+_MINOR_RE = re.compile(r"^feat(?:\([^)]+\))?:", re.IGNORECASE | re.MULTILINE)
 
 
 def parse_semver(raw: str) -> Tuple[int, int, int]:
@@ -22,11 +23,19 @@ def parse_semver(raw: str) -> Tuple[int, int, int]:
 
 
 def bump_semver(base: Tuple[int, int, int], commits: Iterable[str]) -> Tuple[int, int, int]:
-    major, minor, _patch = base
+    # any breaking change wins over minor/patch bumps in the same range
+    major, minor, patch = base
+    has_minor = False
     for msg in commits:
-        if msg and _MAJOR_RE.search(msg):
+        if not msg:
+            continue
+        if _MAJOR_RE.search(msg):
             return major + 1, 0, 0
-    return major, minor + 1, 0
+        if _MINOR_RE.search(msg):
+            has_minor = True
+    if has_minor:
+        return major, minor + 1, 0
+    return major, minor, patch + 1
 
 
 def _latest_v_tag(repo_root: Path) -> Optional[str]:
@@ -72,6 +81,7 @@ def compute_version_code(ver: str) -> int:
 
 
 def compute_next_version(repo_root: Optional[Path] = None) -> Tuple[str, str]:
+    # fall back to the VERSION file when no semver tags exist yet
     root = repo_root or Path(__file__).resolve().parent.parent
     tag = _latest_v_tag(root)
     if tag:

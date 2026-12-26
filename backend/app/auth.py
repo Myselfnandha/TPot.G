@@ -12,6 +12,7 @@ def is_direct_loopback_client(request: Request) -> bool:
     Returns True only if the TCP peer is local loopback (127.0.0.1 / ::1 / localhost)
     and no proxy/tunnel forwarding headers are present.
     """
+    # reject forwarded traffic so tunnels/proxies can't spoof localhost bypass
     for header in (
         "cf-connecting-ip",
         "x-forwarded-for",
@@ -26,13 +27,13 @@ def is_direct_loopback_client(request: Request) -> bool:
             return False
 
     client_host = getattr(request.client, "host", None) if request.client else None
+    if isinstance(client_host, str) and client_host.lower().startswith("::ffff:"):
+        client_host = client_host[7:]
     is_test_env = bool(os.getenv("PYTEST_CURRENT_TEST")) or os.getenv("TG_TEST_MODE", "").lower() in ("1", "true", "yes")
     allowed_hosts = ("127.0.0.1", "::1", "localhost", "testserver", "testclient") if is_test_env else ("127.0.0.1", "::1", "localhost")
     if client_host not in allowed_hosts:
         return False
 
-    # Even if a local reverse proxy (nginx/Caddy/Tailscale Serve) connects from 127.0.0.1
-    # without forwarding headers, a non-loopback Host header must still require authentication.
     raw_host = (request.headers.get("host") or "").strip().lower()
     if raw_host:
         host_only = raw_host[1:].split("]", 1)[0] if raw_host.startswith("[") else raw_host.split(":", 1)[0]
@@ -107,9 +108,6 @@ def is_authenticated(request: Request) -> bool:
     """
     is_loopback = is_loopback_request(request)
 
-    # VLC and native mobile players cannot reliably attach custom auth headers. Accept a
-    # short-lived capability only for GET/HEAD requests to one exact /dl/{chat}/{message}
-    # resource. It cannot authorize API routes, transmux endpoints, or another media item.
     req_method = request.scope.get("method", "GET") if hasattr(request, "scope") else getattr(request, "method", "GET")
     grant_token = request.query_params.get("grant") or request.query_params.get("playback_token", "")
 
@@ -134,12 +132,11 @@ def is_authenticated(request: Request) -> bool:
             media_identity = (parts[4], int(parts[5]))
 
         if grant_token:
-            # When an explicit grant token is supplied, it MUST be valid for this media identity.
-            # Never bypass validation on loopback if an invalid/revoked grant token was provided.
             if media_identity:
                 from app.auth_v3.models import Principal
                 from app.services.playback_grants import TenantPlaybackGrant, playback_grant_service
 
+                # bind token check to the active tenant when both are present
                 tenant_id = None
                 raw_principal = getattr(getattr(request, "state", None), "principal", None)
                 if isinstance(raw_principal, Principal):
@@ -166,13 +163,11 @@ def is_authenticated(request: Request) -> bool:
             return True
 
     if grant_token:
-        # A grant token was supplied but did not validate as a media capability
         return False
 
     if _get_verified_principal(request) is not None:
         return True
 
-    # Paired LAN device tokens (tvlan_*)
     lan_token = _extract_lan_device_token(request)
     if lan_token:
         from app.services.lan_devices import verify_device_token
@@ -191,6 +186,7 @@ def is_authenticated(request: Request) -> bool:
 def _get_verified_principal(request: Request):
     """Returns validated v3 Principal attached to request.state, ignoring MagicMock/untyped stand-ins."""
     from app.auth_v3.models import Principal
+    # ignore untyped stand-ins (e.g. mocks in tests) so we never trust fake principals
     candidate = getattr(getattr(request, "state", None), "principal", None)
     return candidate if isinstance(candidate, Principal) else None
 
@@ -239,7 +235,6 @@ async def verify_auth(request: Request):
     Non-loopback requests or requests with an explicit playback grant require a valid
     v3 principal, paired LAN device token, or valid media playback grant.
     """
-    # 1. Attempt to resolve v3 multi-tenant session token
     if await resolve_v3_principal(request):
         return
 
@@ -266,8 +261,6 @@ async def verify_auth(request: Request):
     must_authenticate = not is_loopback or bool(grant_token)
 
     if must_authenticate:
-        # A valid media-scoped playback capability is also an authentication credential
-        # for its single media resource.
         if is_authenticated(request):
             return
         if grant_token:

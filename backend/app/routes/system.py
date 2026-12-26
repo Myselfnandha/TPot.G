@@ -16,7 +16,6 @@ SERVER_START_TIME = time.time()
 
 def get_system_telemetry() -> Dict[str, Any]:
     """Gathers real-time performance and application metrics."""
-    # Process Memory & CPU (TPot.G actual footprint)
     try:
         proc = psutil.Process()
         app_ram_mb = round(proc.memory_info().rss / (1024 * 1024), 1)
@@ -25,24 +24,20 @@ def get_system_telemetry() -> Dict[str, Any]:
         app_ram_mb = 0.0
         app_cpu_percent = 0.0
 
-    # System Memory & CPU
     mem = psutil.virtual_memory()
     ram_used_mb = round((mem.total - mem.available) / (1024 * 1024), 1)
     ram_total_mb = round(mem.total / (1024 * 1024), 1)
     ram_percent = mem.percent
     sys_cpu_percent = psutil.cpu_percent(interval=None)
 
-    # Active uploads
     all_tasks = queue_manager.get_all_tasks()
     active_uploads = [t for t in all_tasks if getattr(t, "status", None) and t.status.value == "uploading"]
     total_up_speed = sum(getattr(t, "speed", 0.0) for t in active_uploads)
 
-    # Active proxy streams & buffer metrics
     buf_stats = stream_buffer.get_stats()
     active_streams_count = buf_stats.get("active_streams_count", 0)
     total_stream_bytes = buf_stats.get("total_buffered_bytes", 0)
 
-    # MTProto info
     me_info = getattr(TelegramClientManager, "_cached_me", None)
     auth_status = bool(me_info is not None)
 
@@ -51,9 +46,9 @@ def get_system_telemetry() -> Dict[str, Any]:
     return {
         "app_ram_mb": app_ram_mb,
         "app_cpu_percent": app_cpu_percent,
-        "cpu_percent": app_cpu_percent,  # Backward compatibility
+        "cpu_percent": app_cpu_percent,
         "sys_cpu_percent": sys_cpu_percent,
-        "ram_used_mb": app_ram_mb,       # App RSS memory
+        "ram_used_mb": app_ram_mb,
         "sys_ram_used_mb": ram_used_mb,
         "ram_total_mb": ram_total_mb,
         "ram_percent": round((app_ram_mb / ram_total_mb) * 100, 2) if ram_total_mb else 0,
@@ -82,6 +77,7 @@ async def get_stats(request: Request):
     from app.auth import _get_verified_principal
     stats = await asyncio.to_thread(get_system_telemetry)
     principal = _get_verified_principal(request)
+    # hide server-wide stream metrics and account info from non-admin tenants
     if principal is not None and not principal.is_admin:
         uid = str(principal.user_id)
         all_tasks = queue_manager.get_all_tasks()

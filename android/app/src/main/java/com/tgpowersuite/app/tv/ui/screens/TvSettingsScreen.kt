@@ -11,14 +11,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.tgpowersuite.app.TgPowerApp
 import com.tgpowersuite.app.core.AppUpdater
-import com.tgpowersuite.app.core.TelemetryClient
+import com.tgpowersuite.app.data.CredentialStore
+import com.tgpowersuite.app.service.ExternalPlayerLauncher
+import com.tgpowersuite.app.tv.ui.TvAppUpdateController
 import com.tgpowersuite.app.tv.ui.TvTempCacheCleaner
 import com.tgpowersuite.app.tv.ui.models.TvUpdateState
 import com.tgpowersuite.app.tv.ui.theme.TPotThemeMode
 import com.tgpowersuite.app.ui.MainSessionViewModel
-import com.tgpowersuite.app.update.ApkUpdateInstaller
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -27,6 +27,7 @@ fun TvSettingsScreen(
     currentTheme: TPotThemeMode,
     onSelectTheme: (TPotThemeMode) -> Unit,
     sessionVm: MainSessionViewModel,
+    updateController: TvAppUpdateController,
     autoTimeTheme: Boolean = false,
     dayTheme: TPotThemeMode = TPotThemeMode.ONYX_DARK,
     nightTheme: TPotThemeMode = TPotThemeMode.MIDNIGHT_EMERALD,
@@ -39,20 +40,19 @@ fun TvSettingsScreen(
     val scope = rememberCoroutineScope()
     val creds = TgPowerApp.instance.credentialStore
     val tvPrefs = remember { context.getSharedPreferences("tv_ui_prefs", Context.MODE_PRIVATE) }
-    var useVlc by remember { mutableStateOf(creds.preferredPlayerPackage != null) }
-    var playerEngine by remember { mutableStateOf(creds.tvPlayerEngine) }
-    var lastBuiltInPlayerEngine by remember {
+
+    var useExternalPlayer by remember {
+        mutableStateOf(creds.tvPlayerEngine == CredentialStore.TV_ENGINE_EXTERNAL)
+    }
+    val availableExternalPlayers = remember(context) {
+        ExternalPlayerLauncher.getInstalledPlayers(context).mapNotNull { player ->
+            player.packageName?.let { pkg -> pkg to player.displayName }
+        }
+    }
+    var preferredExternalPlayer by remember(availableExternalPlayers) {
         mutableStateOf(
-            when (val cur = creds.tvPlayerEngine) {
-                com.tgpowersuite.app.data.CredentialStore.TV_ENGINE_EXOPLAYER,
-                com.tgpowersuite.app.data.CredentialStore.TV_ENGINE_LIBMPV -> cur
-                else -> tvPrefs.getString(
-                    "last_built_in_player_engine",
-                    com.tgpowersuite.app.data.CredentialStore.TV_ENGINE_EXOPLAYER,
-                )?.takeIf {
-                    it == com.tgpowersuite.app.data.CredentialStore.TV_ENGINE_EXOPLAYER ||
-                        it == com.tgpowersuite.app.data.CredentialStore.TV_ENGINE_LIBMPV
-                } ?: com.tgpowersuite.app.data.CredentialStore.TV_ENGINE_EXOPLAYER
+            creds.preferredPlayerPackage?.takeIf { saved ->
+                availableExternalPlayers.any { it.first == saved }
             },
         )
     }
@@ -87,70 +87,7 @@ fun TvSettingsScreen(
             }
         }
     }
-    var autoUpdateEnabled by remember {
-        mutableStateOf(creds.autoUpdateEnabled && AppUpdater.isAutoCheckEnabled(context))
-    }
-    var minorUpdatesEnabled by remember {
-        mutableStateOf(creds.minorUpdatesEnabled || AppUpdater.isMinorUpdatesEnabled(context))
-    }
-    var betaUpdatesEnabled by remember { mutableStateOf(AppUpdater.isBetaUpdatesEnabled(context)) }
-    var telemetryEnabled by remember {
-        mutableStateOf(creds.telemetryEnabled && TelemetryClient.isEnabled(context))
-    }
-    var updateStatusText by remember { mutableStateOf("Tap Check for updates") }
-    var pendingRelease by remember { mutableStateOf<AppUpdater.ReleaseInfo?>(null) }
-    var readyUpdate by remember { mutableStateOf<ApkUpdateInstaller.ReadyUpdate?>(null) }
-    var isCheckingUpdate by remember { mutableStateOf(false) }
-    var updateDownloadPct by remember { mutableStateOf<Int?>(null) }
-    var updateCheckJob by remember { mutableStateOf<Job?>(null) }
 
-    fun launchReadyInstaller(target: ApkUpdateInstaller.ReadyUpdate) {
-        when (val launched = ApkUpdateInstaller.launchInstaller(context, target.apkFile)) {
-            ApkUpdateInstaller.InstallResult.Launched -> {
-                updateStatusText = "Installer launched for ${target.release.tagName}"
-            }
-            ApkUpdateInstaller.InstallResult.NeedsUnknownSourcesPermission -> {
-                updateStatusText = "Allow 'Install unknown apps' in Android Settings, then retry"
-            }
-            is ApkUpdateInstaller.InstallResult.Error -> {
-                updateStatusText = launched.message
-            }
-        }
-    }
-
-    fun triggerUpdateCheck() {
-        updateCheckJob?.cancel()
-        updateCheckJob = scope.launch {
-            isCheckingUpdate = true
-            updateStatusText = "Checking GitHub Releases..."
-            val (res, autoReady) = ApkUpdateInstaller.checkAndMaybeDownload(
-                context = context,
-                autoDownload = autoUpdateEnabled,
-                onProgress = { pct -> updateDownloadPct = pct },
-            )
-            updateDownloadPct = null
-            isCheckingUpdate = false
-            when (res) {
-                is AppUpdater.UpdateCheckResult.UpdateAvailable -> {
-                    pendingRelease = res.release
-                    readyUpdate = autoReady
-                    updateStatusText = if (autoReady != null) {
-                        "Update ${res.release.tagName} ready to install"
-                    } else {
-                        "Update ${res.release.tagName} available"
-                    }
-                }
-                is AppUpdater.UpdateCheckResult.UpToDate -> {
-                    pendingRelease = null
-                    readyUpdate = null
-                    updateStatusText = "Up to date (latest ${res.latestTag ?: res.currentVersion})"
-                }
-                is AppUpdater.UpdateCheckResult.Error -> {
-                    updateStatusText = res.message
-                }
-            }
-        }
-    }
     val slot0 = creds.getAccountMetadata(0)
     val accountSummary = if (slot0 != null) {
         "${slot0.name} (${slot0.username?.let { "@$it" } ?: slot0.phone ?: "Authorized"})"
@@ -158,179 +95,26 @@ fun TvSettingsScreen(
         "Not signed in"
     }
 
+    val currentVersion = AppUpdater.currentVersionName()
+    val pendingRelease = updateController.availableRelease
+    val downloadPct = updateController.downloadPercent
+
     TvSettingsContent(
         currentTheme = currentTheme,
-        useVlcPlayer = useVlc,
+        useExternalPlayer = useExternalPlayer,
         accountSummary = accountSummary,
-        initialLanUrl = creds.backendLanUrl,
-        initialLanToken = creds.backendAuthToken,
         diagStatus = diagStatus,
         onSelectTheme = onSelectTheme,
-        autoTimeTheme = autoTimeTheme,
-        dayTheme = dayTheme,
-        nightTheme = nightTheme,
-        onToggleAutoTimeTheme = onToggleAutoTimeTheme,
-        onSelectDayTheme = onSelectDayTheme,
-        onSelectNightTheme = onSelectNightTheme,
-        initialAudioLang = tvPrefs.getString("audio_lang", "Tamil -> English -> Regional -> File's default") ?: "Tamil -> English -> Regional -> File's default",
-        initialSubtitleLang = tvPrefs.getString("subtitle_lang", "English -> Tamil -> Hindi -> Any (Default)") ?: "English -> Tamil -> Hindi -> Any (Default)",
-        initialMultiAccount = tvPrefs.getBoolean("multi_account", true),
-        onAudioLangChange = { tvPrefs.edit().putString("audio_lang", it).apply() },
-        onSubtitleLangChange = { tvPrefs.edit().putString("subtitle_lang", it).apply() },
-        onMultiAccountChange = { tvPrefs.edit().putBoolean("multi_account", it).apply() },
-        appVersion = AppUpdater.currentVersionName(),
-        autoUpdateEnabled = autoUpdateEnabled,
-        minorUpdatesEnabled = minorUpdatesEnabled,
-        betaUpdatesEnabled = betaUpdatesEnabled,
-        updateStatusText = updateStatusText,
-        availableUpdateTag = pendingRelease?.tagName,
-        availableUpdateNotes = pendingRelease?.releaseNotes,
-        updateDownloadPercent = updateDownloadPct,
-        onToggleAutoUpdate = { enabled ->
-            autoUpdateEnabled = enabled
-            creds.autoUpdateEnabled = enabled
-            AppUpdater.setAutoCheckEnabled(context, enabled)
-        },
-        onToggleMinorUpdates = { enabled ->
-            minorUpdatesEnabled = enabled
-            creds.minorUpdatesEnabled = enabled
-            AppUpdater.setMinorUpdatesEnabled(context, enabled)
-            triggerUpdateCheck()
-        },
-        onToggleBetaUpdates = { enabled ->
-            betaUpdatesEnabled = enabled
-            AppUpdater.setBetaUpdatesEnabled(context, enabled)
-            triggerUpdateCheck()
-        },
-        telemetryEnabled = telemetryEnabled,
-        onToggleTelemetry = { enabled ->
-            telemetryEnabled = enabled
-            creds.telemetryEnabled = enabled
-            TelemetryClient.setEnabled(context, enabled)
-        },
-        onCheckForUpdates = { triggerUpdateCheck() },
-        onDownloadAndInstallUpdate = {
-            val cachedReady = readyUpdate
-            if (cachedReady != null && cachedReady.apkFile.exists()) {
-                launchReadyInstaller(cachedReady)
-                return@TvSettingsContent
-            }
-            val rel = pendingRelease ?: return@TvSettingsContent
-            scope.launch {
-                updateDownloadPct = 0
-                val result = AppUpdater.downloadApk(context, rel) { pct ->
-                    updateDownloadPct = pct
-                }
-                updateDownloadPct = null
-                result.onSuccess { file ->
-                    val ready = ApkUpdateInstaller.ReadyUpdate(rel, file)
-                    readyUpdate = ready
-                    launchReadyInstaller(ready)
-                }.onFailure { err ->
-                    updateStatusText = err.message ?: "Download failed"
-                }
-            }
-        },
-        updateState = TvUpdateState(
-            autoUpdateEnabled = autoUpdateEnabled,
-            minorUpdatesEnabled = minorUpdatesEnabled,
-            telemetryEnabled = telemetryEnabled,
-            currentVersion = AppUpdater.currentVersionName(),
-            availableVersion = pendingRelease?.tagName,
-            isChecking = isCheckingUpdate,
-            isDownloading = updateDownloadPct != null,
-            downloadProgress = updateDownloadPct,
-            downloadedApkPath = readyUpdate?.apkFile?.absolutePath,
-            statusMessage = updateStatusText,
-        ),
-        updateReadyToInstall = readyUpdate?.apkFile?.exists() == true,
-        onInstallUpdate = {
-            val target = readyUpdate
-            if (target != null && target.apkFile.exists()) {
-                launchReadyInstaller(target)
-            }
-        },
-        onSelectPlayer = { vlc ->
-            useVlc = vlc
-            if (vlc) {
-                if (playerEngine == com.tgpowersuite.app.data.CredentialStore.TV_ENGINE_EXOPLAYER ||
-                    playerEngine == com.tgpowersuite.app.data.CredentialStore.TV_ENGINE_LIBMPV
-                ) {
-                    lastBuiltInPlayerEngine = playerEngine
-                    tvPrefs.edit().putString("last_built_in_player_engine", playerEngine).apply()
-                }
-                playerEngine = com.tgpowersuite.app.data.CredentialStore.TV_ENGINE_EXTERNAL
-                creds.tvPlayerEngine = com.tgpowersuite.app.data.CredentialStore.TV_ENGINE_EXTERNAL
-                creds.preferredPlayerPackage =
-                    com.tgpowersuite.app.service.ExternalPlayerLauncher.findPreferredMpvPackage(context)
-                        ?: "org.videolan.vlc"
-            } else {
-                val restoreEngine = lastBuiltInPlayerEngine
-                playerEngine = restoreEngine
-                creds.tvPlayerEngine = restoreEngine
-                creds.preferredPlayerPackage = null
-            }
-        },
-        playerEngine = playerEngine,
-        initialBuiltInPlayerEngine = lastBuiltInPlayerEngine,
-        decoderMode = decoderMode,
-        subtitleSizeSp = subtitleSizeSp,
-        onSelectPlayerEngine = { engine ->
-            playerEngine = engine
-            creds.tvPlayerEngine = engine
-            val isExt = engine == com.tgpowersuite.app.data.CredentialStore.TV_ENGINE_EXTERNAL
-            if (!isExt && (engine == com.tgpowersuite.app.data.CredentialStore.TV_ENGINE_EXOPLAYER ||
-                    engine == com.tgpowersuite.app.data.CredentialStore.TV_ENGINE_LIBMPV)
-            ) {
-                lastBuiltInPlayerEngine = engine
-                tvPrefs.edit().putString("last_built_in_player_engine", engine).apply()
-            }
-            useVlc = isExt
-            creds.preferredPlayerPackage = if (isExt) {
-                com.tgpowersuite.app.service.ExternalPlayerLauncher.findPreferredMpvPackage(context)
-                    ?: "org.videolan.vlc"
-            } else null
-        },
-        onSelectBuiltInPlayerEngine = { engine ->
-            lastBuiltInPlayerEngine = engine
-            tvPrefs.edit().putString("last_built_in_player_engine", engine).apply()
-            if (playerEngine != com.tgpowersuite.app.data.CredentialStore.TV_ENGINE_EXTERNAL) {
-                playerEngine = engine
-                creds.tvPlayerEngine = engine
-            }
-        },
         onToggleExternalPlayer = { enabled ->
-            if (enabled) {
-                if (playerEngine == com.tgpowersuite.app.data.CredentialStore.TV_ENGINE_EXOPLAYER ||
-                    playerEngine == com.tgpowersuite.app.data.CredentialStore.TV_ENGINE_LIBMPV
-                ) {
-                    lastBuiltInPlayerEngine = playerEngine
-                    tvPrefs.edit().putString("last_built_in_player_engine", playerEngine).apply()
-                }
-                playerEngine = com.tgpowersuite.app.data.CredentialStore.TV_ENGINE_EXTERNAL
-                creds.tvPlayerEngine = com.tgpowersuite.app.data.CredentialStore.TV_ENGINE_EXTERNAL
-                useVlc = true
-                creds.preferredPlayerPackage =
-                    com.tgpowersuite.app.service.ExternalPlayerLauncher.findPreferredMpvPackage(context)
-                        ?: "org.videolan.vlc"
+            useExternalPlayer = enabled
+            creds.tvPlayerEngine = if (enabled) {
+                CredentialStore.TV_ENGINE_EXTERNAL
             } else {
-                val restoreEngine = lastBuiltInPlayerEngine
-                playerEngine = restoreEngine
-                creds.tvPlayerEngine = restoreEngine
-                useVlc = false
-                creds.preferredPlayerPackage = null
+                CredentialStore.TV_ENGINE_EXOPLAYER
             }
-        },
-        onSelectDecoderMode = { mode ->
-            decoderMode = mode
-            creds.tvDecoderMode = mode
-        },
-        onSelectSubtitleSize = { size ->
-            subtitleSizeSp = size
-            creds.tvSubtitleSizeSp = size
         },
         onLogout = {
-            val secondaryLoggedIn = (1..com.tgpowersuite.app.data.CredentialStore.MAX_SLOT).any { slot ->
+            val secondaryLoggedIn = (1..CredentialStore.MAX_SLOT).any { slot ->
                 creds.getAccountMetadata(slot)?.authorized == true
             }
             if (secondaryLoggedIn) {
@@ -364,14 +148,73 @@ fun TvSettingsScreen(
                 ).show()
             }
         },
-        onSaveLanConfig = { url, token ->
-            creds.backendLanUrl = url
-            creds.backendAuthToken = token
-            Toast.makeText(context, "LAN backend saved", Toast.LENGTH_SHORT).show()
-        },
         onRunHealthCheck = { refreshDiagnostics() },
-        onEnterSystem = { refreshDiagnostics() },
+        autoTimeTheme = autoTimeTheme,
+        dayTheme = dayTheme,
+        nightTheme = nightTheme,
+        onToggleAutoTimeTheme = onToggleAutoTimeTheme,
+        onSelectDayTheme = onSelectDayTheme,
+        onSelectNightTheme = onSelectNightTheme,
+        initialAudioLang = tvPrefs.getString("audio_lang", "Tamil -> English -> Regional -> File's default")
+            ?: "Tamil -> English -> Regional -> File's default",
+        initialSubtitleLang = tvPrefs.getString("subtitle_lang", "English -> Tamil -> Hindi -> Any (Default)")
+            ?: "English -> Tamil -> Hindi -> Any (Default)",
+        onAudioLangChange = { tvPrefs.edit().putString("audio_lang", it).apply() },
+        onSubtitleLangChange = { tvPrefs.edit().putString("subtitle_lang", it).apply() },
+        appVersion = currentVersion,
+        autoUpdateEnabled = updateController.autoUpdateEnabled,
+        minorUpdatesEnabled = updateController.minorUpdatesEnabled,
+        updateStatusText = updateController.statusText,
+        availableUpdateTag = pendingRelease?.tagName,
+        availableUpdateNotes = pendingRelease?.releaseNotes,
+        updateDownloadPercent = downloadPct,
+        onToggleAutoUpdate = { enabled -> updateController.setAutoUpdate(enabled) },
+        onToggleMinorUpdates = { enabled -> updateController.setMinorUpdates(enabled) },
+        onCheckForUpdates = {
+            updateController.checkForUpdates(
+                autoDownload = updateController.autoUpdateEnabled,
+                showPillOnFound = true,
+            )
+        },
+        onDownloadAndInstallUpdate = {
+            updateController.downloadAndInstall(closePromptOnLaunch = false)
+        },
+        telemetryEnabled = updateController.telemetryEnabled,
+        onToggleTelemetry = { enabled -> updateController.setTelemetry(enabled) },
+        preferredExternalPlayer = preferredExternalPlayer,
+        availableExternalPlayers = availableExternalPlayers,
+        onSelectPreferredExternalPlayer = { pkg ->
+            preferredExternalPlayer = pkg
+            creds.preferredPlayerPackage = pkg
+        },
+        decoderMode = decoderMode,
+        subtitleSizeSp = subtitleSizeSp,
+        onSelectDecoderMode = { mode ->
+            decoderMode = mode
+            creds.tvDecoderMode = mode
+        },
+        onSelectSubtitleSize = { size ->
+            subtitleSizeSp = size
+            creds.tvSubtitleSizeSp = size
+        },
+        updateState = TvUpdateState(
+            autoUpdateEnabled = updateController.autoUpdateEnabled,
+            minorUpdatesEnabled = updateController.minorUpdatesEnabled,
+            telemetryEnabled = updateController.telemetryEnabled,
+            currentVersion = currentVersion,
+            availableVersion = pendingRelease?.tagName,
+            isChecking = updateController.isChecking,
+            isDownloading = downloadPct != null,
+            downloadProgress = downloadPct,
+            downloadedApkPath = updateController.readyUpdate?.apkFile?.absolutePath,
+            statusMessage = updateController.statusText,
+        ),
+        updateReadyToInstall = updateController.isReadyToInstall,
+        onInstallUpdate = {
+            updateController.installReady(closePromptOnLaunch = false, openPromptOnError = false)
+        },
         telemetryMetrics = telemetryMetrics,
+        onEnterSystem = { refreshDiagnostics() },
         onRegisterDownFromHeader = onRegisterDownFromHeader,
     )
 }

@@ -60,7 +60,6 @@ def detect_managers() -> Dict[str, str]:
     found: Dict[str, str] = {}
 
     if sys.platform != "win32":
-        # 1. Check FDM via Flatpak
         try:
             res = subprocess.run(
                 ["flatpak", "info", "org.freedownloadmanager.Manager"],
@@ -72,7 +71,6 @@ def detect_managers() -> Dict[str, str]:
         except Exception:
             pass
 
-        # 2. Check native binaries on PATH
         linux_bins = {
             "fdm": ["freedownloadmanager", "fdm", "/opt/freedownloadmanager/fdm"],
             "aria2": ["aria2c"],
@@ -303,14 +301,19 @@ async def trigger_manager(manager_id: str, url: str, installed: Optional[Dict[st
         cmd = [part.format(exe=exe, url=url) for part in cmd_template]
 
     try:
-        proc = await asyncio.to_thread(
-            subprocess.Popen,
-            cmd,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            env=desktop_env,
-            start_new_session=True,
-        )
+        popen_kwargs: dict = {
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+            "env": desktop_env,
+        }
+        if sys.platform == "win32":
+            flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            if manager_id == "aria2":
+                flags |= getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            popen_kwargs["creationflags"] = flags
+        else:
+            popen_kwargs["start_new_session"] = True
+        proc = await asyncio.to_thread(subprocess.Popen, cmd, **popen_kwargs)
         logger.info(f"[{manager_id.upper()}] Triggered download (PID: {proc.pid}): {url}")
         return True
     except Exception as e:

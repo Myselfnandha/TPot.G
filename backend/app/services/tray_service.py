@@ -1,3 +1,4 @@
+from pathlib import Path
 import asyncio
 import logging
 import os
@@ -114,6 +115,7 @@ def _running_process_names() -> set[str]:
 
 def _is_process_running(proc_name: str) -> bool:
     target = proc_name.lower()
+    # linux /proc/pid/comm truncates process names to 15 chars, check both full and sliced
     if target in _running_process_names() or target[:15] in _running_process_names():
         return True
     if shutil.which("pgrep"):
@@ -135,14 +137,12 @@ def _open_url_nonblocking(url: str) -> None:
     if sys.platform != "win32":
         clean_env = _clean_browser_env()
 
-        # 1. Respect explicit BROWSER env var if configured
         browser_env = os.environ.get("BROWSER", "").strip()
         if browser_env:
             browser_bin = shutil.which(browser_env)
             if browser_bin and _spawn_browser_cmd([browser_bin, url], clean_env):
                 return
 
-        # 2. Prefer an already-running browser so tabs open in the user's active session
         running = _running_process_names()
         for proc_names, binaries in _BROWSER_SPECS:
             if any(p in running or p[:15] in running or _is_process_running(p) for p in proc_names):
@@ -151,14 +151,12 @@ def _open_url_nonblocking(url: str) -> None:
                     if resolved and _spawn_browser_cmd([resolved, url], clean_env):
                         return
 
-        # 3. Direct browser binary fallback (avoids XFCE exo-open I/O error and Firefox/GTK crash)
         for _, binaries in _BROWSER_SPECS:
             for candidate in binaries:
                 resolved = shutil.which(candidate)
                 if resolved and _spawn_browser_cmd([resolved, url], clean_env):
                     return
 
-        # 4. gtk-launch with concrete default-web-browser .desktop (skipping broken xfce4-web-browser)
         if shutil.which("xdg-settings") and shutil.which("gtk-launch"):
             try:
                 desktop_id = subprocess.check_output(
@@ -196,12 +194,14 @@ def _copy_text_to_clipboard(text: str) -> bool:
 
     for cmd in candidates:
         try:
-            proc = subprocess.Popen(
-                cmd,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+            popen_kwargs: dict = {
+                "stdin": subprocess.PIPE,
+                "stdout": subprocess.DEVNULL,
+                "stderr": subprocess.DEVNULL,
+            }
+            if sys.platform == "win32":
+                popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            proc = subprocess.Popen(cmd, **popen_kwargs)
             proc.communicate(input=text.encode("utf-8"), timeout=2.0)
             if proc.returncode == 0:
                 return True
@@ -288,7 +288,30 @@ def _restart_server() -> None:
             start_new_session=True,
         )
         return
-    os.kill(os.getpid(), signal.SIGTERM if sys.platform != "win32" else signal.SIGINT)
+    if sys.platform == "win32":
+        # os.kill(SIGINT) breaks in windowed builds without a console, so relaunch detached and exit
+        flags = (
+            getattr(subprocess, "DETACHED_PROCESS", 0)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        )
+        if getattr(sys, "frozen", False):
+            cmd = [sys.executable, "start", "--tray"]
+        else:
+            run_py = Path(__file__).resolve().parents[2] / "run.py"
+            cmd = [sys.executable, str(run_py), "start", "--tray"]
+        try:
+            subprocess.Popen(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=flags,
+                close_fds=True,
+            )
+        except Exception as exc:
+            logger.warning(f"Tray restart spawn failed: {exc}")
+        os._exit(0)
+    os.kill(os.getpid(), signal.SIGTERM)
 
 
 def _quit_server(icon) -> None:
@@ -305,7 +328,9 @@ def _quit_server(icon) -> None:
             start_new_session=True,
         )
         return
-    os.kill(os.getpid(), signal.SIGTERM if sys.platform != "win32" else signal.SIGINT)
+    if sys.platform == "win32":
+        os._exit(0)
+    os.kill(os.getpid(), signal.SIGTERM)
 
 
 def start_tray_service(port: int = PORT) -> bool:

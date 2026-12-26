@@ -107,7 +107,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.tgpowersuite.app.tv.ui.components.LocalTvLastFocus
+import com.tgpowersuite.app.tv.ui.components.TvDurationPill
 import com.tgpowersuite.app.tv.ui.components.TvIconButton
+import com.tgpowersuite.app.tv.ui.components.TvProgressBar
 import com.tgpowersuite.app.tv.ui.components.TvSecondaryButton
 import com.tgpowersuite.app.tv.ui.components.TvSortPill
 import com.tgpowersuite.app.tv.ui.components.TvThumbBox
@@ -128,12 +130,6 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
-enum class TvCinemaFilter(val label: String) {
-    ALL("All Videos"),
-    MOVIES("Movies"),
-    SERIES("Series"),
-}
-
 enum class TvCinemaSort(val label: String) {
     NEWEST("Newest"),
     SIZE("Largest"),
@@ -144,12 +140,6 @@ enum class TvCinemaSort(val label: String) {
         SIZE -> TvGridSort.LARGEST
         NAME -> TvGridSort.NAME
     }
-}
-
-enum class TvCinemaViewMode {
-    LARGE,
-    COMPACT,
-    STANDARD,
 }
 
 enum class DockChatFilter(val label: String) {
@@ -186,7 +176,7 @@ private fun TvChatCategory.toLegacyDockFilter(): DockChatFilter = when (this) {
 
 /**
  * Platform-provided back handler hook so shared Compose UI (`tv-ui-shared`) can intercept
- * system back presses on Android without pulling `androidx.activity` into desktop `:tv-preview`.
+ * system back presses without pulling `androidx.activity` directly into `tv-ui-shared`.
  */
 val LocalTvBackHandler = compositionLocalOf<@Composable (enabled: Boolean, onBack: () -> Unit) -> Unit> {
     { _, _ -> }
@@ -194,7 +184,7 @@ val LocalTvBackHandler = compositionLocalOf<@Composable (enabled: Boolean, onBac
 
 /**
  * Platform-provided resume hook so shared Compose UI (`tv-ui-shared`) can observe Android
- * `Lifecycle.Event.ON_RESUME` without pulling `androidx.lifecycle` into desktop `:tv-preview`.
+ * `Lifecycle.Event.ON_RESUME` without pulling `androidx.lifecycle` directly into `tv-ui-shared`.
  */
 val LocalTvOnResume = compositionLocalOf<@Composable (onResume: () -> Unit) -> Unit> {
     { _ -> }
@@ -214,23 +204,14 @@ fun TvCinemaContent(
     onPlayVlc: (TvMediaItem, Long) -> Unit = onPlay,
     thumbProvider: @Composable (Long, Long) -> ImageBitmap? = { _, _ -> null },
     chatPhotoProvider: @Composable (Long) -> ImageBitmap? = { null },
-    initialFilter: TvCinemaFilter = TvCinemaFilter.ALL,
     initialSort: TvCinemaSort = TvCinemaSort.NEWEST,
-    initialViewMode: TvCinemaViewMode = TvCinemaViewMode.COMPACT,
     initialShowChatDock: Boolean = true,
     initialSearchQuery: String = "",
-    initialSeriesTitle: String? = null,
-    initialSeasonNum: Int? = null,
-    initialYearLabel: String? = null,
     initialDockFilter: DockChatFilter = DockChatFilter.ALL,
     initialDockSearch: String = "",
-    onFilterChange: (TvCinemaFilter) -> Unit = {},
     onSortChange: (TvCinemaSort) -> Unit = {},
-    onViewModeChange: (TvCinemaViewMode) -> Unit = {},
     onToggleChatDock: (Boolean) -> Unit = {},
     onSearchQueryChange: (String) -> Unit = {},
-    onSeriesSelectionChange: (String?, Int?) -> Unit = { _, _ -> },
-    onYearSelectionChange: (String?) -> Unit = {},
     onDockFilterChange: (DockChatFilter) -> Unit = {},
     onDockSearchChange: (String) -> Unit = {},
     selfUserId: Long? = null,
@@ -247,7 +228,7 @@ fun TvCinemaContent(
     initialChatCategory: TvChatCategory? = null,
     onChatCategoryChange: (TvChatCategory) -> Unit = {},
     onBackToChats: () -> Unit = {},
-    playbackSummaryText: String = "mpvNova · HW+ · Subtitles 24",
+    playbackSummaryText: String = "Built-in · HW+ · Subtitles 24",
     onFocusHeader: (() -> Unit)? = null,
     onRegisterDownFromHeader: ((() -> Boolean)?) -> Unit = {},
     loadingMore: Boolean = false,
@@ -289,9 +270,8 @@ fun TvCinemaContent(
     val isSelectedSupergroup = selectedDialog?.isSupergroup == true || selectedDialog?.isForum == true
     val showingTopicsInDock = showTopicPicker && selectedDialog != null && isSelectedSupergroup
 
-    // Ensure the left topic-selector dock becomes visible when forum topics load asynchronously
-    // after cold launch with a previously folded dock.
     LaunchedEffect(showingTopicsInDock) {
+        // pop the dock back open if forum topics finish loading while folded
         if (showingTopicsInDock && !showChatDock) {
             showChatDock = true
             onToggleChatDock(true)
@@ -436,11 +416,9 @@ fun TvCinemaContent(
         val supergroup = dlg.isSupergroup || dlg.isForum
         onSelectChat(dlg.chatId, dlg.title)
         if (supergroup) {
-            // Keep left 30% dock open so TvTopicSelectorPane appears inside it.
             showChatDock = true
             onToggleChatDock(true)
         } else {
-            // Fold left dock to hidden and reveal right file grid.
             showChatDock = false
             onToggleChatDock(false)
         }
@@ -569,7 +547,6 @@ fun TvCinemaContent(
             }
         } else {
             if (!sawLoadingForScope) {
-                // Guard against the brief dock-close race before onSelectChat sets loading=true.
                 kotlinx.coroutines.delay(250L)
                 if (loading || loadingTopics || sortedFilteredVideos.isNotEmpty() || showChatDock || !pendingFocusGridAfterLoad) {
                     return@LaunchedEffect
@@ -612,7 +589,6 @@ fun TvCinemaContent(
                 .fillMaxSize()
                 .focusProperties { canFocus = detailVideo == null },
         ) {
-            // Left 25% Chat Dock (folds smoothly to hidden when chat or topic is selected)
             AnimatedVisibility(
                 visible = showChatDock,
                 enter = expandHorizontally(
@@ -643,13 +619,11 @@ fun TvCinemaContent(
                                 onSelectTopic = handleSelectTopic,
                                 headerSubtitle = activeDialog.title,
                                 initialFocusRequester = topicFirstFocus,
-                                onBackToChats = handleBackToChats,
                                 onFocusHeader = onFocusHeader,
                                 onFocusRight = focusGridFromDock,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         } else {
-                            // Header: read-only Chats (N)
                             Text(
                                 text = "Chats (${dialogs.size})",
                                 color = p.textPrimary,
@@ -658,7 +632,6 @@ fun TvCinemaContent(
                                 maxLines = 1,
                             )
 
-                            // Inline category pills: [All, Channel, Group, Bot, Contact]
                             val dockCategoryPills = remember {
                                 listOf(
                                     TvChatCategory.ALL to "All",
@@ -736,7 +709,6 @@ fun TvCinemaContent(
                                 }
                             }
 
-                            // Always-visible chat search input
                             var dockSearchFocused by remember { mutableStateOf(false) }
                             Row(
                                 modifier = Modifier
@@ -1053,7 +1025,6 @@ fun TvCinemaContent(
                 }
             }
 
-            // Right 70% (expands smoothly to 100% when dock folds) File Grid pane
             BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
@@ -1065,7 +1036,6 @@ fun TvCinemaContent(
                 val columns = adaptiveFiveColumnCount(mediaWidth)
 
                 if (selectedChatId == null) {
-                    // Blank/empty right grid area before any chat is selected
                     Box(modifier = Modifier.fillMaxSize())
                 } else {
                     Column(
@@ -1080,7 +1050,6 @@ fun TvCinemaContent(
                             )
                         }
 
-                        // Top Bar: Chat title (left) + Search input, Sort pill & Refresh (right)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1274,7 +1243,6 @@ fun TvCinemaContent(
                             }
                         }
 
-                        // Grid body
                         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                             when {
                                 (loading || loadingTopics) && sortedFilteredVideos.isEmpty() -> {
@@ -1423,7 +1391,6 @@ fun TvCinemaContent(
             }
         }
 
-        // Full-screen Hero Detail Overlay (media_1798196915727_df69e112.png)
         val activeDetail = detailVideo
         if (activeDetail != null && isVisible) {
             val watch = continueItems.firstOrNull {
@@ -1507,7 +1474,7 @@ private fun CinemaDetailHeroOverlay(
                 exit = { FocusRequester.Cancel }
             }
             .onPreviewKeyEvent { ev ->
-                if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape) {
+                if (ev.type == KeyEventType.KeyDown && (ev.key == Key.Escape || ev.key == Key.Back)) {
                     onDismiss()
                     true
                 } else {
@@ -1526,7 +1493,6 @@ private fun CinemaDetailHeroOverlay(
                     onClick = onDismiss,
                 ),
         )
-        // Subtle dimmed backdrop artwork
         if (thumb != null) {
             Image(
                 bitmap = thumb,
@@ -1551,11 +1517,11 @@ private fun CinemaDetailHeroOverlay(
             )
         }
 
-        // Hero content: Left thumbnail card + Right metadata & actions
         Row(
             modifier = Modifier
                 .align(Alignment.Center)
                 .fillMaxWidth(0.90f)
+                .focusProperties { canFocus = false }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -1601,7 +1567,6 @@ private fun CinemaDetailHeroOverlay(
                     overflow = TextOverflow.Ellipsis,
                 )
 
-                // Size / Format pills
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1651,7 +1616,6 @@ private fun CinemaDetailHeroOverlay(
                     }
                 }
 
-                // Subtitle (filename) — skip when identical to title to avoid duplicate raw text
                 if (video.filename.isNotBlank() && !video.filename.equals(video.title, ignoreCase = true)) {
                     Text(
                         text = video.filename,
@@ -1662,7 +1626,6 @@ private fun CinemaDetailHeroOverlay(
                     )
                 }
 
-                // Engine / decoder / subtitles summary line
                 Text(
                     text = playbackSummaryText,
                     color = p.textSecondary,
@@ -1673,7 +1636,6 @@ private fun CinemaDetailHeroOverlay(
 
                 Spacer(Modifier.height(4.dp))
 
-                // Action buttons row: Play + Open in external player
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1761,6 +1723,11 @@ private fun CinemaDetailHeroOverlay(
                             compact = true,
                         )
                     }
+                    TvSecondaryButton(
+                        label = "Back",
+                        onClick = onDismiss,
+                        compact = true,
+                    )
                 }
             }
         }
@@ -1996,37 +1963,18 @@ private fun CinemaCardsArea(
                             Modifier.fillMaxSize(),
                         )
                         if (video.durationSecs > 0) {
-                            Box(
+                            TvDurationPill(
+                                text = TvFormatters.formatDurationSecs(video.durationSecs),
                                 modifier = Modifier
                                     .align(Alignment.BottomEnd)
-                                    .padding(6.dp)
-                                    .clip(RoundedCornerShape(5.dp))
-                                    .background(Color.Black.copy(alpha = 0.78f))
-                                    .padding(horizontal = 5.dp, vertical = 2.dp),
-                            ) {
-                                Text(
-                                    text = TvFormatters.formatDurationSecs(video.durationSecs),
-                                    color = Color.White,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
+                                    .padding(6.dp),
+                            )
                         }
                         if (fraction > 0f) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.BottomStart)
-                                    .fillMaxWidth()
-                                    .height(3.dp)
-                                    .background(Color.Black.copy(alpha = 0.45f)),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth(fraction)
-                                        .fillMaxHeight()
-                                        .background(p.accent),
-                                )
-                            }
+                            TvProgressBar(
+                                progress = fraction,
+                                modifier = Modifier.align(Alignment.BottomStart),
+                            )
                         }
                     }
                     Column(

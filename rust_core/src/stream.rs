@@ -37,6 +37,89 @@ pub struct ChunkRingCache {
     state: RwLock<CacheState>,
     max_entries: usize,
     max_bytes: usize,
+    hits: std::sync::atomic::AtomicU64,
+    misses: std::sync::atomic::AtomicU64,
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct DcMetricsSnapshot {
+    pub requests: u64,
+    pub completed: u64,
+    pub errors: u64,
+    pub timeouts: u64,
+    pub flood_waits: u64,
+    pub cache_hits: u64,
+    pub cache_misses: u64,
+    pub bytes_delivered: u64,
+    pub slow_requests: u64,
+    pub ewma_rtt_ms: f64,
+    pub min_rtt_ms: f64,
+    pub max_rtt_ms: f64,
+}
+
+#[derive(Default)]
+struct DcMetrics {
+    requests: u64,
+    completed: u64,
+    errors: u64,
+    timeouts: u64,
+    flood_waits: u64,
+    cache_hits: u64,
+    cache_misses: u64,
+    bytes_delivered: u64,
+    slow_requests: u64,
+    ewma_rtt_ms: f64,
+    min_rtt_ms: f64,
+    max_rtt_ms: f64,
+}
+
+impl DcMetrics {
+    fn record_rtt(&mut self, elapsed_ms: f64) -> bool {
+        const ALPHA: f64 = 0.25;
+        let is_slow = self.completed >= 3 && elapsed_ms > (self.ewma_rtt_ms * 2.5).max(3000.0);
+        if is_slow {
+            self.slow_requests = self.slow_requests.saturating_add(1);
+        }
+        if self.completed == 0 {
+            self.ewma_rtt_ms = elapsed_ms;
+            self.min_rtt_ms = elapsed_ms;
+            self.max_rtt_ms = elapsed_ms;
+        } else {
+            // Clamp single-sample outlier spikes fed into EWMA so one transient DC stall
+            // cannot poison future adaptive timeouts up to the ceiling.
+            let ewma_sample = if self.completed >= 3 {
+                elapsed_ms.min((self.ewma_rtt_ms * 3.0).max(5000.0))
+            } else {
+                elapsed_ms
+            };
+            self.ewma_rtt_ms = ALPHA * ewma_sample + (1.0 - ALPHA) * self.ewma_rtt_ms;
+            if elapsed_ms < self.min_rtt_ms {
+                self.min_rtt_ms = elapsed_ms;
+            }
+            if elapsed_ms > self.max_rtt_ms {
+                self.max_rtt_ms = elapsed_ms;
+            }
+        }
+        self.completed = self.completed.saturating_add(1);
+        is_slow
+    }
+
+    fn snapshot(&self) -> DcMetricsSnapshot {
+        DcMetricsSnapshot {
+            requests: self.requests,
+            completed: self.completed,
+            errors: self.errors,
+            timeouts: self.timeouts,
+            flood_waits: self.flood_waits,
+            cache_hits: self.cache_hits,
+            cache_misses: self.cache_misses,
+            bytes_delivered: self.bytes_delivered,
+            slow_requests: self.slow_requests,
+            ewma_rtt_ms: (self.ewma_rtt_ms * 10.0).round() / 10.0,
+            min_rtt_ms: (self.min_rtt_ms * 10.0).round() / 10.0,
+            max_rtt_ms: (self.max_rtt_ms * 10.0).round() / 10.0,
+        }
+    }
 }
 
 impl ChunkRingCache {
@@ -52,7 +135,19 @@ impl ChunkRingCache {
             }),
             max_entries,
             max_bytes,
+            hits: std::sync::atomic::AtomicU64::new(0),
+            misses: std::sync::atomic::AtomicU64::new(0),
         }
+    }
+
+    pub async fn stats(&self) -> (u64, u64, usize, usize) {
+        let st = self.state.read().await;
+        (
+            self.hits.load(Ordering::Relaxed),
+            self.misses.load(Ordering::Relaxed),
+            st.entries.len(),
+            st.total_bytes,
+        )
     }
 
     fn insert_single(
@@ -94,14 +189,22 @@ impl ChunkRingCache {
         let mut st = self.state.write().await;
         if let Some(exact) = st.entries.get(key).cloned() {
             Self::touch_key(&mut st.keys, key);
+            self.hits.fetch_add(1, Ordering::Relaxed);
             return Some(exact);
         }
         if key.offset < 0 || key.limit <= 0 || key.limit > MAX_CHUNK_SIZE_BYTES {
+            self.misses.fetch_add(1, Ordering::Relaxed);
             return None;
         }
         let page_sz = CACHE_PAGE_SIZE;
         let first_page = key.offset - (key.offset % page_sz);
-        let end_offset = key.offset.checked_add(key.limit as i64)?;
+        let end_offset = match key.offset.checked_add(key.limit as i64) {
+            Some(v) => v,
+            None => {
+                self.misses.fetch_add(1, Ordering::Relaxed);
+                return None;
+            }
+        };
         let mut assembled = bytes::BytesMut::with_capacity(key.limit as usize);
         let mut touched_pages: Vec<ChunkKey> = Vec::new();
         let mut cur_page = first_page;
@@ -113,17 +216,25 @@ impl ChunkRingCache {
                 offset: cur_page,
                 limit: page_sz as i32,
             };
-            let page_bytes = st.entries.get(&p_key)?;
+            let page_bytes = match st.entries.get(&p_key) {
+                Some(b) => b,
+                None => {
+                    self.misses.fetch_add(1, Ordering::Relaxed);
+                    return None;
+                }
+            };
             let slice_start = (key.offset.max(cur_page) - cur_page) as usize;
             let page_end = cur_page + page_bytes.len() as i64;
             let slice_end = (end_offset.min(page_end) - cur_page) as usize;
             if slice_start > slice_end || slice_end > page_bytes.len() {
+                self.misses.fetch_add(1, Ordering::Relaxed);
                 return None;
             }
             assembled.extend_from_slice(&page_bytes[slice_start..slice_end]);
             touched_pages.push(p_key);
             if (page_bytes.len() as i64) < page_sz {
                 if page_end < end_offset {
+                    self.misses.fetch_add(1, Ordering::Relaxed);
                     return None;
                 }
                 break;
@@ -134,8 +245,10 @@ impl ChunkRingCache {
             for p_key in &touched_pages {
                 Self::touch_key(&mut st.keys, p_key);
             }
+            self.hits.fetch_add(1, Ordering::Relaxed);
             Some(assembled.freeze())
         } else {
+            self.misses.fetch_add(1, Ordering::Relaxed);
             None
         }
     }
@@ -174,7 +287,6 @@ impl ChunkRingCache {
 type AuthedDcKey = (String, usize, i32, bool);
 pub type DcAuthKey = (String, usize, i32);
 type AccountSemaphoreMap = HashMap<(String, usize), Arc<Semaphore>>;
-type DcDisconnectCooldownMap = HashMap<(String, usize, i32, bool), std::time::Instant>;
 
 #[derive(Clone, Debug)]
 enum DcAuthState {
@@ -207,8 +319,8 @@ struct InFlightGuard {
 
 impl Drop for InFlightGuard {
     fn drop(&mut self) {
+        // flip active off before broadcasting so waking waiters don't re-subscribe to this entry
         if !self.completed {
-            // Mark inactive synchronously before broadcasting so waking waiters never re-subscribe to this entry
             self.active.store(false, Ordering::Release);
             let active_ptr = Arc::clone(&self.active);
             if let Ok(mut map) = self.in_flight.try_lock() {
@@ -234,6 +346,8 @@ impl Drop for InFlightGuard {
     }
 }
 
+type DcDisconnectCooldownMap = HashMap<AuthedDcKey, std::time::Instant>;
+
 pub struct StreamEngine {
     cache: Arc<ChunkRingCache>,
     bulk_semaphore: Arc<Semaphore>,
@@ -246,14 +360,13 @@ pub struct StreamEngine {
     dc_disconnect_cooldowns: Arc<RwLock<DcDisconnectCooldownMap>>,
     in_flight: Arc<tokio::sync::Mutex<InFlightMap>>,
     session_generations: Arc<RwLock<SessionGenMap>>,
+    dc_metrics: Arc<RwLock<HashMap<i32, DcMetrics>>>,
+    adaptive_timeout_enabled: bool,
 }
 
 const DC_DISCONNECT_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(5);
 
-pub fn is_runner_dropped_error(err_str: &str) -> bool {
-    err_str.contains("SenderPoolRunner was dropped")
-        || err_str.contains("SenderPooLRunner was dropped")
-}
+pub use tg_core_common::is_runner_dropped_error;
 
 impl StreamEngine {
     #[allow(dead_code)]
@@ -267,6 +380,14 @@ impl StreamEngine {
         cache_entries: usize,
         per_account_limit: usize,
     ) -> Self {
+        let adaptive_timeout_enabled = std::env::var("TPOTG_ADAPTIVE_TIMEOUT")
+            .map(|v| {
+                !matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "0" | "false" | "off" | "no"
+                )
+            })
+            .unwrap_or(true);
         Self {
             cache: Arc::new(ChunkRingCache::new(cache_entries.max(8))),
             bulk_semaphore: Arc::new(Semaphore::new(max_bulk_connections.max(1))),
@@ -279,7 +400,42 @@ impl StreamEngine {
             dc_disconnect_cooldowns: Arc::new(RwLock::new(HashMap::new())),
             in_flight: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             session_generations: Arc::new(RwLock::new(HashMap::new())),
+            dc_metrics: Arc::new(RwLock::new(HashMap::new())),
+            adaptive_timeout_enabled,
         }
+    }
+
+    pub fn is_adaptive_timeout_enabled(&self) -> bool {
+        self.adaptive_timeout_enabled
+    }
+
+    pub async fn cache_stats(&self) -> (u64, u64, usize, usize) {
+        self.cache.stats().await
+    }
+
+    pub async fn dc_metrics_snapshot(&self) -> HashMap<i32, DcMetricsSnapshot> {
+        let map = self.dc_metrics.read().await;
+        map.iter().map(|(&dc, m)| (dc, m.snapshot())).collect()
+    }
+
+    pub async fn adaptive_timeout_secs(&self, dc_id: i32, is_express: bool) -> u64 {
+        let (base, max_cap, mult) = if is_express {
+            // Cap Express at 15s (above DC4 9.4s & DC5 13.3s observed spikes) to cut hung-socket wait by 25%.
+            (10u64, 15u64, 4.0f64)
+        } else {
+            (20u64, 30u64, 4.5f64)
+        };
+        if !self.adaptive_timeout_enabled {
+            return base;
+        }
+        let map = self.dc_metrics.read().await;
+        if let Some(m) = map.get(&dc_id) {
+            if m.completed >= 2 && m.ewma_rtt_ms > 0.0 {
+                let scaled = ((m.ewma_rtt_ms / 1000.0) * mult).ceil() as u64;
+                return scaled.max(base).min(max_cap);
+            }
+        }
+        base
     }
 
     pub(crate) fn parse_flood_wait_secs(err_str: &str) -> Option<u64> {
@@ -466,7 +622,6 @@ impl StreamEngine {
     {
         let key: DcAuthKey = (tenant_id.to_string(), account_idx, dc_id);
 
-        // Fast read path
         let maybe_rx = {
             let map = self.dc_auth_states.read().await;
             match map.get(&key) {
@@ -495,7 +650,6 @@ impl StreamEngine {
             return res;
         }
 
-        // Write lock singleflight transition
         let mut rx = {
             let mut map = self.dc_auth_states.write().await;
             let prev_failures = match map.get(&key) {
@@ -608,6 +762,15 @@ impl StreamEngine {
         set.insert((tenant_id.to_string(), account_idx, dc_id, true));
     }
 
+    pub async fn clear_authed_dc(&self, tenant_id: &str, account_idx: usize, dc_id: i32) {
+        {
+            let mut st = self.dc_auth_states.write().await;
+            st.remove(&(tenant_id.to_string(), account_idx, dc_id));
+        }
+        let mut set = self.authed_dcs.write().await;
+        set.retain(|(tid, acc, d, _)| !(tid == tenant_id && *acc == account_idx && *d == dc_id));
+    }
+
     pub async fn clear_authed_dcs(&self, tenant_id: Option<&str>, account_idx: Option<usize>) {
         {
             let mut st = self.dc_auth_states.write().await;
@@ -676,9 +839,13 @@ impl StreamEngine {
         }
 
         let is_express = priority == StreamPriority::High;
-        self.pacer
+        if let Err(wait_secs) = self
+            .pacer
             .wait_for_slot_scoped(tenant_id, account_idx, limit as usize, is_express)
-            .await;
+            .await
+        {
+            return Err(format!("FLOOD_WAIT_{wait_secs}: Account cooling down"));
+        }
 
         let _account_permit = self
             .get_account_semaphore(tenant_id, account_idx, priority)
@@ -719,7 +886,12 @@ impl StreamEngine {
                 .await?;
         }
 
-        let rpc_timeout_secs = if is_express { 10 } else { 20 };
+        let rpc_timeout_secs = self.adaptive_timeout_secs(dc_id, is_express).await;
+        {
+            let mut map = self.dc_metrics.write().await;
+            let m = map.entry(dc_id).or_default();
+            m.requests = m.requests.saturating_add(1);
+        }
         let t_get_file = std::time::Instant::now();
         let invoke_fut = client.invoke_in_dc(dc_id, &req);
         let invoke_res = match tokio::time::timeout(
@@ -730,6 +902,11 @@ impl StreamEngine {
         {
             Ok(r) => r,
             Err(_) => {
+                {
+                    let mut map = self.dc_metrics.write().await;
+                    let m = map.entry(dc_id).or_default();
+                    m.timeouts = m.timeouts.saturating_add(1);
+                }
                 tracing::warn!(
                         "DC {dc_id} GetFile timed out after {rpc_timeout_secs}s (tenant={tenant_id}, account={account_idx}, express={is_express})"
                     );
@@ -758,6 +935,16 @@ impl StreamEngine {
 
         let result = match invoke_res {
             Ok(file) => {
+                let elapsed_ms = t_get_file.elapsed().as_secs_f64() * 1000.0;
+                let is_slow = {
+                    let mut map = self.dc_metrics.write().await;
+                    map.entry(dc_id).or_default().record_rtt(elapsed_ms)
+                };
+                if is_slow {
+                    tracing::debug!(
+                        "DC {dc_id} slow GetFile detected: {elapsed_ms:.1}ms (tenant={tenant_id}, account={account_idx}, express={is_express})"
+                    );
+                }
                 if !was_authed {
                     tracing::info!(
                         "DC {dc_id} first GetFile ok in {}ms (tenant={tenant_id}, account={account_idx})",
@@ -769,8 +956,7 @@ impl StreamEngine {
             Err(e) => {
                 let err_str = format!("{e:?}");
                 if err_str.contains("AUTH_KEY_UNREGISTERED") {
-                    self.clear_authed_dcs(Some(tenant_id), Some(account_idx))
-                        .await;
+                    self.clear_authed_dc(tenant_id, account_idx, dc_id).await;
                     if let Some(h) = pool_handle {
                         let _ = h.disconnect_from_dc(dc_id);
                     }
@@ -808,23 +994,44 @@ impl StreamEngine {
                     }
                 } else if err_str.contains("FLOOD_WAIT") || err_str.contains("FLOOD_PREMIUM_WAIT") {
                     let wait_secs = Self::parse_flood_wait_secs(&err_str).unwrap_or(2);
+                    {
+                        let mut map = self.dc_metrics.write().await;
+                        let m = map.entry(dc_id).or_default();
+                        m.flood_waits = m.flood_waits.saturating_add(1);
+                    }
                     self.pacer
                         .report_flood_wait_scoped(tenant_id, account_idx, wait_secs)
                         .await;
                     return Err(format!("FLOOD_WAIT_{wait_secs}: {err_str}"));
                 } else if is_runner_dropped_error(&err_str) {
+                    {
+                        let mut map = self.dc_metrics.write().await;
+                        let m = map.entry(dc_id).or_default();
+                        m.errors = m.errors.saturating_add(1);
+                    }
                     tracing::warn!(
                         "DC {dc_id} SenderPoolRunner dropped during GetFile (tenant={tenant_id}, account={account_idx}, express={is_express}): {err_str}"
                     );
                     return Err(format!("MTProto GetFile error: {err_str}"));
                 } else {
+                    {
+                        let mut map = self.dc_metrics.write().await;
+                        let m = map.entry(dc_id).or_default();
+                        m.errors = m.errors.saturating_add(1);
+                    }
                     return Err(format!("MTProto GetFile error: {e:?}"));
                 }
             }
         };
 
         match result {
-            tl::enums::upload::File::File(file) => Ok(Bytes::from(file.bytes)),
+            tl::enums::upload::File::File(file) => {
+                let b = Bytes::from(file.bytes);
+                let mut map = self.dc_metrics.write().await;
+                let m = map.entry(dc_id).or_default();
+                m.bytes_delivered = m.bytes_delivered.saturating_add(b.len() as u64);
+                Ok(b)
+            }
             tl::enums::upload::File::CdnRedirect(_) => {
                 Err("CDN redirects not supported for this media".to_string())
             }
@@ -894,17 +1101,28 @@ impl StreamEngine {
             limit,
         };
 
-        if let Some(cached) = self.cache.get(&key).await {
-            return Ok(cached);
-        }
-
-        // Coalesce identical chunk fetches across High and Bulk lanes to avoid duplicate GetFile RPCs.
-        let sf_key: InFlightKey = (key.clone(), None);
+        // scope singleflight dedup per lane so urgent seeks never inherit a bulk timeout
+        let lane_tag = if matches!(priority, StreamPriority::High) {
+            1usize
+        } else {
+            0usize
+        };
+        let sf_key: InFlightKey = (key.clone(), Some(lane_tag));
 
         let mut leader_guard: Option<InFlightGuard> = None;
-        for _attempt in 0..3 {
+        for attempt in 0..3 {
             if let Some(cached) = self.cache.get(&key).await {
+                if attempt == 0 {
+                    let mut map = self.dc_metrics.write().await;
+                    let m = map.entry(dc_id).or_default();
+                    m.cache_hits = m.cache_hits.saturating_add(1);
+                }
                 return Ok(cached);
+            }
+            if attempt == 0 {
+                let mut map = self.dc_metrics.write().await;
+                let m = map.entry(dc_id).or_default();
+                m.cache_misses = m.cache_misses.saturating_add(1);
             }
             let maybe_rx = {
                 let mut map = self.in_flight.lock().await;
@@ -951,8 +1169,7 @@ impl StreamEngine {
             None => return Err("INFLIGHT_DEDUP_CONTENTION: retries exhausted".to_string()),
         };
 
-        // Capped at 512 KiB per GetFile RPC: grammers-mtproto-0.11.0 MessageContainer::MAXIMUM_SIZE
-        // is 1 MiB, so 1 MiB responses can panic in manual_tl.rs.
+        // cap at 512 KiB because grammers-mtproto 0.11 panics on 1 MiB MessageContainer frames
         let max_sub_chunk = 512 * 1024;
         let fetch_res: Result<Bytes, String> = async {
             let result = if limit <= max_sub_chunk {
@@ -1180,6 +1397,8 @@ impl StreamEngine {
             dc_disconnect_cooldowns: Arc::clone(&self.dc_disconnect_cooldowns),
             in_flight: Arc::clone(&self.in_flight),
             session_generations: Arc::clone(&self.session_generations),
+            dc_metrics: Arc::clone(&self.dc_metrics),
+            adaptive_timeout_enabled: self.adaptive_timeout_enabled,
         }
     }
 }
@@ -1240,7 +1459,6 @@ mod tests {
         let notified = notify_gen1.notified();
         tokio::pin!(notified);
 
-        // Registering gen 2 must wake gen 1 waiter and mark gen 1 obsolete
         let _notify_gen2 = engine
             .register_session_generation("default", "sess_a", 2)
             .await
@@ -1256,7 +1474,6 @@ mod tests {
             .await
             .is_none());
 
-        // Explicit cancel_session_before(3) must mark gen 2 obsolete
         engine.cancel_session_before("default", "sess_a", 3).await;
         assert!(
             engine
@@ -1286,7 +1503,6 @@ mod tests {
                     }
                 });
                 if i == 0 {
-                    // Cancel first caller mid-handshake
                     tokio::time::timeout(std::time::Duration::from_millis(50), fut)
                         .await
                         .map_err(|_| "caller_0_cancelled".to_string())
@@ -1341,11 +1557,9 @@ mod tests {
             "first caller timed out/cancelled mid-handshake"
         );
 
-        // Wait for detached background handshake to finish
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
         assert!(engine.is_dc_authed("default", 0, 1).await);
 
-        // Second request must reuse completed auth (zero new handshakes)
         let hs2 = Arc::clone(&handshakes);
         engine
             .ensure_dc_authed_with("default", 0, 1, move || async move {
@@ -1370,7 +1584,6 @@ mod tests {
         assert!(r1.is_err());
         assert!(!engine.is_dc_authed("default", 0, 1).await);
 
-        // Immediate retry must hit backoff without invoking handshake
         let r2 = engine
             .ensure_dc_authed_with("default", 0, 1, || async {
                 panic!("handshake must not run during backoff");
@@ -1385,11 +1598,8 @@ mod tests {
         let engine = StreamEngine::new(pacer, 8);
         let cd = std::time::Duration::from_millis(120);
 
-        // First timeout on DC 1 express should trigger disconnect
         assert!(engine.should_disconnect_dc("default", 0, 1, true, cd).await);
-        // Immediate concurrent timeout burst on same DC/lane must be debounced
         assert!(!engine.should_disconnect_dc("default", 0, 1, true, cd).await);
-        // Different lane (bulk) or different DC (DC 4) is independent
         assert!(
             engine
                 .should_disconnect_dc("default", 0, 1, false, cd)
@@ -1397,9 +1607,27 @@ mod tests {
         );
         assert!(engine.should_disconnect_dc("default", 0, 4, true, cd).await);
 
-        // After cooldown elapses, DC 1 express may evict again
         tokio::time::sleep(std::time::Duration::from_millis(140)).await;
         assert!(engine.should_disconnect_dc("default", 0, 1, true, cd).await);
+    }
+
+    #[tokio::test]
+    async fn test_clear_authed_dc_preserves_other_healthy_dcs() {
+        let pacer = Arc::new(AntiBanPacer::new(10.0, 20.0));
+        let engine = StreamEngine::new(pacer, 8);
+        engine.mark_dc_authed("default", 0, 1).await;
+        engine.mark_dc_authed("default", 0, 4).await;
+        engine.mark_dc_authed("default", 0, 5).await;
+
+        assert!(engine.is_dc_authed("default", 0, 1).await);
+        assert!(engine.is_dc_authed("default", 0, 4).await);
+        assert!(engine.is_dc_authed("default", 0, 5).await);
+
+        engine.clear_authed_dc("default", 0, 4).await;
+
+        assert!(engine.is_dc_authed("default", 0, 1).await);
+        assert!(!engine.is_dc_authed("default", 0, 4).await);
+        assert!(engine.is_dc_authed("default", 0, 5).await);
     }
 
     #[test]
@@ -1410,12 +1638,67 @@ mod tests {
         assert!(is_runner_dropped_error(
             r#"Dropped("SenderPoolRunner was dropped at send")"#
         ));
-        // Upstream grammers-mtsender typo ("SenderPooLRunner")
+        // matches upstream grammers-mtsender typo ("SenderPooLRunner")
         assert!(is_runner_dropped_error(
             r#"Dropped("SenderPooLRunner was dropped during retry during receive")"#
         ));
         assert!(!is_runner_dropped_error(
             "MTProto GetFile timed out after 10s"
         ));
+    }
+
+    #[tokio::test]
+    async fn test_adaptive_timeout_and_per_dc_metrics() {
+        let pacer = Arc::new(AntiBanPacer::new(16.0, 32.0));
+        let engine = StreamEngine::with_limits(pacer, 4, 16, 4);
+        assert_eq!(engine.adaptive_timeout_secs(5, true).await, 10);
+        assert_eq!(engine.adaptive_timeout_secs(4, false).await, 20);
+        {
+            let mut map = engine.dc_metrics.write().await;
+            let m = map.entry(4).or_default();
+            m.record_rtt(3000.0);
+            m.record_rtt(3200.0);
+            let m5 = map.entry(5).or_default();
+            m5.record_rtt(150.0);
+            m5.record_rtt(180.0);
+        }
+        assert!(engine.adaptive_timeout_secs(4, true).await >= 13);
+        assert!(engine.adaptive_timeout_secs(4, true).await <= 15);
+        // Verify outlier clamping prevents a single 30s spike from dominating EWMA
+        {
+            let mut map = engine.dc_metrics.write().await;
+            let m = map.entry(1).or_default();
+            m.record_rtt(1000.0);
+            m.record_rtt(1000.0);
+            m.record_rtt(1000.0);
+            let prev = m.ewma_rtt_ms;
+            assert!(m.record_rtt(30_000.0));
+            assert!(m.ewma_rtt_ms < prev + 1500.0);
+            assert_eq!(m.max_rtt_ms, 30_000.0);
+        }
+        assert_eq!(engine.adaptive_timeout_secs(5, true).await, 10);
+        let snap = engine.dc_metrics_snapshot().await;
+        assert_eq!(snap.get(&4).unwrap().completed, 2);
+        assert_eq!(snap.get(&5).unwrap().completed, 2);
+    }
+
+    #[tokio::test]
+    async fn test_chunk_ring_cache_hit_miss_counters() {
+        let cache = ChunkRingCache::new(8);
+        let key = ChunkKey {
+            tenant_id: "default".to_string(),
+            dc_id: 5,
+            doc_id: 42,
+            offset: 0,
+            limit: 4,
+        };
+        assert!(cache.get(&key).await.is_none());
+        cache.insert(key.clone(), Bytes::from_static(b"abcd")).await;
+        assert_eq!(cache.get(&key).await.unwrap().as_ref(), b"abcd");
+        let (hits, misses, entries, bytes) = cache.stats().await;
+        assert_eq!(hits, 1);
+        assert_eq!(misses, 1);
+        assert_eq!(entries, 1);
+        assert_eq!(bytes, 4);
     }
 }

@@ -24,7 +24,6 @@ class CredentialStoreLanUrlTest {
 
         assertTrue(CredentialStore.isCleartextLanUrl("192.168.1.10:8080"))
         assertTrue(CredentialStore.isCleartextLanUrl("http://192.168.1.10:8080"))
-        // Prefix bypass guard (must parse host, not startsWith)
         assertTrue(CredentialStore.isCleartextLanUrl("http://127.0.0.1.evil.com:8080"))
         assertTrue(CredentialStore.isCleartextLanUrl("http://localhost.evil.com:8080"))
     }

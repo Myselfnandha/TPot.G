@@ -73,7 +73,6 @@ def test_import_cbfc_csv_and_tamil_first_lookup(tmp_path: Path, monkeypatch: pyt
 
     monkeypatch.setenv("CBFC_SNAPSHOT_PATH", str(db_path))
 
-    # Prefers Tamil when requested explicitly ("ta" or "tamil") or omitted.
     assert lookup_cbfc("Master", year=2021, language="ta") == (
         "UA",
         ["Violence", "Substance Abuse"],
@@ -87,13 +86,11 @@ def test_import_cbfc_csv_and_tamil_first_lookup(tmp_path: Path, monkeypatch: pyt
         ["Violence", "Substance Abuse"],
     )
 
-    # Exact language hint for Hindi still returns the Hindi entry.
     assert lookup_cbfc("Master", year=2021, language="hi") == (
         "UA",
         ["Mild Violence"],
     )
 
-    # Year +/- 1 tolerance matches; beyond +/- 1 does not match.
     assert lookup_cbfc("Jailer", year=2024, language="ta") == ("UA", ["Action Violence"])
     assert lookup_cbfc("Jailer", year=2022, language="ta") == ("UA", ["Action Violence"])
     assert lookup_cbfc("Jailer", year=2025, language="ta") == (None, [])

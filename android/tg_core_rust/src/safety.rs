@@ -2,14 +2,13 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-pub use tg_core_common::{extract_flood_wait_secs, TokenBucket};
+pub use tg_core_common::{extract_flood_wait_secs, TokenBucket, EXPRESS_MAX_COOLDOWN_SLEEP};
 use tokio::sync::RwLock;
 
 pub const DEVICE_MODEL: &str = "Android";
 pub const SYSTEM_VERSION: &str = "Android 14";
 pub const APP_VERSION: &str = "1.0.0";
 pub const LANG_CODE: &str = "en";
-pub const EXPRESS_MAX_COOLDOWN_SLEEP: Duration = Duration::from_secs(2);
 
 pub struct AntiBanPacer {
     initial_rate_mbs: f64,
@@ -262,7 +261,6 @@ mod tests {
         let rem = res.expect_err("expected remaining cooldown error");
         assert!(rem > 2, "expected remaining cooldown > 2s, got {rem}");
 
-        // wait_for_slot for express must return Err(rem_secs) rather than swallowing cooldown
         let start2 = Instant::now();
         let res2 = pacer.wait_for_slot(0, 512 * 1024, true).await;
         assert!(

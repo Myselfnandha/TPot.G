@@ -1,6 +1,7 @@
 package com.tgpowersuite.app.update
 
 import android.content.Context
+import android.os.Build
 import com.tgpowersuite.app.core.AppUpdater
 import java.io.File
 
@@ -39,9 +40,16 @@ object ApkUpdateInstaller {
             return checkResult to null
         }
 
-        val cached = findCachedApk(context, checkResult.release)
         if (!autoDownload) {
-            return checkResult to cached?.let { ReadyUpdate(checkResult.release, it) }
+            val cached = findCachedApk(context, checkResult.release)
+            val verifiedCached = if (cached != null &&
+                AppUpdater.verifyCachedApk(context, checkResult.release, cached)
+            ) {
+                cached
+            } else {
+                null
+            }
+            return checkResult to verifiedCached?.let { ReadyUpdate(checkResult.release, it) }
         }
 
         val downloadResult = AppUpdater.downloadApk(context, checkResult.release, onProgress)
@@ -50,16 +58,55 @@ object ApkUpdateInstaller {
     }
 
     /**
-     * Returns the cached APK file for [release] inside `cacheDir/updates` if present
-     * and matching the expected asset size.
+     * Returns whether this app is currently permitted to launch APK installs on Android 8+.
      */
-    fun findCachedApk(context: Context, release: AppUpdater.ReleaseInfo): File? {
-        val updatesDir = File(context.cacheDir, UPDATES_DIR)
+    fun canRequestPackageInstalls(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.packageManager.canRequestPackageInstalls()
+        } else {
+            true
+        }
+    }
+
+    /**
+     * Returns the cached APK file for [release] inside `cacheDir/updates` only if present,
+     * matching the expected asset size, carrying a valid `.sha256` sidecar written after
+     * download verification, and matching its SHA-256 digest (plus [expectedSha256] if given).
+     */
+    fun findCachedApk(
+        context: Context,
+        release: AppUpdater.ReleaseInfo,
+        expectedSha256: String? = null,
+    ): File? {
+        return findCachedApkInDir(File(context.cacheDir, UPDATES_DIR), release, expectedSha256)
+    }
+
+    internal fun findCachedApkInDir(
+        updatesDir: File,
+        release: AppUpdater.ReleaseInfo,
+        expectedSha256: String? = null,
+    ): File? {
         if (!updatesDir.isDirectory) return null
         val safeName = File(release.assetName).name.ifBlank { "update-${release.versionName}.apk" }
         val file = File(updatesDir, safeName)
         if (!file.exists() || !file.isFile || file.length() <= 0L) return null
         if (release.assetSizeBytes > 0L && file.length() != release.assetSizeBytes) return null
+
+        val sidecarHash = AppUpdater.readSha256Sidecar(file) ?: return null
+        val normalizedExpected = expectedSha256?.trim()?.lowercase()
+        if (normalizedExpected != null) {
+            if (!AppUpdater.isValidSha256Hex(normalizedExpected) ||
+                !sidecarHash.equals(normalizedExpected, ignoreCase = true)
+            ) {
+                return null
+            }
+        }
+
+        val actualHash = runCatching { AppUpdater.computeFileSha256(file) }.getOrNull() ?: return null
+        if (!actualHash.equals(sidecarHash, ignoreCase = true)) return null
+        if (normalizedExpected != null && !actualHash.equals(normalizedExpected, ignoreCase = true)) {
+            return null
+        }
         return file
     }
 

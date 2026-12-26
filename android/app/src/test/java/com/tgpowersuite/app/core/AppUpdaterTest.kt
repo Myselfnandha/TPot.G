@@ -1,5 +1,7 @@
 package com.tgpowersuite.app.core
 
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -13,6 +15,9 @@ class AppUpdaterTest {
         assertEquals("1.2.3", AppUpdater.normalizeVersion("1.2.3"))
         assertEquals("1.2.3", AppUpdater.normalizeVersion("v1.2.3"))
         assertEquals("1.2.3", AppUpdater.normalizeVersion("V1.2.3"))
+        assertEquals("17.7.0", AppUpdater.normalizeVersion("android-v17.7.0"))
+        assertEquals("17.7.0", AppUpdater.normalizeVersion("android-V17.7.0"))
+        assertEquals("17.7.0-beta.1", AppUpdater.normalizeVersion("  android-v17.7.0-beta.1  "))
         assertEquals("2.0.0-beta.1", AppUpdater.normalizeVersion("  v2.0.0-beta.1  "))
         assertEquals("", AppUpdater.normalizeVersion("   "))
     }
@@ -25,12 +30,14 @@ class AppUpdaterTest {
         assertEquals(0, AppUpdater.compareSemver("1.2", "1.2.0"))
         assertEquals(0, AppUpdater.compareSemver("1.2.0+build42", "1.2.0"))
 
-        // Stable release is newer than pre-release of the same core version
         assertTrue(AppUpdater.compareSemver("1.2.0", "1.2.0-beta.1") > 0)
         assertTrue(AppUpdater.compareSemver("1.2.0-beta.1", "1.2.0") < 0)
 
-        // Pre-release ordering
         assertTrue(AppUpdater.compareSemver("1.2.0-beta.2", "1.2.0-beta.1") > 0)
+        assertTrue(AppUpdater.compareSemver("1.2.0-beta.10", "1.2.0-beta.2") > 0)
+        assertTrue(AppUpdater.compareSemver("1.2.0-beta.1", "1.2.0-beta.1.1") < 0)
+        assertTrue(AppUpdater.compareSemver("1.2.0-1", "1.2.0-alpha") < 0)
+        assertTrue(AppUpdater.compareSemver("1.2.0-alpha.1", "1.2.0-alpha.beta") < 0)
         assertTrue(AppUpdater.compareSemver("1.2.0-alpha.1", "1.2.0-beta.1") < 0)
         assertEquals(0, AppUpdater.compareSemver("1.2.0-rc.1", "1.2.0-rc.1"))
     }
@@ -86,7 +93,6 @@ class AppUpdaterTest {
 
     @Test
     fun isReleaseEligibleWithMinorAndBetaEnabledAllowsMajorMinorAndPrereleaseUpdates() {
-        // Major update eligibility when minor & beta are both enabled
         assertTrue(
             AppUpdater.isReleaseEligible(
                 remoteVersion = "2.0.0",
@@ -123,7 +129,6 @@ class AppUpdaterTest {
                 includeBeta = true,
             ),
         )
-        // Same or older versions are never eligible
         assertFalse(
             AppUpdater.isReleaseEligible(
                 remoteVersion = "1.1.0",
@@ -196,7 +201,6 @@ class AppUpdaterTest {
         )
         assertEquals("TPot.G-1.2.0-android-tv-armeabi-v7a.apk", v7aBeforeArm64?.name)
 
-        // Unknown/missing ABI falls back to universal TV APK
         val fallback = AppUpdater.selectBestApkAsset(
             assets = assets,
             flavor = "tv",
@@ -249,17 +253,209 @@ class AppUpdaterTest {
     }
 
     @Test
+    fun selectBestApkAssetReturnsNullForIncompatibleAbiOnlySplits() {
+        val abiSplitOnly = listOf(
+            AppUpdater.ApkAsset("TPot.G-1.2.0-android-tv-arm64-v8a.apk", "https://example.com/tv-arm64.apk", 65L),
+            AppUpdater.ApkAsset("TPot.G-1.2.0-android-tv-x86_64.apk", "https://example.com/tv-x86_64.apk", 72L),
+        )
+        assertNull(
+            AppUpdater.selectBestApkAsset(
+                assets = abiSplitOnly,
+                flavor = "tv",
+                supportedAbis = listOf("armeabi-v7a"),
+            ),
+        )
+        assertNull(
+            AppUpdater.selectBestApkAsset(
+                assets = abiSplitOnly,
+                flavor = "tv",
+                supportedAbis = emptyList(),
+            ),
+        )
+    }
+
+    @Test
+    fun selectChecksumAssetPrefersAndroidFileAndFallsBackToLegacy() {
+        val legacy = AppUpdater.ReleaseAsset("SHA256SUMS.txt", "https://example.com/SHA256SUMS.txt")
+        val primary = AppUpdater.ReleaseAsset("SHA256SUMS-android.txt", "https://example.com/SHA256SUMS-android.txt")
+        val desktop = AppUpdater.ReleaseAsset("SHA256SUMS-desktop.txt", "https://example.com/SHA256SUMS-desktop.txt")
+        val apk = AppUpdater.ReleaseAsset("TPot.G-17.7.0-android-tv-universal.apk", "https://example.com/app.apk")
+
+        assertEquals(primary, AppUpdater.selectChecksumAsset(listOf(legacy, desktop, primary, apk)))
+        assertEquals(legacy, AppUpdater.selectChecksumAsset(listOf(desktop, legacy, apk)))
+        assertEquals(
+            legacy,
+            AppUpdater.selectChecksumAsset(
+                listOf(AppUpdater.ReleaseAsset("SHA256SUMS-android.txt", ""), legacy),
+            ),
+        )
+        assertNull(AppUpdater.selectChecksumAsset(listOf(desktop, apk)))
+        assertNull(AppUpdater.selectChecksumAsset(emptyList()))
+    }
+
+    @Test
     fun parseSha256SumsHandlesMissingAndMatchingEntries() {
         val validDigest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
         val sums = """
             # Release checksums
             $validDigest  dist/TPot.G-1.2.0-android-tv-arm64-v8a.apk
+            $validDigest  TPot.G-17.7.0-android-tv-universal.apk
+            $validDigest  ./TPot.G-17.7.0-android-phone-universal.apk
             not-a-digest  TPot.G-1.2.0-android-tv-universal.apk
         """.trimIndent()
 
         assertEquals(validDigest, AppUpdater.parseSha256Sums(sums, "TPot.G-1.2.0-android-tv-arm64-v8a.apk"))
+        assertEquals(validDigest, AppUpdater.parseSha256Sums(sums, "TPot.G-17.7.0-android-tv-universal.apk"))
+        assertEquals(validDigest, AppUpdater.parseSha256Sums(sums, "TPot.G-17.7.0-android-phone-universal.apk"))
         assertNull(AppUpdater.parseSha256Sums(sums, "TPot.G-1.2.0-android-tv-universal.apk"))
         assertNull(AppUpdater.parseSha256Sums(sums, "TPot.G-1.2.0-android-tv-x86_64.apk"))
         assertNull(AppUpdater.parseSha256Sums("", "TPot.G-1.2.0-android-tv-arm64-v8a.apk"))
+    }
+
+    @Test
+    fun desktopOnlyLatestReleaseFallsBackToReleaseListAndSkipsDraftsAndPrereleases() {
+        val desktopOnly = releaseJson(
+            tag = "v17.8.0",
+            assets = listOf(
+                "TPot.G-17.8.0-linux-x86_64.AppImage" to "https://example.com/desktop.AppImage",
+                "SHA256SUMS-desktop.txt" to "https://example.com/SHA256SUMS-desktop.txt",
+            ),
+        )
+        val draftAndroid = releaseJson(
+            tag = "android-v17.9.0",
+            draft = true,
+            assets = listOf(
+                "TPot.G-17.9.0-android-tv-universal.apk" to "https://example.com/tv-draft.apk",
+                "SHA256SUMS-android.txt" to "https://example.com/draft-sums.txt",
+            ),
+        )
+        val betaAndroid = releaseJson(
+            tag = "android-v17.8.0-beta.1",
+            prerelease = true,
+            assets = listOf(
+                "TPot.G-17.8.0-beta.1-android-tv-universal.apk" to "https://example.com/tv-beta.apk",
+                "SHA256SUMS-android.txt" to "https://example.com/beta-sums.txt",
+            ),
+        )
+        val validAndroid = releaseJson(
+            tag = "android-v17.7.0",
+            assets = listOf(
+                "TPot.G-17.7.0-android-tv-universal.apk" to "https://example.com/tv-17.7.0.apk",
+                "SHA256SUMS.txt" to "https://example.com/legacy-sums.txt",
+                "SHA256SUMS-android.txt" to "https://example.com/android-sums.txt",
+            ),
+        )
+
+        assertTrue(
+            AppUpdater.shouldFallbackToReleaseList(
+                latest = desktopOnly,
+                flavor = "tv",
+                supportedAbis = listOf("arm64-v8a"),
+                includeBeta = false,
+            ),
+        )
+        assertFalse(
+            AppUpdater.shouldFallbackToReleaseList(
+                latest = validAndroid,
+                flavor = "tv",
+                supportedAbis = listOf("arm64-v8a"),
+                includeBeta = false,
+            ),
+        )
+
+        val result = AppUpdater.evaluateReleaseCandidates(
+            candidates = listOf(desktopOnly, draftAndroid, betaAndroid, validAndroid),
+            localVersion = "17.6.0",
+            flavor = "tv",
+            isTv = true,
+            supportedAbis = listOf("arm64-v8a"),
+            includeMinor = true,
+            includeBeta = false,
+            currentVersionName = "17.6.0",
+        )
+        assertTrue(result is AppUpdater.UpdateCheckResult.UpdateAvailable)
+        val available = result as AppUpdater.UpdateCheckResult.UpdateAvailable
+        assertEquals("android-v17.7.0", available.release.tagName)
+        assertEquals("17.7.0", available.release.versionName)
+        assertEquals("https://example.com/android-sums.txt", available.release.sha256SumsUrl)
+    }
+
+    @Test
+    fun desktopOnlyNewerReleaseReportsUpToDateWhenAlreadyOnLatestAndroid() {
+        val desktopOnly = releaseJson(
+            tag = "v17.8.0",
+            assets = listOf(
+                "TPot.G-17.8.0-windows-x64.exe" to "https://example.com/desktop.exe",
+            ),
+        )
+        val currentAndroid = releaseJson(
+            tag = "v17.6.0",
+            assets = listOf(
+                "TPot.G-17.6.0-android-tv-universal.apk" to "https://example.com/tv-17.6.0.apk",
+                "SHA256SUMS.txt" to "https://example.com/SHA256SUMS.txt",
+            ),
+        )
+
+        val result = AppUpdater.evaluateReleaseCandidates(
+            candidates = listOf(desktopOnly, currentAndroid),
+            localVersion = "17.6.0",
+            flavor = "tv",
+            isTv = true,
+            supportedAbis = listOf("arm64-v8a"),
+            includeMinor = true,
+            includeBeta = false,
+            currentVersionName = "17.6.0",
+        )
+        assertEquals(
+            AppUpdater.UpdateCheckResult.UpToDate(currentVersion = "17.6.0", latestTag = "v17.6.0"),
+            result,
+        )
+    }
+
+    @Test
+    fun androidReleaseMissingMatchingFlavorReportsErrorWhenNoEligibleApkExists() {
+        val phoneOnly = releaseJson(
+            tag = "v17.7.0",
+            assets = listOf(
+                "TPot.G-17.7.0-android-phone-universal.apk" to "https://example.com/phone-17.7.0.apk",
+            ),
+        )
+
+        val result = AppUpdater.evaluateReleaseCandidates(
+            candidates = listOf(phoneOnly),
+            localVersion = "17.6.0",
+            flavor = "tv",
+            isTv = true,
+            supportedAbis = listOf("arm64-v8a"),
+            includeMinor = true,
+            includeBeta = false,
+            currentVersionName = "17.6.0",
+        )
+        assertTrue(result is AppUpdater.UpdateCheckResult.Error)
+        assertTrue((result as AppUpdater.UpdateCheckResult.Error).message.contains("v17.7.0"))
+        assertTrue(result.message.contains("TV"))
+    }
+
+    private fun releaseJson(
+        tag: String,
+        assets: List<Pair<String, String>>,
+        draft: Boolean = false,
+        prerelease: Boolean = false,
+    ): JSONObject {
+        val assetArr = JSONArray()
+        for ((name, url) in assets) {
+            assetArr.put(
+                JSONObject()
+                    .put("name", name)
+                    .put("browser_download_url", url)
+                    .put("size", 1024L),
+            )
+        }
+        return JSONObject()
+            .put("tag_name", tag)
+            .put("draft", draft)
+            .put("prerelease", prerelease)
+            .put("body", "")
+            .put("assets", assetArr)
     }
 }

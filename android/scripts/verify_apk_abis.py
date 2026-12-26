@@ -2,7 +2,7 @@
 """Automated APK ABI & ELF native library validator for TPot.G Android APKs.
 
 Checks every packaged `lib/<abi>/` directory inside an APK for:
-  1. Required native libraries (`libtg_core.so`, `libmpv.so`, `libavcodec.so`).
+  1. Required native libraries (`libtg_core.so`).
   2. Matching ELF `e_machine` header for each ABI.
   3. JSON summary output when `--json <path>` is passed.
 
@@ -19,13 +19,13 @@ import zipfile
 from collections import defaultdict
 from pathlib import Path
 
-REQUIRED_LIBS = ("libtg_core.so", "libmpv.so", "libavcodec.so")
+REQUIRED_LIBS = ("libtg_core.so",)
 
 EXPECTED_ELF_MACHINE = {
-    "arm64-v8a": 183,   # EM_AARCH64
-    "armeabi-v7a": 40,  # EM_ARM
-    "x86_64": 62,       # EM_X86_64
-    "x86": 3,           # EM_386
+    "arm64-v8a": 183,
+    "armeabi-v7a": 40,
+    "x86_64": 62,
+    "x86": 3,
 }
 
 

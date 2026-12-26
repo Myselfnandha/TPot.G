@@ -57,7 +57,7 @@ _PROMO_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Leading Telegram channel / uploader prefixes stripped before show comparison
+# strip telegram channel promo tags before episode regexes try to parse the show title
 _CHANNEL_PREFIX_RE = re.compile(
     r"^(?:"
     r"@[a-z0-9_]+"
@@ -79,9 +79,7 @@ _CHANNEL_PREFIX_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Multi-pattern season & episode extractor (ordered most-specific first)
 _EPISODE_PATTERNS: Tuple[Tuple[re.Pattern, str], ...] = (
-    # S02E77-80 / S02 EP (77-80) / S02 EP 77 80 / S02 E05 / S01 EP15Tamil
     (
         re.compile(
             r"^(.*?)\bS(\d{1,2})\s*(?:[\.\-_]*\s*(?:COMBINED|COMPLETE|PACK))?\s*[\.\-_\s]*"
@@ -92,7 +90,6 @@ _EPISODE_PATTERNS: Tuple[Tuple[re.Pattern, str], ...] = (
         ),
         "season_ep",
     ),
-    # Season 2 Episode 77-80 / Season 02 Ep (05-08)
     (
         re.compile(
             r"^(.*?)\bSeason\s*(\d{1,2})\s*[\.\-_\s]*(?:Episode|Ep)\s*[\(\[]?\s*(\d{1,4})"
@@ -102,7 +99,6 @@ _EPISODE_PATTERNS: Tuple[Tuple[re.Pattern, str], ...] = (
         ),
         "season_ep",
     ),
-    # 02x05 or 02x05-06
     (
         re.compile(
             r"^(.*?)\b(\d{1,2})x(\d{1,4})(?:\s*(?P<sep>-)\s*(\d{1,4}))?(?=$|[^0-9])(.*)$",
@@ -110,7 +106,6 @@ _EPISODE_PATTERNS: Tuple[Tuple[re.Pattern, str], ...] = (
         ),
         "season_ep",
     ),
-    # Standalone EP 78 / Episode 78 / EP (73-76) / EP15Tamil (explicit Sxx omitted)
     (
         re.compile(
             r"^(.*?)\b(?:Episode|EP)\s*[-._]?\s*[\(\[]?\s*(\d{1,4})"
@@ -120,7 +115,6 @@ _EPISODE_PATTERNS: Tuple[Tuple[re.Pattern, str], ...] = (
         ),
         "ep_only",
     ),
-    # E05 standalone with delimiters (e.g. Heart Beat - E05 - 1080p)
     (
         re.compile(
             r"^(.*?)[\s\.\-_]+E(\d{2,4})(?:\s*(?P<sep>-)\s*E?(\d{2,4}))?(?=$|[^0-9])(.*)$",
@@ -128,7 +122,6 @@ _EPISODE_PATTERNS: Tuple[Tuple[re.Pattern, str], ...] = (
         ),
         "ep_only",
     ),
-    # Complete Season pack: Show S02 Complete / Season 02 Combined
     (
         re.compile(
             r"^(.*?)\b(?:S(\d{1,2})|Season\s*(\d{1,2}))\s*[\.\-_\s]+"
@@ -240,7 +233,6 @@ def compute_quality_rank(
             resolution = res_val
             break
 
-    # Handle Telegram-truncated filename resolution suffixes (e.g. "TRUE WEB-DL - 10.mkv", "TRUE 72.mkv")
     if resolution == 0 and lower:
         stem_lower = re.sub(r"\.[a-z0-9]{2,5}(?:\.\d+)?$", "", lower).strip()
         trunc_m = re.search(
@@ -251,7 +243,6 @@ def compute_quality_rank(
             trunc_map = {"21": 2160, "10": 1080, "72": 720, "48": 480, "36": 360}
             resolution = trunc_map.get(trunc_m.group(1), 0)
 
-    # Fall back to Telegram video stream metadata dimensions when filename omits resolution
     if resolution == 0 and (video_height > 0 or video_width > 0):
         max_dim = max(video_width, video_height)
         if video_height >= 2160 or max_dim >= 3800:
@@ -267,13 +258,11 @@ def compute_quality_rank(
         elif video_height > 0:
             resolution = 360
 
-    # Check caption only if it names a single unambiguous resolution
     if resolution == 0 and cap_lower:
         cap_hits = [res_val for res_val, pat in res_patterns if re.search(pat, cap_lower)]
         if len(cap_hits) == 1:
             resolution = cap_hits[0]
 
-    # Fall back to bitrate inference when duration + file_size are available
     if resolution == 0 and duration > 0 and file_size > 0:
         bps = (int(file_size) * 8) / max(int(duration), 1)
         if bps >= 2_200_000:
@@ -379,7 +368,6 @@ def _extract_episode_from_text(text: str) -> Tuple[bool, int, int, int, bool, st
             trailing = (m.group(5) or "").strip()
             season_explicit = False
 
-        # Reject false matches like "EP 1080p" where digits belong to resolution/units
         trailing_head = trailing.lstrip().lower()
         if not raw_end and re.match(r"^(?:p|i|k|fps|hz|kbps|mb|gb|kb|bit)\b", trailing_head):
             continue
@@ -412,7 +400,6 @@ def parse_episode_release(
     """Parse show title, season/episode range, and quality rank from filename and optional caption."""
     clean_fname = auto_rename(filename or "")
 
-    # Skip trailers, teasers, promos, and samples
     if _PROMO_RE.search(filename or "") or (
         not filename and caption and _PROMO_RE.search(caption)
     ):
@@ -444,7 +431,6 @@ def parse_episode_release(
 
     is_series, season, ep_start, ep_end, season_explicit, raw_show = _extract_episode_from_text(filename or "")
 
-    # Fall back to message caption when filename is generic (e.g. media_123.mp4 / video_228.mp4)
     if (not is_series or not clean_show_title(raw_show)) and caption:
         for line in (caption or "").splitlines():
             line_clean = re.sub(r"^\s*\d+[.)]\s*", "", line.strip())
@@ -518,13 +504,10 @@ def _match_show_tokens(candidate: ParsedRelease, rule_title: str, aliases: List[
         if candidate.normalized_title == target_key:
             return True
 
-        # For multi-word shows (e.g. "Heart Beat", "Celebrity Master Chef"), allow up to 4
-        # leading channel/uploader tags (e.g. "Cine Tamil Official Celebrity Master Chef")
         if len(target_tokens) >= 2 and len(candidate.title_tokens) > len(target_tokens):
             extra_prefix = len(candidate.title_tokens) - len(target_tokens)
             if extra_prefix <= 4 and candidate.title_tokens[-len(target_tokens):] == target_tokens:
                 return True
-        # Also allow glued forms after leading channel tags (e.g. "CustomTeam HeartBeat")
         if len(target_key) >= 6 and len(candidate.title_tokens) > 1:
             for idx in range(1, min(5, len(candidate.title_tokens))):
                 if "".join(candidate.title_tokens[idx:]) == target_key:
@@ -541,7 +524,6 @@ def _selection_sort_key(
     """Rank candidates respecting an optional resolution cap (preferred_quality > 0)."""
     if preferred_quality and preferred_quality > 0:
         if resolution <= 0:
-            # Unknown resolution must rank strictly below known resolutions within cap
             return (0, quality_score)
         within_cap = 1 if resolution <= preferred_quality else 0
         exact_target = 1 if resolution == preferred_quality else 0
@@ -800,9 +782,6 @@ class SeriesTrackerService:
             "download_url": f"/dl/{enc_cid}/{mid}/{enc_fname}{q_suffix}",
         }
 
-    # ────────────────────────────────────────────────────────
-    #  CRUD Operations
-    # ────────────────────────────────────────────────────────
 
     async def list_rules(self, user_id: str = "default") -> List[Dict[str, Any]]:
         async with aiosqlite.connect(str(self.db_path), timeout=10.0) as db:
@@ -1190,7 +1169,6 @@ class SeriesTrackerService:
                 (now, detection_id),
             )
 
-            # If a combined pack is watched, mark covered individual episodes as watched too
             if det_end > det_start > 0:
                 await db.execute(
                     """
@@ -1231,7 +1209,6 @@ class SeriesTrackerService:
                 )
                 await self._reconcile_rule_cutoff(db, rule_id, user_id, new_last_s, new_last_e, now)
 
-            # Also clear any active combined pack whose range is now fully <= cutoff or individually watched
             pack_cur = await db.execute(
                 """
                 SELECT id, episode_start, episode_end FROM tracked_episode_releases
@@ -1637,9 +1614,6 @@ class SeriesTrackerService:
             await self._emit_state_update("series_tracker:rules_updated", {"rule_id": rule_id}, user_id)
         return count
 
-    # ────────────────────────────────────────────────────────
-    #  Telethon Attachment, Live Filtering & Quality Evaluation
-    # ────────────────────────────────────────────────────────
 
     def attach_to_client(self, client: Any, user_id: Optional[str] = None) -> None:
         """Attach live Telegram NewMessage listener and start periodic watcher if runtime active."""
@@ -1732,7 +1706,6 @@ class SeriesTrackerService:
         channels = rule.get("source_channels") or []
         canon, aliases = canonicalize_chat_id(chat_id, my_id=my_id)
 
-        # Avoid re-processing messages forwarded by us into Saved Messages unless Saved is tracked
         is_saved = canon == "me" or (my_id is not None and str(chat_id) == str(my_id))
         if not channels:
             return not is_saved
@@ -1765,7 +1738,6 @@ class SeriesTrackerService:
     ) -> bool:
         """Check whether `(eff_season, ep_start, ep_end)` comes strictly after `(last_season, last_ep)`."""
         if ep_start == 0 and ep_end == 0:
-            # Season pack (`Sxx Complete`): allow newer seasons, or current season when baseline is 0
             return eff_season > last_season or (eff_season == last_season and last_ep == 0)
         return (eff_season, ep_end) > (last_season, last_ep)
 
@@ -1792,8 +1764,6 @@ class SeriesTrackerService:
                 if parsed.resolution < min_q:
                     return None
             else:
-                # Resolution unknown (no filename/caption tag, no video dims, no duration):
-                # Reject explicit CAM or tiny/low-res files, but allow untagged HD uploads (>=150MB)
                 is_cam = "CAM" in (parsed.quality_label or "").upper()
                 if is_cam:
                     return None
@@ -1805,7 +1775,6 @@ class SeriesTrackerService:
         last_season = int(rule.get("last_season") or 0)
         last_ep = int(rule.get("last_episode") or 0)
 
-        # Handle releases missing an explicit Sxx tag (e.g. "Heart Beat EP81 1080p")
         eff_season = parsed.season
         if not parsed.season_explicit and last_season > 1 and parsed.episode_end > last_ep:
             eff_season = last_season
@@ -1968,7 +1937,6 @@ class SeriesTrackerService:
             key=lambda c: _selection_sort_key(c.parsed.resolution, c.parsed.quality_score, preferred_q),
         )
 
-        # Ensure baseline cutoff still holds before writing
         if not self._is_after_cutoff(
             season,
             ep_start,
@@ -1995,7 +1963,6 @@ class SeriesTrackerService:
             existing = await cur.fetchone()
 
             if existing is None:
-                # Skip redundant combined pack if all episodes after target are already covered in equal/better quality
                 if ep_end > ep_start > 0:
                     needed_eps = [
                         ep
@@ -2075,7 +2042,6 @@ class SeriesTrackerService:
                         now,
                     ),
                 )
-                # Auto-advance fetched cursor to latest found episode
                 curr_fetched = (int(rule.get("fetched_season") or 0), int(rule.get("fetched_episode") or 0))
                 if (season, ep_end) > curr_fetched:
                     await db.execute(
@@ -2205,7 +2171,6 @@ class SeriesTrackerService:
                 if reloaded_det is not None:
                     detection = self._row_to_detection(reloaded_det)
 
-        # Push matched series episode into the main Sniffer Dispatched Media Feed
         try:
             from app.services.sniffer_service import sniffer_service
 
@@ -2381,9 +2346,6 @@ class SeriesTrackerService:
         await self._emit_state_update("series_tracker:rules_updated", {"detection": det}, user_id)
         return det
 
-    # ────────────────────────────────────────────────────────
-    #  Periodic & Manual Telegram Channel/Chat Scanning
-    # ────────────────────────────────────────────────────────
 
     def _record_flood_wait(self, user_id: str, fw_error: BaseException, context: str = "scan") -> float:
         """Apply buffered, jittered, escalating FloodWait cooldown for `user_id` and return cooldown seconds."""
@@ -2439,6 +2401,17 @@ class SeriesTrackerService:
                     try:
                         if await client.is_user_authorized():
                             await self.scan_now(user_id=uid, client=client)
+                            try:
+                                from app.services.show_bot_discovery import show_bot_discovery
+
+                                rules = await self.list_rules(user_id=uid)
+                                await show_bot_discovery.check_and_rediscover_stale(
+                                    rules=rules,
+                                    client=client,
+                                    user_id=uid,
+                                )
+                            except Exception as disc_exc:
+                                logger.debug(f"Periodic show discovery skipped for user={uid}: {disc_exc}")
                     except Exception as exc:
                         logger.debug(f"Periodic series scan skipped for user={uid}: {exc}")
             except asyncio.CancelledError:
@@ -2542,7 +2515,6 @@ class SeriesTrackerService:
         except Exception as e:
             logger.debug(f"Dialog enumeration error in series scan: {e}")
 
-        # Include archived chats (folder=1) safely; mock clients in tests may reject `folder=`
         if needs_all_chats:
             try:
                 archived = await client.get_dialogs(folder=1, limit=MAX_SCAN_ARCHIVED_CHATS) or []
@@ -2556,7 +2528,6 @@ class SeriesTrackerService:
             except Exception as e:
                 logger.debug(f"Archived dialog enumeration notice in series scan: {e}")
 
-        # 1. Resolve explicit source channels via dialogs cache first, then Telethon entity RPC
         unresolved: List[str] = []
         for raw in explicit_targets:
             key = str(raw).strip()
@@ -2599,7 +2570,6 @@ class SeriesTrackerService:
             except Exception as e:
                 logger.debug(f"Could not resolve watched source channel {key}: {e}")
 
-        # 2. For broad rules (source_channels=[]), scan all main + archived dialogs first
         if needs_all_chats:
             for d in dialogs:
                 ent = getattr(d, "entity", None)
@@ -2617,7 +2587,6 @@ class SeriesTrackerService:
                 title = getattr(d, "name", None) or getattr(ent, "title", None) or str(cid)
                 results.append((ent, cid, title, uname))
 
-            # 3. Resolve Sniffer watched channels & show-matching cached chats not already in dialogs
             extra_targets: List[str] = []
             if os.environ.get("TG_TEST_MODE") != "1":
                 try:
@@ -2751,7 +2720,6 @@ class SeriesTrackerService:
                     limit=GLOBAL_SEARCH_LIMIT_PER_QUERY,
                 )
             except TypeError:
-                # Mock/test clients that don't accept `search=` kwarg
                 return hits
             except errors.FloodWaitError as fw:
                 self._record_flood_wait(user_id, fw, context="global search")
@@ -2891,7 +2859,6 @@ class SeriesTrackerService:
                     if PER_CHAT_SCAN_DELAY_SECS > 0:
                         await asyncio.sleep(PER_CHAT_SCAN_DELAY_SECS)
 
-                # Also run Telegram global search unless the sweep already hit FloodWait
                 if not flood_hit:
                     global_hits = await self._run_global_search(
                         active_client=active_client,
@@ -2909,7 +2876,6 @@ class SeriesTrackerService:
                 if not flood_hit:
                     self._flood_wait_streak_by_user.pop(user_id, None)
 
-                # Flush episode batches in ascending (season, ep_start, ep_end) order
                 for gk in sorted(batch_groups.keys(), key=lambda k: (k[0], k[1], k[2], k[3], k[4])):
                     cands = batch_groups[gk]
                     self._pending_groups.setdefault(gk, []).extend(cands)

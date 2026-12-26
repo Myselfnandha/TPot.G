@@ -172,7 +172,6 @@ def _score_candidate(
         else:
             lang_penalty = 3
     else:
-        # Tamil-first default when no language hint is supplied.
         if cand_lang == "ta":
             lang_penalty = 0
         elif not cand_lang:

@@ -48,7 +48,6 @@ async def test_stream_wire_progress_logs_delta_and_global_separately(caplog, mon
         python_fallback_chunks=25,
     )
 
-    # Force time.time() to advance >5s once chunk 1 has been fetched so the progress line fires
     chunk_fetched = {"done": False}
 
     async def fake_stream_chunk(**_kwargs):
@@ -96,6 +95,7 @@ async def test_stream_wire_progress_logs_delta_and_global_separately(caplog, mon
     assert "GlobalWire(proc): Rust=103 (51.50MB, avg 950.0ms) / PyFallback=26" in line
 
 
+# one worker hitting ChannelPrivate should refresh the file loc without tearing down healthy peers
 @pytest.mark.asyncio
 async def test_channel_private_error_resets_file_loc_and_keeps_healthy_third_worker():
     """When worker #2 hits ChannelPrivateError, retry on primary must use primary's file_loc
@@ -182,10 +182,8 @@ async def test_channel_private_error_resets_file_loc_and_keeps_healthy_third_wor
             total_bytes += ch
 
     assert len(total_bytes) == 3 * 512 * 1024
-    # Primary retried with primary's own file_loc (id=1), never sec_bad's (id=2)
     assert ("primary", 1) in seen_locs
     assert ("primary", 2) not in seen_locs
-    # Healthy third worker remained usable
     assert ("sec_good", 3) in seen_locs
 
 
@@ -195,7 +193,7 @@ async def test_sender_pool_acquire_respects_export_auth_cooldown_and_records_flo
     into _export_auth_cooldowns and skip repeated borrow calls during cooldown."""
     pool = MTProtoSenderPool(max_per_dc=4)
     fake_client = MagicMock()
-    fake_client.session = SimpleNamespace(dc_id=5)  # foreign DC=1
+    fake_client.session = SimpleNamespace(dc_id=5)
     fake_client._borrowed_senders = {}
     fake_client.is_connected = lambda: True
 
@@ -212,7 +210,6 @@ async def test_sender_pool_acquire_respects_export_auth_cooldown_and_records_flo
         assert first_calls >= 1
         assert (id(fake_client), 1) in pool._export_auth_cooldowns
 
-        # Second acquire during cooldown must NOT call _borrow_exported_sender again
         with pytest.raises(RuntimeError, match="Unable to establish MTProto connection for DC 1"):
             await pool.acquire(fake_client, 1, priority=True)
         assert borrow_mock.await_count == first_calls

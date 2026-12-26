@@ -111,6 +111,49 @@ def test_select_asset_docker():
     assert sums_url == "https://example.com/SHA256SUMS.txt"
 
 
+def test_select_asset_prefers_desktop_sha256sums_with_legacy_fallback():
+    assets_with_both = [
+        {"name": "TPotG-1.2.0-linux-amd64.deb", "browser_download_url": "https://example.com/app.deb", "size": 100},
+        {"name": "SHA256SUMS.txt", "browser_download_url": "https://example.com/SHA256SUMS.txt", "size": 50},
+        {"name": "SHA256SUMS-desktop.txt", "browser_download_url": "https://example.com/SHA256SUMS-desktop.txt", "size": 50},
+    ]
+    _, sums_url = updater.select_asset(assets_with_both, "linux", "amd64", has_dpkg=True, in_docker=False)
+    assert sums_url == "https://example.com/SHA256SUMS-desktop.txt"
+
+    assets_legacy_only = [a for a in assets_with_both if a["name"] != "SHA256SUMS-desktop.txt"]
+    _, legacy_url = updater.select_asset(assets_legacy_only, "linux", "amd64", has_dpkg=True, in_docker=False)
+    assert legacy_url == "https://example.com/SHA256SUMS.txt"
+
+    assets_no_sums = [a for a in assets_with_both if "SHA256SUMS" not in a["name"]]
+    _, missing_url = updater.select_asset(assets_no_sums, "linux", "amd64", has_dpkg=True, in_docker=False)
+    assert missing_url is None
+
+
+@pytest.mark.asyncio
+async def test_install_update_missing_sha256sums_fails_closed(monkeypatch, tmp_path):
+    monkeypatch.setattr(updater, "is_docker", lambda: False)
+    monkeypatch.setattr(tempfile, "mkdtemp", lambda prefix="": str(tmp_path))
+
+    check_payload = {
+        "current_version": "1.1.0",
+        "latest_version": "1.2.0",
+        "update_available": True,
+        "platform": "linux",
+        "arch": "amd64",
+        "is_docker": False,
+        "asset": {"name": "TPotG-1.2.0-linux-amd64.deb", "url": "https://example.com/app.deb", "size": 10},
+        "sha256sums_url": None,
+    }
+    monkeypatch.setattr(updater, "check_for_update", AsyncMock(return_value=check_payload))
+
+    client = _make_download_client(b"unverified-deb-bytes", "")
+    with patch("app.services.updater.httpx.AsyncClient", return_value=client):
+        with pytest.raises(ValueError, match="SHA256SUMS"):
+            await updater.install_update()
+
+    assert not (tmp_path / "TPotG-1.2.0-linux-amd64.deb").exists()
+
+
 @pytest.mark.asyncio
 async def test_check_for_update_and_ttl_cache(monkeypatch):
     monkeypatch.setattr(config, "APP_VERSION", "1.1.0")
@@ -355,6 +398,7 @@ def test_detect_install_method_non_debian_linux(monkeypatch):
     assert updater.detect_install_method("linux", in_docker=False) == "portable"
 
 
+# unknown install methods must stay notify-only so we never overwrite a custom setup
 @pytest.mark.asyncio
 async def test_check_for_update_unknown_install_disables_auto_install(monkeypatch):
     monkeypatch.setattr(config, "APP_VERSION", "1.1.0")
@@ -477,10 +521,8 @@ def test_read_install_manifest_and_detect_fallback(monkeypatch, tmp_path):
     assert parsed is not None
     assert parsed["method"] == "windows_portable"
     assert updater.detect_install_method("windows", in_docker=False) == "windows_portable"
-    # Explicit Docker runtime still takes precedence over manifest
     assert updater.detect_install_method("linux", in_docker=True) == "docker"
 
-    # Invalid JSON falls back to runtime detection (non-deb, non-git Linux -> portable)
     manifest_file.write_text("{not valid json", encoding="utf-8")
     monkeypatch.setattr(updater, "_is_debian_like_linux", lambda: False)
     monkeypatch.setattr(updater, "_is_source_git_checkout", lambda: False)
@@ -489,12 +531,10 @@ def test_read_install_manifest_and_detect_fallback(monkeypatch, tmp_path):
     assert updater.read_install_manifest() is None
     assert updater.detect_install_method("linux", in_docker=False) == "portable"
 
-    # Unrecognized method falls back to runtime detection
     manifest_file.write_text(json.dumps({"method": "unknown_pkg"}), encoding="utf-8")
     assert updater.read_install_manifest() is None
     assert updater.detect_install_method("windows", in_docker=False) == "windows_installer"
 
-    # Missing override file falls back safely
     monkeypatch.setenv("TPOTG_INSTALL_MANIFEST", str(tmp_path / "does_not_exist.json"))
     assert updater.read_install_manifest() is None
     assert updater.detect_install_method("darwin", in_docker=False) == "macos_dmg"
@@ -739,7 +779,6 @@ def test_detect_install_method_source_git_priority(monkeypatch):
     assert updater.detect_install_method("linux", in_docker=False) == "source_git"
     assert updater.detect_install_method("windows", in_docker=False) == "source_git"
     assert updater.detect_install_method("darwin", in_docker=False) == "source_git"
-    # Docker and explicit AppImage still take precedence over source_git
     assert updater.detect_install_method("linux", in_docker=True) == "docker"
     assert updater.detect_install_method("linux", is_appimage=True, in_docker=False) == "appimage"
 
@@ -761,7 +800,7 @@ async def test_check_for_update_source_git_enables_auto_install(monkeypatch):
         "body": "Major update",
         "html_url": "https://github.com/Myselfnandha/TPot.G/releases/tag/v2.0.0",
         "published_at": "2026-12-20T00:00:00Z",
-        "assets": [],  # No binary asset required for source_git
+        "assets": [],
     }
     mock_resp.raise_for_status = MagicMock()
 
@@ -800,13 +839,13 @@ def test_install_source_git_pull_and_lockfile_dep_install(monkeypatch, tmp_path)
     monkeypatch.setattr(updater.shutil, "which", lambda cmd: "/usr/bin/npm" if cmd == "npm" else "/usr/bin/git")
 
     responses = [
-        MagicMock(returncode=0, stdout="", stderr=""),  # git status --porcelain
-        MagicMock(returncode=0, stdout="aaa111\n", stderr=""),  # git rev-parse HEAD (before)
-        MagicMock(returncode=0, stdout="Fast-forward\n", stderr=""),  # git pull --ff-only
-        MagicMock(returncode=0, stdout="bbb222\n", stderr=""),  # git rev-parse HEAD (after)
-        MagicMock(returncode=0, stdout="backend/requirements.txt\nfrontend/package-lock.json\n", stderr=""),  # git diff --name-only
-        MagicMock(returncode=0, stdout="ok", stderr=""),  # pip install
-        MagicMock(returncode=0, stdout="ok", stderr=""),  # npm ci
+        MagicMock(returncode=0, stdout="", stderr=""),
+        MagicMock(returncode=0, stdout="aaa111\n", stderr=""),
+        MagicMock(returncode=0, stdout="Fast-forward\n", stderr=""),
+        MagicMock(returncode=0, stdout="bbb222\n", stderr=""),
+        MagicMock(returncode=0, stdout="backend/requirements.txt\nfrontend/package-lock.json\n", stderr=""),
+        MagicMock(returncode=0, stdout="ok", stderr=""),
+        MagicMock(returncode=0, stdout="ok", stderr=""),
     ]
     with patch("app.services.updater.subprocess.run", side_effect=responses) as mock_run:
         res = updater._install_source_git()
@@ -858,6 +897,7 @@ async def test_install_update_forwards_include_minor_and_beta(monkeypatch):
     mock_git.assert_called_once_with(latest_version="12.2.2")
 
 
+# stable users shouldnt get pushed onto beta/prerelease builds during minor updates
 @pytest.mark.asyncio
 async def test_install_update_minor_release_respects_channel_flag(monkeypatch):
     monkeypatch.setattr(config, "APP_VERSION", "12.2.1")
@@ -928,10 +968,10 @@ def test_install_source_git_already_at_latest_commit_newer_release(monkeypatch, 
     monkeypatch.setattr(config, "APP_VERSION", "12.2.1")
 
     responses = [
-        MagicMock(returncode=0, stdout="", stderr=""),  # git status --porcelain
-        MagicMock(returncode=0, stdout="abc123\n", stderr=""),  # git rev-parse HEAD (before)
-        MagicMock(returncode=0, stdout="Already up to date.\n", stderr=""),  # git pull --ff-only
-        MagicMock(returncode=0, stdout="abc123\n", stderr=""),  # git rev-parse HEAD (after)
+        MagicMock(returncode=0, stdout="", stderr=""),
+        MagicMock(returncode=0, stdout="abc123\n", stderr=""),
+        MagicMock(returncode=0, stdout="Already up to date.\n", stderr=""),
+        MagicMock(returncode=0, stdout="abc123\n", stderr=""),
     ]
     with patch("app.services.updater.subprocess.run", side_effect=responses):
         res = updater._install_source_git(latest_version="12.2.2")

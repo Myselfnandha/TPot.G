@@ -39,7 +39,6 @@ def test_incident_persists_across_reload(tmp_path, caplog):
     assert "https://example.com" not in msg
     assert "token=abc" not in msg
 
-    # Reload from fresh instance simulating backend restart
     rec2 = PlaybackDiagnosticsRecorder(max_incidents=10, db_path=db_path)
     incidents = rec2.get_incidents(limit=10)
     assert len(incidents) == 1
@@ -79,7 +78,6 @@ def test_retention_cap_prunes_older_rows(tmp_path):
 
 
 def test_db_failure_is_fail_safe(tmp_path):
-    # Passing a file as parent directory makes mkdir/sqlite fail cleanly
     blocker = tmp_path / "not_a_dir"
     blocker.write_text("x", encoding="utf-8")
     bad_db_path = blocker / "history.db"

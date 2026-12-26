@@ -1030,15 +1030,6 @@ fun TvAccountBadgePill(
     }
 }
 
-@Composable
-private fun TvUserAvatarBadge(
-    userLabel: String,
-    compact: Boolean = false,
-) = TvAccountBadgePill(
-    account = TvAccountBadge(name = userLabel),
-    compact = compact,
-)
-
 /**
  * Rounded sort-by pill matching reference sort pills (left descending bar icon + sort label).
  */
@@ -1271,7 +1262,6 @@ fun TvTopHeader(
     activeTab: TvNavTab,
     onSelectTab: (TvNavTab) -> Unit,
     userLabel: String,
-    userStatus: String,
     modifier: Modifier = Modifier,
     updateBadgeLabel: String? = null,
     onClickUpdateBadge: (() -> Unit)? = null,
@@ -1286,11 +1276,6 @@ fun TvTopHeader(
     val p = LocalTPotPalette.current
     val resolvedAccount = accountBadge ?: TvAccountBadge(name = userLabel)
     val tabRequesters = remember { List(TvNavTab.entries.size) { FocusRequester() } }
-    LaunchedEffect(Unit) {
-        // Keep initial focus passive so content screens claim focus first;
-        // TvAppShell invokes activeTabFocusRequester only if focus is lost.
-        androidx.compose.runtime.withFrameNanos { }
-    }
     val updateFocus = remember { FocusRequester() }
     val refreshFocus = remember { FocusRequester() }
     val hasUpdate = updateBadgeLabel != null && onClickUpdateBadge != null
@@ -1320,6 +1305,14 @@ fun TvTopHeader(
                             onClick = onClickUpdateBadge!!,
                             modifier = Modifier
                                 .focusRequester(updateFocus)
+                                .onPreviewKeyEvent { ev ->
+                                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown && onDownFromHeader != null) {
+                                        onDownFromHeader()
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
                                 .focusProperties {
                                     left = FocusRequester.Cancel
                                     right = if (hasRefresh) refreshFocus else FocusRequester.Cancel
@@ -1337,6 +1330,14 @@ fun TvTopHeader(
                             onClick = onRefresh!!,
                             modifier = Modifier
                                 .focusRequester(refreshFocus)
+                                .onPreviewKeyEvent { ev ->
+                                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown && onDownFromHeader != null) {
+                                        onDownFromHeader()
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
                                 .focusProperties {
                                     left = if (hasUpdate) updateFocus else FocusRequester.Cancel
                                     right = FocusRequester.Cancel
@@ -1572,6 +1573,7 @@ fun TvUpdatePromptDialog(
     errorMessage: String?,
     onDownloadAndInstall: () -> Unit,
     onDismiss: () -> Unit,
+    isReady: Boolean = false,
 ) {
     val p = LocalTPotPalette.current
     val downloadFocus = remember { FocusRequester() }
@@ -1658,7 +1660,7 @@ fun TvUpdatePromptDialog(
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
                     TvSecondaryButton(label = "Later", onClick = onDismiss)
                     TvPrimaryButton(
-                        label = "Download & Install",
+                        label = if (isReady) "Install update" else "Download & Install",
                         icon = Icons.Rounded.Download,
                         onClick = onDownloadAndInstall,
                         modifier = Modifier.focusRequester(downloadFocus),
@@ -1747,7 +1749,6 @@ fun TvMtprotoBootingScreen(
                 modifier = Modifier.size(132.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                // Soft ambient radial halo (pure alpha/scale, no blur shader)
                 Box(
                     modifier = Modifier
                         .size(104.dp)
@@ -1765,7 +1766,6 @@ fun TvMtprotoBootingScreen(
                         ),
                 )
 
-                // Expanding pulse ring 1
                 Box(
                     modifier = Modifier
                         .size(72.dp)
@@ -1778,7 +1778,6 @@ fun TvMtprotoBootingScreen(
                         .border(1.5.dp, p.accent, RoundedCornerShape(24.dp)),
                 )
 
-                // Expanding pulse ring 2 (staggered)
                 Box(
                     modifier = Modifier
                         .size(72.dp)
@@ -1791,7 +1790,6 @@ fun TvMtprotoBootingScreen(
                         .border(1.2.dp, p.accentBright, RoundedCornerShape(24.dp)),
                 )
 
-                // Breathing TPot.G icon badge
                 Box(
                     modifier = Modifier
                         .size(64.dp)
@@ -1864,7 +1862,6 @@ fun TvMtprotoBootingScreen(
 
             Spacer(Modifier.height(18.dp))
 
-            // Sleek thin GPU-translated pulse bar (no bulky spinner clutter)
             Box(
                 modifier = Modifier
                     .width(200.dp)
@@ -1897,7 +1894,7 @@ fun TvMtprotoBootingScreen(
 }
 
 /**
- * Adaptive 720p-scaled fluid canvas: computes proportional 1280x720 base scale (1.5x on 1080p TVs)
+ * Adaptive fluid canvas: computes proportional 1440x810 base scale (1.33x on 1080p TVs)
  * and fills the full container edge-to-edge without letterboxing.
  */
 @Composable
@@ -1935,53 +1932,6 @@ fun TvFixedCanvas(
         }
     }
 }
-@Composable
-fun TvConfirmButton(
-    label: String,
-    prompt: String,
-    onClick: () -> Unit,
-    icon: ImageVector? = null,
-    compact: Boolean = true,
-    accentColor: Color? = null,
-) {
-    val confirming = remember(label, prompt) { androidx.compose.runtime.mutableStateOf(false) }
-    val wasOpen = remember { androidx.compose.runtime.mutableStateOf(false) }
-    val origin = remember { FocusRequester() }
-    LaunchedEffect(confirming.value) {
-        if (wasOpen.value && !confirming.value) {
-            requestFocusWithRetry(origin)
-        }
-        wasOpen.value = confirming.value
-    }
-    TvSecondaryButton(
-        label = label,
-        onClick = { confirming.value = true },
-        modifier = Modifier.focusRequester(origin),
-        icon = icon,
-        compact = compact,
-        accentColor = accentColor,
-    )
-    if (confirming.value) {
-        val cancel = remember { FocusRequester() }
-        val p = LocalTPotPalette.current
-        androidx.compose.ui.window.Dialog(onDismissRequest = { confirming.value = false }) {
-            LaunchedEffect(Unit) {
-                requestFocusWithRetry(cancel)
-            }
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(p.bgSurfaceAlt)
-                .verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Text(prompt, color = p.textPrimary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                TvPrimaryButton("Cancel", { confirming.value = false }, Modifier.fillMaxWidth().focusRequester(cancel))
-                TvSecondaryButton(label, {
-                    if (confirming.value) {
-                        confirming.value = false
-                        onClick()
-                    }
-                }, Modifier.fillMaxWidth(), accentColor = p.danger)
-            }
-        }
-    }
-}
 
 @Composable
 fun TvSidePanel(title: String, dismiss: () -> Unit, showBack: Boolean = true, actions: @Composable (Modifier) -> Unit) {
@@ -2005,30 +1955,6 @@ fun TvSidePanel(title: String, dismiss: () -> Unit, showBack: Boolean = true, ac
                 Text(title, color = p.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 actions(Modifier.fillMaxWidth().focusRequester(first))
                 if (showBack) TvSecondaryButton("Back", dismiss, Modifier.fillMaxWidth())
-            }
-        }
-    }
-}
-
-@Composable
-fun TvChoice(title: String, current: String, choices: List<String>, select: (String) -> Unit) {
-    val panelOpen = remember { androidx.compose.runtime.mutableStateOf(false) }
-    val wasOpen = remember { androidx.compose.runtime.mutableStateOf(false) }
-    val origin = remember { FocusRequester() }
-    val close = { panelOpen.value = false }
-    LaunchedEffect(panelOpen.value) {
-        if (wasOpen.value && !panelOpen.value) {
-            requestFocusWithRetry(origin)
-        }
-        wasOpen.value = panelOpen.value
-    }
-    TvSecondaryButton(current, { panelOpen.value = true }, Modifier.focusRequester(origin), compact = true)
-    if (panelOpen.value) {
-        TvSidePanel(title, close) { first ->
-            choices.forEachIndexed { index, value ->
-                TvActionButton(label = value, primary = current == value,
-                    modifier = if (index == 0) first else Modifier.fillMaxWidth(),
-                    onClick = { close(); select(value) })
             }
         }
     }

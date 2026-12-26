@@ -793,7 +793,7 @@ def process_issue(
             _run_cmd(["gh", "pr", "merge", "--auto", "--squash", pr_url], cwd=repo_root, check=False)
             revert_note = (
                 "Auto-merge (squash) has been enabled after passing the strict risk guard "
-                f"and independent verifier.\nTo revert if needed: `git revert -m 1 <merge-sha>`."
+                "and independent verifier.\nTo revert if needed: `git revert -m 1 <merge-sha>`."
             )
             _run_cmd(["gh", "pr", "comment", pr_url, "--body", revert_note], cwd=repo_root, check=False)
             status_value = "pr_auto_merge_enabled"

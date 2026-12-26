@@ -114,7 +114,6 @@ pub(crate) fn zeroize_bytes(buf: &mut [u8]) {
 
 /// Overwrites a UTF-8 string's buffer with zeroes before clearing it.
 pub(crate) fn zeroize_string(s: &mut String) {
-    // 0x00 bytes are valid UTF-8, preserving String invariants before clear().
     unsafe {
         zeroize_bytes(s.as_bytes_mut());
     }
@@ -572,7 +571,6 @@ impl Session for FileSession {
         Box::pin(async move {
             let guard = self.state.lock().map_err(|_| FileSessionError::Poisoned)?;
             if peer.bot_api_dialog_id().is_none() {
-                // PeerId::self_user() lookup
                 return Ok(guard
                     .peer_infos
                     .values()
@@ -965,7 +963,7 @@ impl SlotEntry {
                 continue;
             }
 
-            // Re-check shutdown right before spawning so intentional teardown never races
+            // re-check shutdown right before spawning so teardown never races a reconnect
             if self.shutting_down.load(Ordering::Acquire) {
                 let mut states = self.lane_recovery.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(st) = states.get_mut(lane_idx) {
@@ -1401,7 +1399,6 @@ mod tests {
         let path = temp_session_path("persist");
         let session_key = Arc::new(SessionKey::new([0x42u8; 32]));
         let sess = FileSession::new_staged(path.clone(), Arc::clone(&session_key));
-        // Staged session must not touch disk until enabled
         sess.set_home_dc_id(5).await.unwrap();
         assert!(!path.exists());
 
@@ -1455,7 +1452,6 @@ mod tests {
             assert_eq!(mode, 0o600);
         }
 
-        // Encode/decode round-trip
         let encoded = sess.encode_json().unwrap();
         let decoded = FileSession::decode_json(&encoded, None).unwrap();
         assert_eq!(decoded.home_dc_id().unwrap(), 5);
@@ -1463,7 +1459,6 @@ mod tests {
         let self_peer = decoded.peer(PeerId::self_user()).await.unwrap().unwrap();
         assert_eq!(self_peer.id().bare_id(), Some(777));
 
-        // Re-open encrypted file from disk
         let reopened = FileSession::open_or_create(path.clone(), Arc::clone(&session_key)).unwrap();
         assert_eq!(reopened.home_dc_id().unwrap(), 5);
         assert!(reopened.has_home_auth_key());
@@ -1500,7 +1495,6 @@ mod tests {
             .unwrap();
         assert!(matches!(err, FileSessionError::Io(_)));
 
-        // Fail closed must not alter or clobber the valid encrypted file.
         let valid = FileSession::open_or_create(path.clone(), key_a).unwrap();
         assert!(valid.has_home_auth_key());
         assert_eq!(
@@ -1528,7 +1522,6 @@ mod tests {
 
         let original = std::fs::read(&path).unwrap();
 
-        // Tamper GCM tag (last byte)
         let mut bad_tag = original.clone();
         *bad_tag.last_mut().unwrap() ^= 0x01;
         std::fs::write(&path, &bad_tag).unwrap();
@@ -1537,7 +1530,6 @@ mod tests {
             Err(FileSessionError::Io(_))
         ));
 
-        // Tamper ciphertext body
         let mut bad_ct = original.clone();
         bad_ct[SESSION_MAGIC.len() + SESSION_NONCE_LEN + 1] ^= 0xFF;
         std::fs::write(&path, &bad_ct).unwrap();
@@ -1546,14 +1538,12 @@ mod tests {
             Err(FileSessionError::Io(_))
         ));
 
-        // Truncated TGS1 envelope
         std::fs::write(&path, &original[..20]).unwrap();
         assert!(matches!(
             FileSession::open_or_create(path.clone(), Arc::clone(&key)),
             Err(FileSessionError::Io(_))
         ));
 
-        // Unknown header
         let mut bad_magic = original;
         bad_magic[0] = b'X';
         std::fs::write(&path, &bad_magic).unwrap();
@@ -1654,7 +1644,6 @@ mod tests {
         .await
         .unwrap();
 
-        // Cached channel (bare id 2002 -> bot API dialog id)
         let chan_dialog_id = PeerId::channel(2002).unwrap().bot_api_dialog_id().unwrap();
         let chan_ref = resolve_session_peer_ref(&sess, chan_dialog_id)
             .await
@@ -1663,28 +1652,23 @@ mod tests {
         assert_eq!(resolved_chan.id, PeerId::channel(2002).unwrap());
         assert_eq!(resolved_chan.auth, chan_auth);
 
-        // Uncached user returns Ok(None)
         assert!(resolve_session_peer_ref(&sess, 999_888_777)
             .await
             .unwrap()
             .is_none());
 
-        // Invalid chat_id 0 returns Err
         let err = resolve_session_peer_ref(&sess, 0).await.unwrap_err();
         assert!(err.contains("Invalid chat_id"));
 
-        // normalize_peer_ref_for_messages converts PeerId::self_user -> PeerId::user(chat_id)
         let self_id = 5_551_234_i64;
         let normalized =
             normalize_peer_ref_for_messages(self_id, PeerId::self_user().to_ambient_ref());
         assert_eq!(normalized.id, PeerId::user(self_id).unwrap());
 
-        // Non-self peer preserves its PeerRef (including auth hash)
         let preserved = normalize_peer_ref_for_messages(chan_dialog_id, resolved_chan);
         assert_eq!(preserved.id, resolved_chan.id);
         assert_eq!(preserved.auth, chan_auth);
 
-        // Save/load TGS1 roundtrip after enable_and_save_async
         sess.set_home_dc_id(2).await.unwrap();
         sess.enable_and_save_async().await.unwrap();
         let reloaded = FileSession::open_or_create(path.clone(), key).unwrap();
@@ -1749,26 +1733,21 @@ mod tests {
         let mut st = LaneRecoveryState::default();
         let t0 = std::time::Instant::now();
 
-        // Single-flight guard blocks concurrent respawns
         assert_eq!(st.try_begin(t0), RecoveryDecision::Proceed);
         assert_eq!(st.try_begin(t0), RecoveryDecision::AlreadyInFlight);
         st.finish(t0, 0.0);
 
-        // Immediately after finish, backoff prevents tight-loop respawn
         assert_eq!(st.try_begin(t0), RecoveryDecision::Backoff);
         let mut cursor = t0 + std::time::Duration::from_secs(1);
 
-        // Exhaust remaining restarts up to RUNNER_RECOVERY_MAX_RESTARTS
         for expected_attempt in 1..RUNNER_RECOVERY_MAX_RESTARTS {
             assert_eq!(st.try_begin(cursor), RecoveryDecision::Proceed);
             st.finish(cursor, 0.0);
             cursor += compute_recovery_backoff(expected_attempt, 0.0);
         }
 
-        // Next attempt inside window is storm-capped
         assert_eq!(st.try_begin(cursor), RecoveryDecision::StormCapped);
 
-        // After the window expires, counter resets and recovery is allowed again
         let after_window = t0 + RUNNER_RECOVERY_WINDOW + std::time::Duration::from_secs(1);
         assert_eq!(st.try_begin(after_window), RecoveryDecision::Proceed);
     }

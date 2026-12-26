@@ -27,7 +27,6 @@ enum class TPotThemeMode(
     );
 
     companion object {
-        // Backwards-compatible aliases mapped cleanly to the 2 supported themes.
         val CYBER_EMERALD: TPotThemeMode = MIDNIGHT_EMERALD
         val TEAL_LIBRARY: TPotThemeMode = MIDNIGHT_EMERALD
         val DARK: TPotThemeMode = ONYX_DARK

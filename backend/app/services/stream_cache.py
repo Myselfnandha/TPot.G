@@ -10,6 +10,22 @@ from typing import Optional, Dict, Tuple, List, Union
 
 logger = logging.getLogger("stream_cache")
 
+
+def _atomic_replace(src: Union[Path, str], dst: Union[Path, str], retries: int = 5, delay: float = 0.05) -> None:
+    """Retry os.replace briefly on PermissionError for Windows open-file/AV locks."""
+    last_err: Optional[Exception] = None
+    for attempt in range(max(1, retries)):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError as exc:
+            last_err = exc
+            if attempt + 1 >= retries:
+                raise
+            time.sleep(delay * (attempt + 1))
+    if last_err is not None:
+        raise last_err
+
 DEFAULT_CACHE_DIR = Path("/var/tmp/tg_cache")
 try:
     DEFAULT_CACHE_DIR.mkdir(parents=True, exist_ok=True)
@@ -153,11 +169,12 @@ class StreamCacheManager:
         p = self.get_block_path(chat_id, message_id, block_idx, user_id=user_id)
         tmp = p.with_suffix(f".tmp.{uuid.uuid4().hex[:8]}")
         try:
+                # write to temp file + fsync + replace so a crash never leaves a half-written 10mb block
             with open(tmp, "wb") as f:
                 f.write(data)
                 f.flush()
                 os.fsync(f.fileno())
-            os.replace(tmp, p)
+            _atomic_replace(tmp, p)
             self.evict_if_needed()
         except Exception as e:
             logger.debug(f"Could not save stream block {block_idx}: {e}")
@@ -338,7 +355,7 @@ class StreamCacheManager:
                 if sync:
                     f.flush()
                     os.fsync(f.fileno())
-            os.replace(tmp_path, slice_path)
+            _atomic_replace(tmp_path, slice_path)
             dir_key = str(resolved_blocks)
             with self._slice_index_lock:
                 entry = self._slice_dir_cache.get(dir_key)
@@ -419,7 +436,6 @@ class StreamCacheManager:
             lock = self._merge_locks[key]
 
         with lock:
-            # Check if already completed by another thread/request
             cached = self.get_cached_file(chat_id, message_id, expected_size=total_file_size, user_id=user_id)
             if cached:
                 return cached
@@ -430,7 +446,6 @@ class StreamCacheManager:
                 if not self.has_block(chat_id, message_id, i, expected, user_id=user_id):
                     return None
 
-            # All blocks present -> Assemble into full cached file
             target_path = self.get_cache_path(chat_id, message_id, filename, user_id=user_id)
             tmp_target = target_path.with_suffix(f".merging.{uuid.uuid4().hex[:8]}")
             try:
@@ -445,10 +460,9 @@ class StreamCacheManager:
                 if tmp_target.stat().st_size != total_file_size:
                     raise IOError(f"Merged size {tmp_target.stat().st_size} != expected {total_file_size}")
 
-                os.replace(tmp_target, target_path)
+                _atomic_replace(tmp_target, target_path)
                 logger.info(f"Assembled complete movie from {total_blocks} blocks: {target_path.name}")
 
-                # Clean block fragments only after successful assembly and verification
                 for i in range(total_blocks):
                     self.get_block_path(chat_id, message_id, i, user_id=user_id).unlink(missing_ok=True)
 
@@ -458,7 +472,6 @@ class StreamCacheManager:
                     "completed": True
                 }
 
-                # Automatically trigger offline stream saver if enabled
                 try:
                     from app.services.stream_saver import stream_saver_service
                     if stream_saver_service.is_enabled and filename:

@@ -7,6 +7,7 @@ import android.content.Context
 import android.os.Build
 import com.tgpowersuite.app.core.CoreApiClient
 import com.tgpowersuite.app.core.RustCoreBridge
+import com.tgpowersuite.app.core.TelemetryClient
 import com.tgpowersuite.app.data.CredentialStore
 import com.tgpowersuite.app.data.LocalDbHelper
 import com.tgpowersuite.app.service.SnifferWatchlistWorker
@@ -40,10 +41,11 @@ class TgPowerApp : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        TelemetryClient.installCrashHandler(this)
         createNotificationChannels()
         appScope.launch {
             runCatching { localDb.markInterruptedTransfersFailed() }
-            if (credentialStore.snifferPollingEnabled) {
+            if (BuildConfig.FLAVOR != "tv" && credentialStore.snifferPollingEnabled) {
                 SnifferWatchlistWorker.schedulePeriodic(this@TgPowerApp, credentialStore.snifferIntervalMins)
             }
         }

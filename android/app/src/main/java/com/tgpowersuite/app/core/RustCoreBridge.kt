@@ -12,7 +12,7 @@ import java.security.SecureRandom
 object RustCoreBridge {
 
     private const val LIBRARY_NAME = "tg_core"
-    private const val TOKEN_BYTES = 32 // 64 hex chars
+    private const val TOKEN_BYTES = 32
 
     private val lock = Any()
     private val secureRandom = SecureRandom()

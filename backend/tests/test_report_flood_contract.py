@@ -39,7 +39,6 @@ def test_report_flood_coerces_float_to_int_for_rust_u64():
     assert payload == {"account_idx": 0, "seconds": 708, "tenant_id": "tenant-1"}
     assert type(payload["account_idx"]) is int
     assert type(payload["seconds"]) is int
-    # Ensure serialized JSON has integer token `708`, not `708.0` (which serde rejects for u64 with 422)
     assert '"seconds":708' in json.dumps(payload, separators=(",", ":"))
 
 

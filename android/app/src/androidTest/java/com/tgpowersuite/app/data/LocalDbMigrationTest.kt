@@ -73,7 +73,6 @@ class LocalDbMigrationTest {
             assertEquals("Movie B", entryB!!.title)
             assertEquals(77_000L, entryB.positionMs)
 
-            // Deleting acct_a must leave acct_b intact
             helper.deleteContinueWatching(100L, 200L, accountId = "acct_a")
             assertNull(helper.getContinueWatchingEntry(100L, 200L, accountId = "acct_a"))
             assertNotNull(helper.getContinueWatchingEntry(100L, 200L, accountId = "acct_b"))
@@ -86,7 +85,6 @@ class LocalDbMigrationTest {
     fun upgradeFromV5PreservesLegacyRowsAndEnablesCompositeKeys() {
         val dbName = newDbName("upgrade_v5")
 
-        // 1. Seed a legacy v5 schema without account_id
         val seedHelper = object : SQLiteOpenHelper(ctx, dbName, null, 5) {
             override fun onCreate(db: SQLiteDatabase) {
                 db.execSQL(
@@ -191,7 +189,6 @@ class LocalDbMigrationTest {
         seedHelper.writableDatabase.close()
         seedHelper.close()
 
-        // 2. Open with LocalDbHelper (triggers v5 -> v6 -> v7)
         val helper = LocalDbHelper(ctx, dbName)
         try {
             val legacy = helper.getContinueWatchingEntry(42L, 99L, accountId = LocalDbHelper.LEGACY_ACCOUNT_ID)
@@ -199,7 +196,6 @@ class LocalDbMigrationTest {
             assertEquals("Legacy Movie", legacy!!.title)
             assertEquals(55_000L, legacy.positionMs)
 
-            // Inserting same (chat_id, message_id) under a new account must NOT overwrite legacy row
             helper.upsertContinueWatching(
                 chatId = 42L,
                 messageId = 99L,

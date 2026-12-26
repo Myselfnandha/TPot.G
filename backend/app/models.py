@@ -61,8 +61,8 @@ class UploadTaskState(BaseModel):
     status: UploadStatus
     progress: float = 0.0
     uploaded_bytes: int = 0
-    speed: float = 0.0  # bytes / sec
-    eta: float = 0.0  # seconds
+    speed: float = 0.0
+    eta: float = 0.0
     current_part: int = 1
     total_parts: int = 1
     error: Optional[str] = None

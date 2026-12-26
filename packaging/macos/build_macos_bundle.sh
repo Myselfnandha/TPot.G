@@ -67,10 +67,10 @@ else
   MANIFEST_ARCH="amd64"
 fi
 
-# Verify binary help execution inside the app bundle
+# sanity-check the frozen executable inside the bundle before wrapping in a dmg
 "${APP_DIR}/Contents/MacOS/tpot.g" --help >/dev/null || true
 
-# Write install manifest inside the .app bundle Resources/app dir
+# mark this install as dmg-managed so the self-updater knows how it was installed
 mkdir -p "${APP_DIR}/Contents/Resources/app"
 cat > "${APP_DIR}/Contents/Resources/app/install.json" <<EOF
 {
@@ -81,6 +81,21 @@ cat > "${APP_DIR}/Contents/Resources/app/install.json" <<EOF
   "managed_by_updater": false
 }
 EOF
+
+# Sign the .app bundle before wrapping into DMG:
+# - Use MACOS_CODESIGN_IDENTITY when provided (e.g. CI Developer ID cert in a temp keychain)
+# - Otherwise fall back to ad-hoc signing so arm64 builds do not crash on invalid signatures
+if command -v codesign >/dev/null 2>&1; then
+  if [ -n "${MACOS_CODESIGN_IDENTITY:-}" ]; then
+    echo "Signing ${APP_DIR} with Developer ID identity"
+    codesign --force --deep --options runtime --timestamp \
+      --sign "${MACOS_CODESIGN_IDENTITY}" "${APP_DIR}"
+  else
+    echo "No MACOS_CODESIGN_IDENTITY set; applying ad-hoc signature to ${APP_DIR}"
+    codesign --force --deep --sign - "${APP_DIR}"
+  fi
+  codesign --verify --deep --strict --verbose=2 "${APP_DIR}" || true
+fi
 
 DMG_PATH="${OUT_DIR}/TPot.G-${VERSION}-macos-${ARCH_LABEL}.dmg"
 hdiutil create -volname "TPot.G" -srcfolder "${APP_DIR}" -ov -format UDZO "${DMG_PATH}"

@@ -170,14 +170,12 @@ export const DockedChannelPicker: React.FC<DockedChannelPickerProps> = ({
   }, []);
 
   useEffect(() => {
-    // Only engage focus trapping/restoration when rendered as mobile/tablet overlay (< 1024px)
     if (!isMobileOverlay) return;
 
     triggerElementRef.current = (document.activeElement && document.activeElement !== document.body)
       ? (document.activeElement as HTMLElement)
       : document.querySelector<HTMLElement>('button[aria-label="Open Channels & Chats Sidebar"]');
 
-    // Focus initial element inside drawer
     const timer = setTimeout(() => {
       if (searchInputRef.current) {
         searchInputRef.current.focus();
@@ -282,14 +280,12 @@ export const DockedChannelPicker: React.FC<DockedChannelPickerProps> = ({
       chatSyncStore.setDialogs(data, fetchStartedAt);
       const nextDialogs = chatSyncStore.getDialogs();
       setLocalChatsFallback(nextDialogs);
-      // Keep active conversation metadata (photo_url with ?v=photo_id, name, is_forum) fresh
       setActiveConversation((cur) => {
         if (!cur) return cur;
         const fresh = nextDialogs.find((c) => String(c.id) === String(cur.id));
         return fresh ? { ...cur, ...fresh } : cur;
       });
       if (forceRefresh) {
-        // Drop cached topics for collapsed forums and refresh expanded ones
         const expandedKeys = Array.from(expandedForumIds);
         setTopicsByChatId((prev) => {
           const retained: Record<string, ForumTopicItem[]> = {};
@@ -533,7 +529,6 @@ export const DockedChannelPicker: React.FC<DockedChannelPickerProps> = ({
 
   return (
     <>
-      {/* Mobile/Tablet Backdrop */}
       {onClose && (
         <div
           className="fixed inset-0 bg-black/60 backdrop-blur-xs z-40 lg:hidden"
@@ -573,7 +568,6 @@ export const DockedChannelPicker: React.FC<DockedChannelPickerProps> = ({
           )}
           {activeConversation ? (
             <div className="flex-1 min-h-0 flex gap-1.5 overflow-hidden">
-              {/* Left Quick-Access Chat Icon Rail */}
               <div
                 aria-label="Quick switch chats"
                 className="w-12 shrink-0 flex flex-col items-center gap-2 py-1.5 px-1.5 border-r border-border/50 overflow-y-auto scrollbar-none"
@@ -643,7 +637,6 @@ export const DockedChannelPicker: React.FC<DockedChannelPickerProps> = ({
                 })}
               </div>
 
-              {/* Active Chat Screen */}
               <div className="flex-1 min-w-0 min-h-0 flex flex-col">
                 <ErrorBoundary
                   compact
@@ -682,7 +675,6 @@ export const DockedChannelPicker: React.FC<DockedChannelPickerProps> = ({
             </div>
           ) : (
             <>
-              {/* Unified Telegram Chats Header */}
               <div className="flex items-center justify-between pb-1.5 border-b border-border/50 shrink-0 px-0.5">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <Send className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
@@ -1057,7 +1049,6 @@ export const DockedChannelPicker: React.FC<DockedChannelPickerProps> = ({
             </>
           )}
 
-          {/* Desktop Drag-to-Resize Handle */}
           {isDesktop && (
             <div
               role="separator"

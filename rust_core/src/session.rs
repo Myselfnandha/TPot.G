@@ -20,6 +20,7 @@ pub struct TelethonSessionInfo {
 }
 
 pub fn decode_telethon_string_session(raw: &str) -> Result<TelethonSessionInfo, String> {
+    // supports both ipv4 (263b) and ipv6 (275b) telethon v1 string sessions
     let clean = raw.trim().trim_matches('"').trim_matches('\'').trim();
     if clean.is_empty() {
         return Err("Empty session string".to_string());
@@ -87,6 +88,7 @@ fn fnv1a_32(input: &str) -> u32 {
 }
 
 pub fn sanitize_tenant_component(raw: &str) -> String {
+    // hash unsanitized names so distinct tenants with special chars can't collide on disk
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed == "default" || trimmed == "None" {
         return "default".to_string();
@@ -332,6 +334,7 @@ struct ScopedClientEntry {
 const RUNNER_REPLACE_GRACE_MS: u64 = 2000;
 
 fn schedule_graceful_runner_abort(abort_h: AbortHandle) {
+    // give in-flight rpcs a short grace window before aborting the replaced runner
     if abort_h.is_finished() {
         return;
     }

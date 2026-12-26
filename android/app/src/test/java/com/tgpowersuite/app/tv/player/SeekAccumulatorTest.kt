@@ -47,7 +47,6 @@ class SeekAccumulatorTest {
         assertEquals(80_000L, acc.addSeek(50_000L, 300_000L, 30_000L, nowMs = 100L))
         assertEquals(110_000L, acc.addSeek(50_000L, 300_000L, 30_000L, nowMs = 150L))
 
-        // Reverse direction: drops the pending +60s target and restarts from currentPosMs (50_000L)
         val reversed = acc.addSeek(50_000L, 300_000L, -10_000L, nowMs = 200L)
         assertEquals(40_000L, reversed)
         assertEquals(-10_000L, acc.pendingDeltaMs())
@@ -58,12 +57,10 @@ class SeekAccumulatorTest {
     fun clampsToZeroAndDurationBounds() {
         val acc = SeekAccumulator(debounceMs = 260L)
 
-        // Clamp lower bound to 0
         assertEquals(0L, acc.addSeek(5_000L, 100_000L, -10_000L, nowMs = 10L))
         assertEquals(0L, acc.addSeek(5_000L, 100_000L, -30_000L, nowMs = 20L))
         assertEquals(0L, acc.flush())
 
-        // Clamp upper bound to durationMs
         assertEquals(100_000L, acc.addSeek(95_000L, 100_000L, 10_000L, nowMs = 100L))
         assertEquals(100_000L, acc.addSeek(95_000L, 100_000L, 30_000L, nowMs = 150L))
         assertEquals(100_000L, acc.flush())
@@ -87,14 +84,12 @@ class SeekAccumulatorTest {
     fun handlesZeroAndNegativeDurationGracefully() {
         val acc = SeekAccumulator(debounceMs = 260L)
 
-        // Unknown (0) duration: allow seeking forward without clamping to 0, still clamp >= 0
         assertEquals(40_000L, acc.addSeek(10_000L, 0L, 30_000L, nowMs = 10L))
         assertEquals(40_000L, acc.flush())
 
         assertEquals(0L, acc.addSeek(5_000L, 0L, -10_000L, nowMs = 20L))
         assertEquals(0L, acc.flush())
 
-        // Negative duration treated as unknown
         assertEquals(25_000L, acc.addSeek(15_000L, -1L, 10_000L, nowMs = 30L))
         assertEquals(25_000L, acc.flush())
     }
@@ -103,21 +98,17 @@ class SeekAccumulatorTest {
     fun deterministicMillisecondSeekTargets() {
         val acc = SeekAccumulator(debounceMs = 260L)
 
-        // 60,000 ms + 10,000 ms = 70,000 ms
         assertEquals(70_000L, acc.addSeek(60_000L, 600_000L, 10_000L, nowMs = 0L))
         assertEquals(70_000L, acc.flush())
 
-        // 60,000 ms + 3 × 10,000 ms = 90,000 ms
         assertEquals(70_000L, acc.addSeek(60_000L, 600_000L, 10_000L, nowMs = 100L))
         assertEquals(80_000L, acc.addSeek(60_000L, 600_000L, 10_000L, nowMs = 150L))
         assertEquals(90_000L, acc.addSeek(60_000L, 600_000L, 10_000L, nowMs = 200L))
         assertEquals(90_000L, acc.flush())
 
-        // 60,000 ms - 10,000 ms = 50,000 ms
         assertEquals(50_000L, acc.addSeek(60_000L, 600_000L, -10_000L, nowMs = 500L))
         assertEquals(50_000L, acc.flush())
 
-        // Formatter stays consistent in seconds (MM:SS)
         assertEquals("01:10", StreamAuthHeaders.formatDurationMs(70_000L))
         assertEquals("01:30", StreamAuthHeaders.formatDurationMs(90_000L))
         assertEquals("00:50", StreamAuthHeaders.formatDurationMs(50_000L))

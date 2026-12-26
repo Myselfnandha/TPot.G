@@ -53,10 +53,11 @@ pyinstaller --noconfirm --onedir \
   --hidden-import "app.main" \
   "${ROOT_DIR}/backend/run.py"
 
-# Smoke-test frozen binary help output
+# smoke-test the frozen binary so missing hidden imports fail the build early
 "${OUT_DIR}/pyi-dist/tpot.g/tpot.g" --help >/dev/null
 
 write_install_manifest() {
+  # lets the updater tell portable, deb, and appimage installs apart
   local target_dir="$1"
   local method="$2"
   cat > "${target_dir}/install.json" <<EOF
@@ -70,7 +71,6 @@ write_install_manifest() {
 EOF
 }
 
-# 1. Build Portable Linux Archive (.tar.gz)
 PORTABLE_DIR="${OUT_DIR}/TPot.G-${VERSION}-linux-${ARCHIVE_ARCH}"
 rm -rf "${PORTABLE_DIR}"
 mkdir -p "${PORTABLE_DIR}"
@@ -80,7 +80,6 @@ write_install_manifest "${PORTABLE_DIR}" "portable"
 [ -f "${ROOT_DIR}/README.md" ] && cp "${ROOT_DIR}/README.md" "${PORTABLE_DIR}/" || true
 tar -C "${OUT_DIR}" -czf "${OUT_DIR}/TPot.G-${VERSION}-linux-${ARCHIVE_ARCH}-portable.tar.gz" "TPot.G-${VERSION}-linux-${ARCHIVE_ARCH}"
 
-# 2. Build .deb package (with desktop entry, icon, and optional systemd user service)
 DEB_STAGE="${OUT_DIR}/tpot.g_${VERSION}_${DEB_ARCH}"
 rm -rf "${DEB_STAGE}"
 mkdir -p \
@@ -125,7 +124,6 @@ EOF
 
 dpkg-deb --build "${DEB_STAGE}" "${OUT_DIR}/TPot.G-${VERSION}-linux-${ARCHIVE_ARCH}.deb"
 
-# 3. Build AppImage
 APPDIR="${OUT_DIR}/tpot.g.AppDir"
 rm -rf "${APPDIR}"
 mkdir -p "${APPDIR}/usr/bin" "${APPDIR}/usr/share/applications" "${APPDIR}/usr/share/icons/hicolor/256x256/apps" "${APPDIR}/usr/share/metainfo"

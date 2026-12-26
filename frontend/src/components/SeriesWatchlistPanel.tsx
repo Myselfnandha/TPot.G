@@ -4,6 +4,8 @@ import type {
   ChatItem,
   CinemaVideo,
   ContinueWatchingItem,
+  DiscoveryBotDialog,
+  DiscoveryRuleStatus,
   SeriesTrackerStatus,
   TrackedEpisodeRelease,
   TrackedSeriesRule,
@@ -35,6 +37,7 @@ import {
   AlertCircle,
   Bell,
   Bookmark,
+  Bot,
   Calendar,
   Check,
   CheckCheck,
@@ -50,6 +53,8 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Search,
+  ShieldCheck,
   Trash2,
   Tv,
   Undo2,
@@ -183,10 +188,20 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
     error?: string | null;
   } | null>(null);
 
+  const [showDiscoveryConfig, setShowDiscoveryConfig] = useState(false);
+  const [discoveryBots, setDiscoveryBots] = useState<DiscoveryBotDialog[]>([]);
+  const [selectedBotIds, setSelectedBotIds] = useState<string[]>([]);
+  const [staleDays, setStaleDays] = useState<number>(5);
+  const [publicOnly, setPublicOnly] = useState<boolean>(false);
+  const [discoveryLoadingBots, setDiscoveryLoadingBots] = useState(false);
+  const [discoverySaving, setDiscoverySaving] = useState(false);
+  const [discoveryStatuses, setDiscoveryStatuses] = useState<Record<string, DiscoveryRuleStatus>>({});
+  const [discoveringRuleId, setDiscoveringRuleId] = useState<string | null>(null);
+  const [showDiscoveryLogs, setShowDiscoveryLogs] = useState(false);
+
   const mountedRef = useRef(true);
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Rule form state (used for both Add and Edit)
   const [title, setTitle] = useState('');
   const [aliasesInput, setAliasesInput] = useState('');
   const [lastSeason, setLastSeason] = useState('1');
@@ -250,6 +265,104 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
       if (mountedRef.current) setLoading(false);
     }
   }, []);
+
+  const loadDiscoveryConfig = useCallback(async (fetchBots = true) => {
+    setDiscoveryLoadingBots(fetchBots);
+    try {
+      const cfg = await api.getDiscoveryConfig();
+      if (mountedRef.current) {
+        setSelectedBotIds(Array.isArray(cfg.bot_ids) ? cfg.bot_ids.map(String) : []);
+        setStaleDays(Math.min(7, Math.max(5, Number(cfg.stale_days) || 5)));
+        setPublicOnly(Boolean(cfg.public_only));
+      }
+      if (fetchBots) {
+        const botRes = await api.getDiscoveryBots();
+        if (mountedRef.current) {
+          setDiscoveryBots(Array.isArray(botRes.bots) ? botRes.bots : []);
+          if (Array.isArray(botRes.configured_bot_ids) && botRes.configured_bot_ids.length > 0) {
+            setSelectedBotIds(botRes.configured_bot_ids.map(String));
+          }
+        }
+      }
+    } catch (err: any) {
+      if (mountedRef.current && fetchBots) {
+        addToast({ type: 'error', title: 'Discovery Config Error', message: err?.message || 'Failed to load search bots.' });
+      }
+    } finally {
+      if (mountedRef.current) setDiscoveryLoadingBots(false);
+    }
+  }, [addToast]);
+
+  const loadDiscoveryStatus = useCallback(async (ruleId: string) => {
+    try {
+      const res = await api.getShowDiscoveryStatus(ruleId, 15);
+      if (mountedRef.current) {
+        setDiscoveryStatuses((prev) => ({ ...prev, [ruleId]: res }));
+      }
+    } catch {
+    }
+  }, []);
+
+  const handleToggleDiscoveryBot = useCallback((botId: string) => {
+    setSelectedBotIds((prev) =>
+      prev.includes(botId) ? prev.filter((id) => id !== botId) : [...prev, botId]
+    );
+  }, []);
+
+  const handleSaveDiscoveryConfig = useCallback(async () => {
+    setDiscoverySaving(true);
+    try {
+      const clampedDays = Math.min(7, Math.max(5, Number(staleDays) || 5));
+      const res = await api.updateDiscoveryConfig({
+        bot_ids: selectedBotIds,
+        stale_days: clampedDays,
+        public_only: publicOnly,
+      });
+      if (mountedRef.current) {
+        setSelectedBotIds(Array.isArray(res.bot_ids) ? res.bot_ids.map(String) : selectedBotIds);
+        setStaleDays(Math.min(7, Math.max(5, Number(res.stale_days) || clampedDays)));
+        setPublicOnly(Boolean(res.public_only));
+      }
+      addToast({
+        type: 'success',
+        title: 'Search Bots Saved',
+        message: `${selectedBotIds.length} bot(s) selected • Re-discover after ${clampedDays}d${publicOnly ? ' • Public only' : ''}.`,
+      });
+    } catch (err: any) {
+      addToast({ type: 'error', title: 'Save Failed', message: err?.message || 'Could not save discovery config.' });
+    } finally {
+      if (mountedRef.current) setDiscoverySaving(false);
+    }
+  }, [selectedBotIds, staleDays, publicOnly, addToast]);
+
+  const handleRunDiscovery = useCallback(async (ruleId: string, showTitle: string) => {
+    if (discoveringRuleId) return;
+    setDiscoveringRuleId(ruleId);
+    setDiscoveryStatuses((prev) => ({
+      ...prev,
+      [ruleId]: {
+        ...(prev[ruleId] || { rule_id: ruleId, joined_count: 0, met_target_quality: false }),
+        status: 'running',
+      },
+    }));
+    try {
+      const res = await api.runShowDiscovery({ rule_id: ruleId });
+      const first = res.results?.[0];
+      await loadDiscoveryStatus(ruleId);
+      addToast({
+        type: first?.last_error ? 'warning' : 'success',
+        title: `Discovery: ${showTitle}`,
+        message: first?.last_error
+          ? first.last_error
+          : `Status: ${first?.status || 'completed'} • Joined ${first?.joined_count ?? 0}/3 chat(s)${first?.met_target_quality ? ' • Target quality met' : ''}.`,
+      });
+    } catch (err: any) {
+      addToast({ type: 'error', title: 'Discovery Failed', message: err?.message || 'Could not run bot discovery.' });
+      await loadDiscoveryStatus(ruleId);
+    } finally {
+      if (mountedRef.current) setDiscoveringRuleId(null);
+    }
+  }, [discoveringRuleId, loadDiscoveryStatus, addToast]);
 
   const watchProgressMap = useMemo(() => {
     const map = new Map<string, ContinueWatchingItem>();
@@ -755,6 +868,12 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
     return (targetId ? showGroups.find((g) => g.id === targetId) : null) || showGroups[0];
   }, [showGroups, selectedRuleFilter, selectedShowId]);
 
+  useEffect(() => {
+    if (activeShow?.rule?.id) {
+      void loadDiscoveryStatus(activeShow.rule.id);
+    }
+  }, [activeShow?.rule?.id, loadDiscoveryStatus]);
+
   const isBannerVisibleInActiveGrid = useMemo(() => {
     if (!autoWatchedBanner || !activeShow) return false;
     const currentSeasonNum = activeSeasons[activeShow.id] ?? activeShow.seasons[0]?.seasonNumber ?? 1;
@@ -823,7 +942,106 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
           </div>
         </div>
 
-        {/* Persistent Last Scan Status Bar */}
+      {showDiscoveryConfig && (
+        <div className="shrink-0 p-3 rounded-xl border border-primary/25 bg-background/70 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Bot className="w-4 h-4 text-primary shrink-0" />
+              <span className="text-xs font-semibold text-foreground">Search Bots &amp; Auto-Join Discovery</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={discoveryLoadingBots}
+                onClick={() => void loadDiscoveryConfig(true)}
+                className="h-7 px-2 text-[11px] gap-1 cursor-pointer"
+              >
+                <RefreshCw className={`w-3 h-3 ${discoveryLoadingBots ? 'animate-spin' : ''}`} />
+                <span>Refresh Bots</span>
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="default"
+                disabled={discoverySaving}
+                onClick={() => void handleSaveDiscoveryConfig()}
+                className="h-7 px-2.5 text-[11px] gap-1 cursor-pointer"
+              >
+                <Check className="w-3 h-3" />
+                <span>{discoverySaving ? 'Saving...' : 'Save'}</span>
+              </Button>
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <p className="text-[11px] text-muted-foreground">
+              Select Telegram search bots to query when tracking a new show or clicking Discover.
+            </p>
+            {discoveryLoadingBots ? (
+              <div className="text-[11px] text-muted-foreground py-1">Loading bot dialogs...</div>
+            ) : discoveryBots.length === 0 ? (
+              <div className="text-[11px] text-muted-foreground py-1">
+                No bot dialogs detected. Start a chat with a search bot in Telegram, then click Refresh Bots.
+              </div>
+            ) : (
+              <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto pr-1">
+                {discoveryBots.map((bot) => {
+                  const botId = String(bot.id);
+                  const checked = selectedBotIds.includes(botId);
+                  return (
+                    <label
+                      key={botId}
+                      className={`inline-flex items-center gap-1.5 text-[11px] px-2.5 py-1 rounded-lg border cursor-pointer transition-colors ${
+                        checked
+                          ? 'border-primary/50 bg-primary/10 text-primary font-medium'
+                          : 'border-border/60 bg-card/60 text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      <Checkbox
+                        checked={checked}
+                        onCheckedChange={() => handleToggleDiscoveryBot(botId)}
+                        className="h-3.5 w-3.5"
+                      />
+                      <span className="truncate max-w-[180px]">{bot.title || bot.username || botId}</span>
+                      {bot.username && (
+                        <span className="text-[10px] opacity-70">@{bot.username}</span>
+                      )}
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-border/30">
+            <label className="inline-flex items-center gap-2 text-[11px] text-foreground cursor-pointer">
+              <Checkbox
+                checked={publicOnly}
+                onCheckedChange={(v) => setPublicOnly(Boolean(v))}
+                className="h-3.5 w-3.5"
+              />
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span>Public chats only (skip private t.me/+ join&rarr;leave)</span>
+            </label>
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
+              <span>Stale re-discovery:</span>
+              <select
+                value={staleDays}
+                onChange={(e) => setStaleDays(Math.min(7, Math.max(5, Number(e.target.value) || 5)))}
+                className="h-7 rounded-md border border-border/60 bg-background px-2 text-[11px] text-foreground"
+                aria-label="Stale re-discovery threshold in days"
+              >
+                <option value={5}>5 days (default)</option>
+                <option value={6}>6 days</option>
+                <option value={7}>7 days</option>
+              </select>
+            </label>
+          </div>
+        </div>
+      )}
+
       {(lastScanNotice || status?.last_sweep_at || status?.last_scan_stats?.last_error) && (() => {
         const stats = lastScanNotice
           ? {
@@ -881,7 +1099,6 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
         );
       })()}
 
-      {/* Playback ≥90% Auto-Watched Undo Banner (hidden when card overlay is already visible in active grid) */}
       {autoWatchedBanner && !isBannerVisibleInActiveGrid && (
         <div className="shrink-0 px-3 py-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200 text-xs flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
@@ -1105,7 +1322,6 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
 
   return (
     <div className="p-4 sm:p-5 rounded-2xl border border-border/60 bg-card/65 backdrop-blur-md shadow-sm flex flex-col gap-3 lg:flex-1 lg:min-h-0 lg:overflow-hidden">
-      {/* Header Row */}
       <div className="shrink-0 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
           <div className="w-10 h-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
@@ -1139,6 +1355,24 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
 
         <div className="flex items-center gap-2 shrink-0 flex-wrap">
           <Button
+            variant={showDiscoveryConfig ? 'secondary' : 'outline'}
+            size="sm"
+            onClick={() => {
+              const next = !showDiscoveryConfig;
+              setShowDiscoveryConfig(next);
+              if (next) void loadDiscoveryConfig(true);
+            }}
+            className="h-9 text-xs gap-1.5 cursor-pointer"
+          >
+            <Bot className="w-3.5 h-3.5" />
+            <span>Search Bots</span>
+            {selectedBotIds.length > 0 && (
+              <Badge variant="secondary" className="text-[9px] h-4 px-1 ml-0.5">
+                {selectedBotIds.length}
+              </Badge>
+            )}
+          </Button>
+          <Button
             variant="outline"
             size="sm"
             onClick={() => handleScanNow()}
@@ -1168,7 +1402,106 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
         </div>
       </div>
 
-      {/* Persistent Last Scan Status Bar */}
+      {showDiscoveryConfig && (
+        <div className="shrink-0 p-3 rounded-xl border border-primary/25 bg-background/70 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Bot className="w-4 h-4 text-primary shrink-0" />
+              <span className="text-xs font-semibold text-foreground">Search Bots &amp; Auto-Join Discovery</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={discoveryLoadingBots}
+                onClick={() => void loadDiscoveryConfig(true)}
+                className="h-7 px-2 text-[11px] gap-1 cursor-pointer"
+              >
+                <RefreshCw className={`w-3 h-3 ${discoveryLoadingBots ? 'animate-spin' : ''}`} />
+                <span>Refresh Bots</span>
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="default"
+                disabled={discoverySaving}
+                onClick={() => void handleSaveDiscoveryConfig()}
+                className="h-7 px-2.5 text-[11px] gap-1 cursor-pointer"
+              >
+                <Check className="w-3 h-3" />
+                <span>{discoverySaving ? 'Saving...' : 'Save'}</span>
+              </Button>
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <p className="text-[11px] text-muted-foreground">
+              Select Telegram search bots to query when tracking a new show or clicking Discover.
+            </p>
+            {discoveryLoadingBots ? (
+              <div className="text-[11px] text-muted-foreground py-1">Loading bot dialogs...</div>
+            ) : discoveryBots.length === 0 ? (
+              <div className="text-[11px] text-muted-foreground py-1">
+                No bot dialogs detected. Start a chat with a search bot in Telegram, then click Refresh Bots.
+              </div>
+            ) : (
+              <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto pr-1">
+                {discoveryBots.map((bot) => {
+                  const botId = String(bot.id);
+                  const checked = selectedBotIds.includes(botId);
+                  return (
+                    <label
+                      key={botId}
+                      className={`inline-flex items-center gap-1.5 text-[11px] px-2.5 py-1 rounded-lg border cursor-pointer transition-colors ${
+                        checked
+                          ? 'border-primary/50 bg-primary/10 text-primary font-medium'
+                          : 'border-border/60 bg-card/60 text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      <Checkbox
+                        checked={checked}
+                        onCheckedChange={() => handleToggleDiscoveryBot(botId)}
+                        className="h-3.5 w-3.5"
+                      />
+                      <span className="truncate max-w-[180px]">{bot.title || bot.username || botId}</span>
+                      {bot.username && (
+                        <span className="text-[10px] opacity-70">@{bot.username}</span>
+                      )}
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-border/30">
+            <label className="inline-flex items-center gap-2 text-[11px] text-foreground cursor-pointer">
+              <Checkbox
+                checked={publicOnly}
+                onCheckedChange={(v) => setPublicOnly(Boolean(v))}
+                className="h-3.5 w-3.5"
+              />
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span>Public chats only (skip private t.me/+ join&rarr;leave)</span>
+            </label>
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
+              <span>Stale re-discovery:</span>
+              <select
+                value={staleDays}
+                onChange={(e) => setStaleDays(Math.min(7, Math.max(5, Number(e.target.value) || 5)))}
+                className="h-7 rounded-md border border-border/60 bg-background px-2 text-[11px] text-foreground"
+                aria-label="Stale re-discovery threshold in days"
+              >
+                <option value={5}>5 days (default)</option>
+                <option value={6}>6 days</option>
+                <option value={7}>7 days</option>
+              </select>
+            </label>
+          </div>
+        </div>
+      )}
+
       {(lastScanNotice || status?.last_sweep_at || status?.last_scan_stats?.last_error) && (() => {
         const stats = lastScanNotice
           ? {
@@ -1226,7 +1559,6 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
         );
       })()}
 
-      {/* Playback ≥90% Auto-Watched Undo Banner (hidden when card overlay is already visible in active grid) */}
       {autoWatchedBanner && !isBannerVisibleInActiveGrid && (
         <div className="shrink-0 px-3 py-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200 text-xs flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
@@ -1271,7 +1603,6 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
         </div>
       )}
 
-      {/* Add / Edit Rule Form */}
       {showAddForm && (
         <form onSubmit={handleSaveRule} className="shrink-0 p-4 rounded-xl border border-primary/30 bg-background/70 space-y-3 lg:max-h-[45%] lg:overflow-y-auto scrollbar-thin">
           <div className="flex items-center justify-between gap-2">
@@ -1430,7 +1761,6 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
         </form>
       )}
 
-      {/* Unified 2-Pane Auto Watch Layout */}
       {showGroups.length === 0 ? (
         <div className="p-4 rounded-xl border border-dashed border-border/70 bg-background/40 text-xs text-muted-foreground flex items-center justify-between gap-3">
           <span>No shows tracked yet. Click &quot;Track Show&quot; or &quot;Track Next&quot; from Cinema Web Series to watch upcoming episodes automatically.</span>
@@ -1513,7 +1843,6 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
 
                 return (
                   <div className="space-y-4">
-                    {/* Show Header Card with compact Rule Controls */}
                     <div className="pb-3 border-b border-border/40 space-y-2.5">
                       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
                         <div className="flex items-center gap-3 min-w-0">
@@ -1589,8 +1918,20 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                           </div>
                         </div>
 
-                        {/* Show Action Buttons */}
                         <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                          {activeRule && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={discoveringRuleId === activeRule.id}
+                              onClick={() => void handleRunDiscovery(activeRule.id, activeShow.title)}
+                              className="h-8 px-2.5 text-xs gap-1.5 font-medium cursor-pointer"
+                              title="Query configured search bots and auto-join matching chats"
+                            >
+                              <Search className={`w-3.5 h-3.5 ${discoveringRuleId === activeRule.id ? 'animate-pulse' : ''}`} />
+                              <span>{discoveringRuleId === activeRule.id ? 'Discovering...' : 'Discover'}</span>
+                            </Button>
+                          )}
                           <Button
                             size="sm"
                             variant="default"
@@ -1669,7 +2010,6 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                         </div>
                       </div>
 
-                      {/* Rule Toggles & Episode History Controls */}
                       {(activeRule || activeShow.watchedCount > 0) && (
                         <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border/30">
                           {activeRule ? (
@@ -1756,9 +2096,79 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                           </div>
                         </div>
                       )}
+                      {activeRule && (() => {
+                        const dStatus = discoveryStatuses[activeRule.id];
+                        if (!dStatus || (dStatus.status === 'idle' && !dStatus.last_discovered_at && !(dStatus.logs && dStatus.logs.length))) {
+                          return null;
+                        }
+                        const statusLabel = dStatus.status || 'idle';
+                        const isRunning = statusLabel === 'running';
+                        const logs = dStatus.logs || [];
+                        return (
+                          <div className="pt-2 border-t border-border/30 space-y-1.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <Bot className="w-3 h-3 text-primary shrink-0" />
+                                <Badge
+                                  variant="outline"
+                                  className={`text-[9px] h-4 px-1.5 capitalize ${
+                                    isRunning
+                                      ? 'border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-400'
+                                      : dStatus.last_error
+                                      ? 'border-destructive/40 bg-destructive/10 text-destructive'
+                                      : statusLabel === 'completed'
+                                      ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                                      : 'border-border/60 text-muted-foreground'
+                                  }`}
+                                >
+                                  {statusLabel}
+                                </Badge>
+                                <span className="font-mono text-muted-foreground">
+                                  Joined {dStatus.joined_count ?? 0}/3
+                                </span>
+                                {dStatus.met_target_quality && (
+                                  <Badge variant="outline" className="text-[9px] h-4 px-1.5 border-emerald-500/35 text-emerald-700 dark:text-emerald-400 bg-emerald-500/10">
+                                    Target quality met
+                                  </Badge>
+                                )}
+                                {dStatus.last_discovered_at ? (
+                                  <span className="text-muted-foreground font-mono">
+                                    • {formatTimeAgo(dStatus.last_discovered_at)}
+                                  </span>
+                                ) : null}
+                                {dStatus.last_error && (
+                                  <span className="text-destructive truncate max-w-[260px]" title={dStatus.last_error}>
+                                    • {dStatus.last_error}
+                                  </span>
+                                )}
+                              </div>
+                              {logs.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setShowDiscoveryLogs((v) => !v)}
+                                  className="text-[10px] text-primary hover:underline cursor-pointer shrink-0"
+                                >
+                                  {showDiscoveryLogs ? 'Hide log' : `Log (${logs.length})`}
+                                </button>
+                              )}
+                            </div>
+                            {showDiscoveryLogs && logs.length > 0 && (
+                              <div className="max-h-24 overflow-y-auto rounded-lg border border-border/40 bg-background/60 p-2 space-y-1 text-[10px] font-mono text-muted-foreground">
+                                {logs.slice(0, 8).map((entry, idx) => (
+                                  <div key={entry.id ?? idx} className="flex items-start gap-2">
+                                    {entry.created_at ? (
+                                      <span className="shrink-0 opacity-60">{formatTimeAgo(entry.created_at)}</span>
+                                    ) : null}
+                                    <span className="break-words">{entry.message}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
 
-                    {/* Season Filter Pills */}
                     {activeShow.seasons.length > 0 && (
                       <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
                         {activeShow.seasons.map((season) => {
@@ -1791,7 +2201,6 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                       </div>
                     )}
 
-                    {/* Episode Grid */}
                     {currentSeason ? (
                       <MediaCardGrid className="cinema-cross-date-grid pt-1">
                         {currentSeason.episodes.map((det) => {

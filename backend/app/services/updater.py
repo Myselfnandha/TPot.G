@@ -70,6 +70,7 @@ def get_update_preferences() -> Dict[str, bool]:
             }
         except Exception:
             pass
+    # default to major-only stable updates when preferences file is missing or unreadable
     return {"include_minor": False, "include_beta": False}
 
 
@@ -82,7 +83,6 @@ def set_update_preferences(
     prefs = get_update_preferences()
     if include_minor is not None:
         prefs["include_minor"] = bool(include_minor)
-    # Beta channel is removed; keep key false for backwards compatibility.
     prefs["include_beta"] = False
     p = _prefs_path()
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -343,12 +343,18 @@ def select_asset(
     in_docker: Optional[bool] = None,
     install_method: Optional[str] = None,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
-    """Selects the best matching release asset and SHA256SUMS.txt URL for the runtime."""
+    """Selects the best matching release asset and SHA256SUMS-desktop.txt URL for the runtime."""
     sha256sums_url: Optional[str] = None
+    legacy_sha256sums_url: Optional[str] = None
     for asset in assets:
-        if str(asset.get("name", "")).lower() == "sha256sums.txt":
+        asset_name_lower = str(asset.get("name", "")).lower()
+        if asset_name_lower == "sha256sums-desktop.txt":
             sha256sums_url = asset.get("browser_download_url")
             break
+        if asset_name_lower == "sha256sums.txt" and legacy_sha256sums_url is None:
+            legacy_sha256sums_url = asset.get("browser_download_url")
+    if sha256sums_url is None:
+        sha256sums_url = legacy_sha256sums_url
 
     docker_env = is_docker() if in_docker is None else in_docker
     if docker_env or install_method in ("docker", "source_git"):
@@ -425,7 +431,6 @@ async def check_for_update(
     """Checks GitHub Releases for a newer version, using a 5-minute TTL cache."""
     prefs = get_update_preferences()
     eff_minor = prefs["include_minor"] if include_minor is None else bool(include_minor)
-    # Beta channel is removed; silently treat any caller request as stable.
     eff_beta = False
     cache_key = (eff_minor, eff_beta)
 
@@ -650,14 +655,16 @@ def _write_windows_portable_helper(
         "set WAIT_PID=%~1",
         "if not \"%WAIT_PID%\"==\"\" (",
         "  for /l %%i in (1,1,60) do (",
-        "    tasklist /FI \"PID eq %WAIT_PID%\" 2>NUL | find /I \"%WAIT_PID%\" >NUL",
+        "    tasklist /FI \"PID eq %WAIT_PID%\" /NH 2>NUL | findstr /R \"\\<%WAIT_PID%\\>\" >NUL",
         "    if errorlevel 1 goto copy_files",
         "    ping -n 2 127.0.0.1 >NUL",
         "  )",
         ")",
         ":copy_files",
         f'if not exist "{target_dir}" mkdir "{target_dir}"',
-        f'robocopy "{extract_dir}" "{target_dir}" /E /IS /IT /NFL /NDL /NJH /NJS /NC /NS >NUL',
+        f'set "SRC_DIR={extract_dir}"',
+        f'if exist "{extract_dir}\\tpot.g\\tpot.g.exe" set "SRC_DIR={extract_dir}\\tpot.g"',
+        'robocopy "%SRC_DIR%" "' + str(target_dir) + '" /E /IS /IT /NFL /NDL /NJH /NJS /NC /NS >NUL',
         "if errorlevel 8 exit /b %errorlevel%",
     ]
     if relaunch_cmd:
@@ -874,17 +881,27 @@ def trigger_restart(
                 "message": "Automatic relaunch is unavailable. Please restart the application manually.",
             }
         wait_secs = max(0.2, float(delay_seconds) + 0.5)
-        relaunch_wrapper = [
-            sys.executable,
-            "-c",
-            (
-                "import time, subprocess, sys; "
-                "time.sleep(float(sys.argv[1])); "
-                "subprocess.Popen(sys.argv[2:], close_fds=True)"
-            ),
-            str(wait_secs),
-            *relaunch_cmd,
-        ]
+        if detect_platform() == "windows" and getattr(sys, "frozen", False):
+            # frozen pyinstaller exe cannot run `python -c`; use a tiny cmd delay wrapper
+            wait_int = max(1, int(round(wait_secs)) + 1)
+            quoted_cmd = " ".join(f'"{part}"' if " " in part else part for part in relaunch_cmd)
+            relaunch_wrapper = [
+                "cmd.exe",
+                "/c",
+                f'ping -n {wait_int} 127.0.0.1 >NUL && start "" {quoted_cmd}',
+            ]
+        else:
+            relaunch_wrapper = [
+                sys.executable,
+                "-c",
+                (
+                    "import time, subprocess, sys; "
+                    "time.sleep(float(sys.argv[1])); "
+                    "subprocess.Popen(sys.argv[2:], close_fds=True)"
+                ),
+                str(wait_secs),
+                *relaunch_cmd,
+            ]
         _spawn_detached(relaunch_wrapper)
         helper_status = "launched"
 
@@ -914,6 +931,22 @@ def _install_source_git(latest_version: Optional[str] = None) -> Dict[str, Any]:
     """Updates a git source checkout via `git pull --ff-only` and refreshes changed lockfiles."""
     repo_root = Path(config.ROOT_DIR)
     try:
+        status_proc = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if status_proc.returncode == 0 and (status_proc.stdout or "").strip():
+            return {
+                "status": "dirty_working_tree",
+                "install_method": "source_git",
+                "restart_required": False,
+                "can_restart_now": False,
+                "message": "Working tree has uncommitted changes. Commit or stash them before updating.",
+            }
+
         before_proc = subprocess.run(
             ["git", "rev-parse", "HEAD"],
             cwd=str(repo_root),
@@ -1114,7 +1147,7 @@ async def install_update(
             sha256sums_url = info.get("sha256sums_url")
             if not sha256sums_url:
                 raise ValueError(
-                    f"Missing SHA256SUMS.txt for {asset_name}; refusing unverified update installation."
+                    f"Missing SHA256SUMS-desktop.txt (or SHA256SUMS.txt) for {asset_name}; refusing unverified update installation."
                 )
             if urlparse(str(sha256sums_url)).scheme != "https":
                 raise ValueError(f"Refusing non-HTTPS checksum URL: {sha256sums_url}")

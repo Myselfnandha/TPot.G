@@ -29,7 +29,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PushPin
@@ -85,8 +84,6 @@ fun TvTopicSelectorPane(
     modifier: Modifier = Modifier,
     headerSubtitle: String = "Select Topic",
     initialFocusRequester: FocusRequester? = null,
-    backFocusRequester: FocusRequester? = null,
-    onBackToChats: (() -> Unit)? = null,
     onFocusHeader: (() -> Unit)? = null,
     onFocusRight: (() -> Boolean)? = null,
 ) {
@@ -295,103 +292,6 @@ fun TvTopicSelectorPane(
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-fun TvActiveTopicBar(
-    selectedTopic: TvForumTopicItem?,
-    onBackToTopics: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val p = LocalTPotPalette.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val focused by interactionSource.collectIsFocusedAsState()
-    val topicColor = remember(selectedTopic?.iconColor, p.accent) {
-        selectedTopic?.iconColor?.let { raw ->
-            Color(0xFF000000L or (raw.toLong() and 0xFFFFFFL))
-        } ?: p.accentBright
-    }
-
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(p.bgSurface)
-            .border(1.dp, p.borderSubtle, RoundedCornerShape(12.dp))
-            .padding(horizontal = 10.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        val backShape = RoundedCornerShape(8.dp)
-        Row(
-            modifier = Modifier
-                .tvFocusCard(
-                    focused = focused,
-                    shape = backShape,
-                    scaleFactor = TvTokens.FocusScale,
-                    baseBorderWidth = TvTokens.BorderThin,
-                    baseBorderColor = p.borderSubtle,
-                    glowAlpha = 0.18f,
-                )
-                .clip(backShape)
-                .background(p.bgSurfaceAlt)
-                .pointerHoverIcon(PointerIcon.Hand)
-                .clickable(
-                    interactionSource = interactionSource,
-                    indication = ripple(color = p.accentBright),
-                    onClick = onBackToTopics,
-                )
-                .padding(horizontal = 10.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                contentDescription = "Back to topics",
-                tint = p.textPrimary,
-                modifier = Modifier.size(15.dp),
-            )
-            Text(
-                text = "Topics",
-                color = p.textPrimary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-        }
-
-        Box(
-            modifier = Modifier
-                .size(24.dp)
-                .clip(RoundedCornerShape(7.dp))
-                .background(topicColor.copy(alpha = 0.20f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = if (selectedTopic == null) Icons.Rounded.Forum else if (selectedTopic.closed) Icons.Rounded.Lock else Icons.Rounded.Tag,
-                contentDescription = null,
-                tint = topicColor,
-                modifier = Modifier.size(14.dp),
-            )
-        }
-
-        Text(
-            text = selectedTopic?.title ?: "All Topics",
-            color = p.textPrimary,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-
-        if (selectedTopic != null && selectedTopic.closed) {
-            TvBadge(
-                text = "CLOSED",
-                bgColor = p.bgSurfaceAlt,
-                textColor = p.textMuted,
-            )
         }
     }
 }

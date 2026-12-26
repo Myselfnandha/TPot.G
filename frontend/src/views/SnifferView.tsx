@@ -27,7 +27,6 @@ import {
   Radio,
   RefreshCw,
   Search,
-  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -41,6 +40,7 @@ interface SnifferPrefs {
 }
 
 function readSnifferPrefs(): SnifferPrefs {
+  // guard against stale or tampered localstorage values so the filter doesn't break
   const raw = readJsonStorage<Partial<SnifferPrefs>>(SNIFFER_PREFS_KEY, {});
   return {
     selectedChannelFilter: typeof raw.selectedChannelFilter === 'string' && raw.selectedChannelFilter.length > 0
@@ -84,6 +84,7 @@ export const SnifferView: React.FC<{ isDocked?: boolean }> = ({ isDocked = false
   const [snifferBarExpanded, setSnifferBarExpanded] = useState(false);
 
   const isItemCleared = (item: SnifferFeedItem) => {
+    // hide items older than the last clear without deleting them server-side
     try {
       const clearedAtStr = readStorage('tg_sniffer_cleared_at', '');
       if (!clearedAtStr) return false;
@@ -239,7 +240,6 @@ export const SnifferView: React.FC<{ isDocked?: boolean }> = ({ isDocked = false
       });
     }
   };
-
 
   const handleCopyLink = async (item: SnifferFeedItem) => {
     const url =
@@ -528,7 +528,6 @@ export const SnifferView: React.FC<{ isDocked?: boolean }> = ({ isDocked = false
 
   return (
     <div className="w-full lg:h-full lg:min-h-0 flex flex-col gap-3 px-3 sm:px-4 lg:px-5 py-2.5 lg:overflow-hidden animate-in fade-in duration-300">
-      {/* Minimal Collapsible Sniffer Bar */}
       <div className="shrink-0 rounded-xl border border-border/60 bg-card/85 shadow-xs overflow-hidden">
         <button
           type="button"
@@ -688,11 +687,65 @@ export const SnifferView: React.FC<{ isDocked?: boolean }> = ({ isDocked = false
                 )}
               </div>
             )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border/60">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(['all', 'video', 'audio', 'document'] as const).map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setCategoryFilter(cat)}
+                    aria-pressed={categoryFilter === cat}
+                    className={`px-2.5 py-1 rounded-md text-xs capitalize transition-colors cursor-pointer ${
+                      categoryFilter === cat
+                        ? 'bg-primary text-primary-foreground font-medium'
+                        : 'bg-background text-muted-foreground border border-border hover:text-foreground'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-2">
+                <Input
+                  aria-label="Search sniffer feed"
+                  placeholder="Filter detections..."
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  className="h-7 text-xs w-44"
+                />
+                <span className="text-xs text-muted-foreground tabular-nums">
+                  {filteredFeed.length} match{filteredFeed.length === 1 ? '' : 'es'}
+                </span>
+              </div>
+            </div>
+            {feedError ? (
+              <div className="text-xs text-destructive">{feedError}</div>
+            ) : filteredFeed.length > 0 ? (
+              <div className="max-h-48 overflow-y-auto divide-y divide-border/50 rounded-md border border-border/60 bg-background/50">
+                {filteredFeed.slice(0, 20).map((item, idx) => (
+                  <div
+                    key={`${item.chat_id}-${item.message_id}-${idx}`}
+                    className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs"
+                  >
+                    <span className="truncate font-medium">
+                      {item.filename || `Message #${item.message_id}`}
+                    </span>
+                    <span className="text-muted-foreground shrink-0 font-mono">
+                      {item.chat_title || item.chat_id}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="text-xs text-muted-foreground italic">
+                No matching sniffer detections for the current filter.
+              </div>
+            )}
           </div>
         )}
       </div>
 
-      {/* Upcoming Series Watcher & Best-Quality Picker */}
       <SeriesWatchlistPanel onPlayVideo={setPreviewVideo} />
 
       <ChatPickerModal

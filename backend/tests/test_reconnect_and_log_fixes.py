@@ -97,6 +97,7 @@ async def test_reconnect_primary_retries_on_transient_auth_check_error():
     assert mock_get.await_count == 2
 
 
+# bound is_user_authorized() so a half-open socket cant wedge reconnect forever
 @pytest.mark.asyncio
 async def test_reconnect_primary_times_out_when_is_user_authorized_stalls(caplog):
     fake_client = MagicMock()
@@ -178,8 +179,8 @@ def test_extract_invalid_buffer_code_handles_http_429_and_8byte_neg_429():
 @pytest.mark.parametrize(
     "payload",
     [
-        b"S\xfe\xff\xff",  # 4-byte HTTP 429
-        b"S\xfe\xff\xffd\x00\x00\x00",  # 8-byte -429 frame from tcpfull.py:44
+        b"S\xfe\xff\xff",
+        b"S\xfe\xff\xffd\x00\x00\x00",
     ],
 )
 async def test_safe_conn_recv_loop_disconnects_and_backs_off_on_429(payload):
@@ -259,6 +260,7 @@ async def test_safe_sender_connect_guards_none_connection():
         mock_orig.assert_awaited_once_with(sender, fake_conn)
 
 
+# set busy_timeout before other pragmas so concurrent writers dont instantly hit SQLITE_BUSY
 @pytest.mark.asyncio
 async def test_sync_journal_connect_sets_busy_timeout_first_and_handles_pragma_io_error(tmp_path, caplog):
     import sqlite3

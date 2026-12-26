@@ -1,6 +1,7 @@
 import React, { useRef, useState, useEffect, useCallback, useMemo } from 'react';
 import type { CinemaVideo } from '@/types';
 import { api } from '@/services/api';
+import { schedulePrewarm, setPrewarmSuspended } from '@/services/prewarm';
 import {
   Dialog,
   DialogContent,
@@ -148,7 +149,6 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
 
   const initialUxPrefs = useMemo(() => readPlayerUxPrefs(), []);
 
-  // Explicit Playback & Frame State
   const [playbackState, setPlaybackState] = useState<PlaybackState>('connecting');
   const [hasRenderedFrame, setHasRenderedFrame] = useState<boolean>(false);
   const [isExpanded, setIsExpanded] = useState<boolean>(initialUxPrefs.isExpanded);
@@ -178,7 +178,6 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
   const [audioTracks, setAudioTracks] = useState<AudioTrackInfo[]>([]);
   const [subtitleTracks, setSubtitleTracks] = useState<SubtitleTrackInfo[]>([]);
 
-  // Time, Seeking & Buffer Tracking
   const [currentTimeSec, setCurrentTimeSec] = useState<number>(
     isMkvContainer && resumeTargetSec > 5 ? Math.floor(resumeTargetSec) : 0
   );
@@ -189,13 +188,11 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
   const [hoverPct, setHoverPct] = useState<number | null>(null);
   const [measuredDuration, setMeasuredDuration] = useState<number>(0);
 
-  // Diagnostics metrics
   const streamStartTimeRef = useRef<number>(0);
   const [ttfbMs, setTtfbMs] = useState<number | null>(null);
   const [firstFrameMs, setFirstFrameMs] = useState<number | null>(null);
   const [diagnosticDetail, setDiagnosticDetail] = useState<string | null>(null);
 
-  // Subtitles & UI feedback
   const [subtitlesEnabled, setSubtitlesEnabled] = useState<boolean>(initialUxPrefs.subtitlesEnabled);
 
   useEffect(() => {
@@ -366,7 +363,6 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
     }
   }, []);
 
-  // Reset stream timing & register first-frame callback whenever streamUrl changes
   useEffect(() => {
     headProbeAbortRef.current?.abort();
     headProbeAbortRef.current = null;
@@ -380,7 +376,6 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
           v.removeAttribute('src');
           v.load();
         } catch {
-          // Ignore cleanup errors when clearing empty src
         }
       }
       return;
@@ -396,8 +391,6 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
 
     if (!v) return;
 
-    // Capture the active stream type at watchdog arm time so the diagnostic
-    // always reflects what was actually connecting, not a later effect update.
     const watchdogUseTransmux = useTransmux;
 
     connectWatchdogRef.current = setTimeout(() => {
@@ -448,22 +441,24 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
   }, [streamUrl, clearBufferingTimers, showOsd]);
 
   useEffect(() => {
+    setPrewarmSuspended(playbackState === 'buffering' || playbackState === 'connecting');
+    return () => {
+      setPrewarmSuspended(false);
+    };
+  }, [playbackState]);
+
+  useEffect(() => {
     let cancelled = false;
     const controller = new AbortController();
+    schedulePrewarm(video.chat_id, video.message_id, 'critical');
     api
-      .prewarmMedia(video.chat_id, video.message_id, { signal: controller.signal })
-      .catch(() => {})
-      .finally(() => {
+      .probeMediaStreams(video.chat_id, video.message_id, { signal: controller.signal })
+      .then((res) => {
         if (cancelled || controller.signal.aborted) return;
-        api
-          .probeMediaStreams(video.chat_id, video.message_id, { signal: controller.signal })
-          .then((res) => {
-            if (cancelled || controller.signal.aborted) return;
-            if (Array.isArray(res.audio_tracks)) setAudioTracks(res.audio_tracks);
-            if (Array.isArray(res.subtitle_tracks)) setSubtitleTracks(res.subtitle_tracks);
-          })
-          .catch(() => {});
-      });
+        if (Array.isArray(res.audio_tracks)) setAudioTracks(res.audio_tracks);
+        if (Array.isArray(res.subtitle_tracks)) setSubtitleTracks(res.subtitle_tracks);
+      })
+      .catch(() => {});
 
     return () => {
       cancelled = true;
@@ -486,7 +481,6 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
     };
   }, [clearBufferingTimers]);
 
-  // Track an in-flight progress sync so rapid seeks don't race / write out-of-order
   const progressAbortRef = useRef<AbortController | null>(null);
   const abortProgressSync = useCallback(() => {
     progressAbortRef.current?.abort();
@@ -523,7 +517,6 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
           { signal: controller.signal }
         );
       } catch {
-        // Ignore aborted / failed progress updates — fire-and-forget
       } finally {
         if (progressAbortRef.current === controller) progressAbortRef.current = null;
       }
@@ -569,7 +562,6 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
         setTtfbMs(Math.round(latest.responseStart - latest.requestStart));
       }
     } catch {
-      // Ignore URL/performance timing unavailability
     }
   }, [streamUrl]);
 
@@ -687,7 +679,6 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
       setPlaybackState(v.paused ? 'paused' : 'playing');
     }
 
-    // Keep displayed time at the requested seek position until the stream confirms the new range
     if (seekingToSec !== null) {
       if (Math.abs(current - seekingToSec) <= 2 && !v.seeking) {
         setSeekingToSec(null);
@@ -802,8 +793,6 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
       const reqId = seekRequestIdRef.current;
       pendingSeekTargetRef.current = bounded;
       setSeekingToSec(Math.floor(bounded));
-      // Do not jump displayed time here — it is confirmed in applySeek / handleSeeked
-      // once the video element actually seeks, preventing an unreached-position UI.
 
       if (seekDebounceRef.current) clearTimeout(seekDebounceRef.current);
       const applySeek = () => {
@@ -1075,7 +1064,6 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
     };
   }, [isTrackMenuOpen, isFitMenuOpen]);
 
-  // Timeline Scrubbing Handlers
   const calculateTimelineTime = (clientX: number) => {
     if (!timelineRef.current || duration <= 0) return 0;
     const rect = timelineRef.current.getBoundingClientRect();
@@ -1230,7 +1218,6 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
     };
   }, [isFullscreen, keepFsControlsVisible, clearFsHideTimer]);
 
-  // Keyboard navigation shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const targetEl = e.target as HTMLElement | null;
@@ -1501,7 +1488,6 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
           }
         `}</style>
 
-        {/* Header: Title, Expand player, Play in VLC, Close */}
         <DialogHeader
           className={
             isFullscreen
@@ -1546,7 +1532,6 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
         </div>
       </DialogHeader>
 
-      {/* Video Canvas */}
       <div
         className={
           isFullscreen
@@ -1566,7 +1551,6 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
           </div>
         )}
 
-        {/* Explicit Connecting / Loading / Buffering / Seeking Overlays */}
         {(showConnectingOverlay || showLoadingOverlay || showBufferingOverlay) && (
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-20 bg-black/45">
             <div className="px-4 py-2.5 rounded-xl bg-zinc-950/90 border border-white/15 text-white text-xs font-medium flex items-center gap-2.5 shadow-xl backdrop-blur-md">
@@ -1717,7 +1701,6 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
               });
               probeStatus = probeRes.status;
             } catch {
-              // Ignore network/abort errors on HEAD probe
             } finally {
               clearTimeout(probeTimeout);
             }
@@ -1775,7 +1758,6 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
         </video>
       </div>
 
-      {/* Bottom HUD: Timeline, Restart Confirm, Controls Toolbar, Status & Playback Details */}
       <div
         className={
           isFullscreen
@@ -1787,7 +1769,6 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
             : 'shrink-0 flex flex-col'
         }
       >
-      {/* Interactive Scrubbing Timeline Bar */}
       <div
         className={
           isFullscreen
@@ -1822,13 +1803,11 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
           )}
 
           <div className="w-full h-1.5 group-hover/timeline:h-2 rounded-full bg-zinc-800 transition-all overflow-hidden relative">
-            {/* Buffered region (separate from played) */}
             <div
               className="absolute top-0 bottom-0 left-0 bg-emerald-400/35 transition-all duration-300"
               style={{ width: `${bufferedPercent}%` }}
               title={`Buffered: ${bufferedPercent}%`}
             />
-            {/* Played / Requested region */}
             <div
               className={`absolute top-0 bottom-0 left-0 h-full transition-all duration-75 ${
                 seekingToSec !== null ? 'bg-amber-400' : 'bg-primary'
@@ -1844,7 +1823,6 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
         </div>
       </div>
 
-      {/* Restart confirmation banner (only when losing a meaningful resume position > 60s) */}
       {showRestartConfirm && (
         <div
           className={
@@ -1877,7 +1855,6 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
         </div>
       )}
 
-      {/* Transport Controls Toolbar */}
       <div
         className={
           isFullscreen
@@ -2003,7 +1980,6 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
           </div>
         </div>
 
-        {/* Right: Speed, Subtitles, Fit menu, PiP, Fullscreen, Download, FDM */}
         <div className="flex items-center gap-1.5 flex-wrap">
           <button
             type="button"
@@ -2016,7 +1992,6 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
             <span>{playbackRate}x</span>
           </button>
 
-          {/* Subtitles & Audio Menu */}
           <div className="relative" ref={trackMenuRef}>
             <button
               type="button"
@@ -2172,7 +2147,6 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
             )}
           </div>
 
-          {/* Fit Mode Menu */}
           <div className="relative" ref={fitMenuRef}>
             <button
               type="button"
@@ -2276,7 +2250,6 @@ const VideoPlayerSession: React.FC<VideoPlayerSessionProps> = ({
         </div>
       </div>
 
-      {/* Compact Status & Collapsible Playback Details */}
       <div
         className={
           isFullscreen
@@ -2367,6 +2340,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const triggerElementRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
+    // remember what opened the modal so closing returns keyboard focus where the user left off
     let focusTimer: ReturnType<typeof setTimeout> | null = null;
     if (open) {
       triggerElementRef.current = (document.activeElement as HTMLElement) || null;

@@ -73,6 +73,7 @@ backend/data/.*token*
 backend/data/.rust_core_env
 backend/data/.session_master_key
 backend/data/.playback_signing_secret
+backend/data/telemetry_install_id
 backend/data/subtitles/*
 !backend/data/subtitles/.gitkeep
 backend/data/bin/*

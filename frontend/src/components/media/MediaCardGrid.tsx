@@ -120,7 +120,6 @@ export function MediaGridCard({
         selectionMode ? 'cursor-pointer select-none' : ''
       } ${toneBorderClass} ${className}`.trim()}
     >
-      {/* 16:9 Thumbnail Frame */}
       <div className="relative aspect-video rounded-lg overflow-hidden bg-zinc-950 flex items-center justify-center">
         <div className="absolute inset-0 flex items-center justify-center bg-zinc-900 pointer-events-none z-0">
           {fallback ?? <Film className="w-6 h-6 text-zinc-600" />}
@@ -178,7 +177,6 @@ export function MediaGridCard({
           ) : null)}
       </div>
 
-      {/* Meta & Actions */}
       <div className="pt-2 space-y-1.5 flex-1 flex flex-col justify-between">
         <div>
           <div className="flex items-center justify-between gap-1.5">

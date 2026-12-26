@@ -56,8 +56,7 @@ internal class SharedPrefsAudioTrackStore(
 /**
  * Thread-safe, bounded persistence for TV player audio track selection.
  *
- * Shared by both the legacy Compose/Media3 player (`TvPlayerScreen`, `ExoPlayerEngine`,
- * `LibMpvEngine`) and the newer `MpvNovaPlayerActivity`.
+ * Used by the built-in TV player (`TvPlayerScreen`).
  *
  * Storage layout (inside `tv_ui_prefs`):
  * - `audio_lang`: legacy global display/code string (kept in sync for backwards compatibility)

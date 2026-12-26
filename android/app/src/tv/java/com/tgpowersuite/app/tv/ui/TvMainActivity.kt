@@ -11,6 +11,7 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
 import com.tgpowersuite.app.TgPowerApp
 import com.tgpowersuite.app.core.CoreMessage
+import com.tgpowersuite.app.core.PrewarmHelper
 import com.tgpowersuite.app.core.RustCoreBridge
 import com.tgpowersuite.app.core.TelemetryClient
 import com.tgpowersuite.app.service.ExternalPlayerLauncher
@@ -86,12 +87,10 @@ class TvMainActivity : ComponentActivity() {
         }
     }
 
+    @android.annotation.SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.keyCode == KeyEvent.KEYCODE_BACK) {
-            // Compose 1.7 focusGroup/FocusOwner can consume KEYCODE_BACK ACTION_DOWN to
-            // clear leaf focus without tracking the key, silently swallowing BackHandler on
-            // the first press (1-in-2 Back alternation). Route directly to OnBackPressedDispatcher
-            // whenever a Compose BackHandler is enabled.
+            // compose 1.7 focusGroup can swallow the first BACK press to clear leaf focus
             if (event.action == KeyEvent.ACTION_DOWN) {
                 if (event.repeatCount == 0 && onBackPressedDispatcher.hasEnabledCallbacks()) {
                     backDownIntercepted = true
@@ -139,7 +138,12 @@ class TvMainActivity : ComponentActivity() {
             knownDurationMs = (msg.media?.durationSecs ?: 0) * 1000L,
         )
         pendingVlcContext = pbCtx
-        val targetPackage = ExternalPlayerLauncher.getInstalledPlayers(this).firstOrNull()?.packageName
+        val installedPlayers = ExternalPlayerLauncher.getInstalledPlayers(this)
+        val preferredPkg = TgPowerApp.instance.credentialStore.preferredPlayerPackage
+        val targetPackage = preferredPkg
+            ?.takeIf { it.isNotBlank() }
+            ?.let { pkg -> installedPlayers.firstOrNull { it.packageName == pkg }?.packageName }
+            ?: installedPlayers.firstOrNull()?.packageName
         val isLocalCore = StreamAuthHeaders.isLocalCoreUrl(streamUrl)
         val authToken = if (isLocalCore) RustCoreBridge.authToken else null
         val headers = StreamAuthHeaders.buildHeaderMap(streamUrl, authToken)
@@ -148,6 +152,7 @@ class TvMainActivity : ComponentActivity() {
         } else {
             null
         }
+        PrewarmHelper.cancelPending()
         ExternalPlayerLauncher.launchForResult(
             context = this,
             launcher = vlcLauncher,

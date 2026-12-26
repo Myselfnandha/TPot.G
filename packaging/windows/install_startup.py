@@ -3,6 +3,7 @@ import sys
 from pathlib import Path
 
 def install_startup():
+    # use a vbs wrapper so windows doesn't flash a console window on login
     if sys.platform != "win32":
         print("Windows startup installer is only for Windows systems.")
         return

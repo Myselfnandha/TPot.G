@@ -1,15 +1,12 @@
 package com.tgpowersuite.app.tv.ui
 
-import android.app.Activity
 import android.content.Context
 import android.graphics.BitmapFactory
+import android.os.Build
 import android.util.Log
 import android.widget.Toast
 import com.tgpowersuite.app.BuildConfig
-import com.tgpowersuite.app.tv.player.StreamAuthHeaders
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -86,10 +83,9 @@ import com.tgpowersuite.app.TgPowerApp
 import com.tgpowersuite.app.core.AppUpdater
 import com.tgpowersuite.app.core.CoreMedia
 import com.tgpowersuite.app.core.CoreMessage
-import com.tgpowersuite.app.core.RustCoreBridge
+import com.tgpowersuite.app.core.TelemetryClient
 import com.tgpowersuite.app.data.CredentialStore
 import com.tgpowersuite.app.service.ExternalPlayerLauncher
-import com.tgpowersuite.app.tv.player.MpvNovaPlayerActivity
 import com.tgpowersuite.app.tv.ui.auth.TvAuthGateScreen
 import com.tgpowersuite.app.tv.ui.components.LocalTvLastFocus
 import com.tgpowersuite.app.tv.ui.components.TvFixedCanvas
@@ -118,15 +114,279 @@ import com.tgpowersuite.app.tv.ui.theme.resolveAdaptiveTheme
 import com.tgpowersuite.app.ui.GateState
 import com.tgpowersuite.app.ui.MainSessionViewModel
 import com.tgpowersuite.app.update.ApkUpdateInstaller
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 /**
+ * Shared Compose state holder keeping OTA update checks, downloads, install prompts,
+ * and updater/telemetry preferences synchronized between [TvAppShell] and [TvSettingsScreen].
+ */
+class TvAppUpdateController(
+    context: Context,
+    private val scope: CoroutineScope,
+) {
+    private val appContext = context.applicationContext
+
+    var availableRelease by mutableStateOf<AppUpdater.ReleaseInfo?>(null)
+        private set
+    var readyUpdate by mutableStateOf<ApkUpdateInstaller.ReadyUpdate?>(null)
+        private set
+    var isChecking by mutableStateOf(false)
+        private set
+    var downloadPercent by mutableStateOf<Int?>(null)
+        private set
+    var statusText by mutableStateOf("Press Check for updates")
+        private set
+    var errorMessage by mutableStateOf<String?>(null)
+        private set
+    var showPrompt by mutableStateOf(false)
+        private set
+    var showStartupPill by mutableStateOf(false)
+        private set
+    var autoUpdateEnabled by mutableStateOf(AppUpdater.isAutoCheckEnabled(appContext))
+        private set
+    var minorUpdatesEnabled by mutableStateOf(AppUpdater.isMinorUpdatesEnabled(appContext))
+        private set
+    var telemetryEnabled by mutableStateOf(TelemetryClient.isEnabled(appContext))
+        private set
+
+    private var needsUnknownSourcesPermission = false
+    private var checkJob: Job? = null
+    private var downloadJob: Job? = null
+    private var checkToken = 0L
+    private var downloadToken = 0L
+
+    val isReadyToInstall: Boolean
+        get() = readyUpdate?.apkFile?.exists() == true
+
+    fun clearPermissionErrorIfGranted() {
+        if (!needsUnknownSourcesPermission) return
+        val granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+            appContext.packageManager.canRequestPackageInstalls()
+        if (granted) {
+            needsUnknownSourcesPermission = false
+            if (errorMessage == UNKNOWN_SOURCES_ERROR) {
+                errorMessage = null
+            }
+            if (statusText == UNKNOWN_SOURCES_ERROR) {
+                statusText = readyUpdate?.takeIf { it.apkFile.exists() }?.let {
+                    "Update ${it.release.tagName} ready to install"
+                } ?: availableRelease?.let {
+                    "Update ${it.tagName} available"
+                } ?: "Press Check for updates"
+            }
+        }
+    }
+
+    fun setAutoUpdate(enabled: Boolean) {
+        autoUpdateEnabled = enabled
+        AppUpdater.setAutoCheckEnabled(appContext, enabled)
+    }
+
+    fun setMinorUpdates(enabled: Boolean) {
+        minorUpdatesEnabled = enabled
+        AppUpdater.setMinorUpdatesEnabled(appContext, enabled)
+        checkForUpdates(autoDownload = autoUpdateEnabled, showPillOnFound = true)
+    }
+
+    fun setTelemetry(enabled: Boolean) {
+        telemetryEnabled = enabled
+        TelemetryClient.setEnabled(appContext, enabled)
+    }
+
+    fun dismissPrompt() {
+        showPrompt = false
+    }
+
+    fun dismissStartupPill() {
+        showStartupPill = false
+    }
+
+    fun checkForUpdates(autoDownload: Boolean, showPillOnFound: Boolean = true) {
+        if (downloadJob?.isActive == true) return
+        checkJob?.cancel()
+        val token = ++checkToken
+        checkJob = scope.launch {
+            isChecking = true
+            errorMessage = null
+            statusText = "Checking GitHub Releases..."
+            try {
+                val (res, ready) = ApkUpdateInstaller.checkAndMaybeDownload(
+                    context = appContext,
+                    autoDownload = autoDownload,
+                    onProgress = { pct ->
+                        if (isActive && checkToken == token) downloadPercent = pct
+                    },
+                )
+                if (!isActive || checkToken != token) return@launch
+                downloadPercent = null
+                when (res) {
+                    is AppUpdater.UpdateCheckResult.UpdateAvailable -> {
+                        availableRelease = res.release
+                        readyUpdate = ready
+                        statusText = if (ready != null) {
+                            "Update ${res.release.tagName} ready to install"
+                        } else {
+                            "Update ${res.release.tagName} available"
+                        }
+                        if (showPillOnFound) {
+                            showStartupPill = true
+                        }
+                    }
+                    is AppUpdater.UpdateCheckResult.UpToDate -> {
+                        availableRelease = null
+                        readyUpdate = null
+                        showStartupPill = false
+                        showPrompt = false
+                        statusText = "Up to date (latest ${res.latestTag ?: res.currentVersion})"
+                    }
+                    is AppUpdater.UpdateCheckResult.Error -> {
+                        errorMessage = res.message
+                        statusText = res.message
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } finally {
+                if (checkToken == token) {
+                    downloadPercent = null
+                    isChecking = false
+                    checkJob = null
+                }
+            }
+        }
+    }
+
+    fun openPromptOrInstall() {
+        val ready = readyUpdate
+        if (ready != null && ready.apkFile.exists()) {
+            installReady(ready, closePromptOnLaunch = false, openPromptOnError = true)
+        } else {
+            errorMessage = null
+            showPrompt = true
+        }
+    }
+
+    fun downloadAndInstall(closePromptOnLaunch: Boolean = false) {
+        errorMessage = null
+        val rel = availableRelease
+        val cached = readyUpdate
+        if (cached != null && cached.apkFile.exists() &&
+            (rel == null || cached.release.tagName == rel.tagName)
+        ) {
+            installReady(cached, closePromptOnLaunch = closePromptOnLaunch, openPromptOnError = false)
+            return
+        }
+        val targetRel = rel ?: return
+        if (downloadJob?.isActive == true) return
+        checkJob?.cancel()
+        checkJob = null
+        checkToken++
+        isChecking = false
+        val token = ++downloadToken
+        downloadJob = scope.launch {
+            downloadPercent = 0
+            statusText = "Downloading ${targetRel.tagName}..."
+            try {
+                val res = AppUpdater.downloadApk(appContext, targetRel) { pct ->
+                    if (isActive && downloadToken == token) downloadPercent = pct
+                }
+                if (!isActive || downloadToken != token) return@launch
+                downloadPercent = null
+                res.onSuccess { file ->
+                    val ready = ApkUpdateInstaller.ReadyUpdate(targetRel, file)
+                    availableRelease = targetRel
+                    readyUpdate = ready
+                    statusText = "Update ${targetRel.tagName} ready to install"
+                    showStartupPill = true
+                    installReady(ready, closePromptOnLaunch = closePromptOnLaunch, openPromptOnError = false)
+                }.onFailure { err ->
+                    val msg = formatUpdateInstallError(err.message ?: "Download failed")
+                    errorMessage = msg
+                    statusText = msg
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } finally {
+                if (downloadToken == token) {
+                    downloadPercent = null
+                    downloadJob = null
+                }
+            }
+        }
+    }
+
+    fun installReady(
+        target: ApkUpdateInstaller.ReadyUpdate? = readyUpdate,
+        closePromptOnLaunch: Boolean = false,
+        openPromptOnError: Boolean = false,
+    ) {
+        val ready = target ?: return
+        if (!ready.apkFile.exists()) {
+            readyUpdate = null
+            val msg = "Downloaded APK file not found"
+            errorMessage = msg
+            statusText = msg
+            if (openPromptOnError) showPrompt = true
+            return
+        }
+        when (val launched = ApkUpdateInstaller.launchInstaller(appContext, ready.apkFile)) {
+            ApkUpdateInstaller.InstallResult.Launched -> {
+                needsUnknownSourcesPermission = false
+                errorMessage = null
+                statusText = "Installer launched for ${ready.release.tagName}"
+                showStartupPill = false
+                if (closePromptOnLaunch) showPrompt = false
+            }
+            ApkUpdateInstaller.InstallResult.NeedsUnknownSourcesPermission -> {
+                needsUnknownSourcesPermission = true
+                errorMessage = UNKNOWN_SOURCES_ERROR
+                statusText = UNKNOWN_SOURCES_ERROR
+                if (openPromptOnError) showPrompt = true
+            }
+            is ApkUpdateInstaller.InstallResult.Error -> {
+                needsUnknownSourcesPermission = false
+                val msg = formatUpdateInstallError(launched.message)
+                errorMessage = msg
+                statusText = msg
+                if (openPromptOnError) showPrompt = true
+            }
+        }
+    }
+
+    private fun formatUpdateInstallError(raw: String): String {
+        val looksLikeSigningMismatch =
+            raw.contains("sign", ignoreCase = true) ||
+                raw.contains("cert", ignoreCase = true) ||
+                raw.contains("incompatible", ignoreCase = true) ||
+                raw.contains("conflict", ignoreCase = true)
+        return if (looksLikeSigningMismatch) {
+            if (BuildConfig.DEBUG) {
+                "Installed app uses a different signing key (debug vs release). Reinstall matching release APK."
+            } else {
+                "APK signing certificate does not match the installed app. Uninstall and reinstall if switching between debug, release, or CI builds."
+            }
+        } else {
+            raw
+        }
+    }
+
+    companion object {
+        private const val UNKNOWN_SOURCES_ERROR =
+            "Allow 'Install unknown apps' in Android Settings, then retry."
+    }
+}
+
+/**
  * Shared Compose shell hosting auth gate, adaptive theming, top navigation,
- * Cinema/Dashboard/Settings screens, OTA update prompt, and Media3 player overlay.
+ * Cinema/Settings screens, OTA update prompt, and built-in TV player overlay.
  */
 @Composable
 fun TvAppShell(
@@ -140,40 +400,16 @@ fun TvAppShell(
     val context = LocalContext.current
     val updateScope = rememberCoroutineScope()
     val creds = TgPowerApp.instance.credentialStore
-    var availableRelease by remember { mutableStateOf<AppUpdater.ReleaseInfo?>(null) }
-    var readyUpdate by remember { mutableStateOf<ApkUpdateInstaller.ReadyUpdate?>(null) }
-    var showUpdatePrompt by remember { mutableStateOf(false) }
-    var showStartupUpdatePill by remember { mutableStateOf(false) }
-    var updateDownloadPct by remember { mutableStateOf<Int?>(null) }
-    var updateError by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(Unit) {
-        val autoEnabled = !BuildConfig.DEBUG && creds.autoUpdateEnabled && AppUpdater.isAutoCheckEnabled(context)
-        if (autoEnabled) {
-            val (res, ready) = ApkUpdateInstaller.checkAndMaybeDownload(
-                context = context,
-                autoDownload = true,
-                onProgress = { pct -> updateDownloadPct = pct },
-            )
-            updateDownloadPct = null
-            if (res is AppUpdater.UpdateCheckResult.UpdateAvailable) {
-                availableRelease = res.release
-                readyUpdate = ready
-                showStartupUpdatePill = true
-            }
-        }
+    val updateController = remember(context, updateScope) {
+        TvAppUpdateController(context, updateScope)
     }
 
-    fun formatUpdateInstallError(raw: String): String {
-        val looksLikeSigningMismatch =
-            raw.contains("sign", ignoreCase = true) ||
-                raw.contains("cert", ignoreCase = true) ||
-                raw.contains("incompatible", ignoreCase = true) ||
-                raw.contains("conflict", ignoreCase = true)
-        return if (BuildConfig.DEBUG && looksLikeSigningMismatch) {
-            "Installed app uses a different signing key (debug vs release). Reinstall matching release APK."
-        } else {
-            raw
+    LaunchedEffect(Unit) {
+        if (!BuildConfig.DEBUG && updateController.autoUpdateEnabled) {
+            updateController.checkForUpdates(
+                autoDownload = true,
+                showPillOnFound = true,
+            )
         }
     }
 
@@ -218,75 +454,17 @@ fun TvAppShell(
         }
     }
 
-    var activeTab by rememberSaveable { mutableStateOf(TvNavTab.CINEMA) }
+    var activeTab by rememberSaveable {
+        mutableStateOf(
+            runCatching {
+                TvNavTab.valueOf(uiPrefs.getString("active_tab", TvNavTab.CINEMA.name) ?: TvNavTab.CINEMA.name)
+            }.getOrDefault(TvNavTab.CINEMA),
+        )
+    }
     var playerRequest by rememberSaveable(stateSaver = TvPlayerRequestSaver) {
         mutableStateOf<TvPlayerRequest?>(null)
     }
-    var pendingMpvRequest by rememberSaveable(stateSaver = TvPlayerRequestSaver) {
-        mutableStateOf<TvPlayerRequest?>(null)
-    }
     var needsStreamRefresh by remember { mutableStateOf(playerRequest != null) }
-
-    val mpvNovaLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        val pending = pendingMpvRequest
-        pendingMpvRequest = null
-        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
-            val data = result.data!!
-            val finalPosMs = data.getLongExtra(MpvNovaPlayerActivity.EXTRA_FINAL_POS_MS, 0L)
-            val durationMs = data.getLongExtra(MpvNovaPlayerActivity.EXTRA_DURATION_MS, 0L)
-            val mediaId = data.getStringExtra(MpvNovaPlayerActivity.EXTRA_MEDIA_ID).orEmpty()
-            val parts = mediaId.split("_")
-            val chatId = pending?.chatId ?: parts.getOrNull(0)?.toLongOrNull() ?: 0L
-            val msgId = pending?.messageId ?: parts.getOrNull(1)?.toLongOrNull() ?: 0L
-            if (chatId != 0L && msgId != 0L) {
-                updateScope.launch(Dispatchers.IO) {
-                    val db = TgPowerApp.instance.localDb
-                    val effectiveDurMs = durationMs.coerceAtLeast((pending?.durationSec ?: 0) * 1000L)
-                    val title = pending?.title.orEmpty().ifBlank { "Video #$msgId" }
-                    val completed = effectiveDurMs > 10_000L && finalPosMs >= (effectiveDurMs * 90L) / 100L
-                    if (completed) {
-                        db.deleteContinueWatching(chatId, msgId)
-                        db.markPlaybackCompleted(
-                            chatId = chatId,
-                            messageId = msgId,
-                            title = title,
-                            filename = title,
-                        )
-                    } else if (finalPosMs < 2_000L) {
-                        db.deleteContinueWatching(chatId, msgId)
-                    } else {
-                        db.upsertContinueWatching(
-                            chatId = chatId,
-                            messageId = msgId,
-                            title = title,
-                            filename = title,
-                            positionMs = finalPosMs,
-                            durationMs = effectiveDurMs,
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    fun launchMpvNova(req: TvPlayerRequest, forceEngine: String = CredentialStore.TV_ENGINE_LIBMPV) {
-        pendingMpvRequest = req
-        val authToken = if (StreamAuthHeaders.isLocalCoreUrl(req.streamUrl)) RustCoreBridge.authToken else null
-        val intent = MpvNovaPlayerActivity.createIntent(
-            context = context,
-            mediaUrl = req.streamUrl,
-            title = req.title,
-            mediaId = "${req.chatId}_${req.messageId}",
-            startPosMs = req.resumePositionMs,
-            authToken = authToken,
-            forceEngine = forceEngine,
-        ).apply {
-            req.mimeType?.trim()?.takeIf { it.isNotEmpty() }?.let { putExtra("extra_mime_type", it) }
-        }
-        mpvNovaLauncher.launch(intent)
-    }
 
     fun playOrFallbackToMedia3(msg: CoreMessage, streamUrl: String, resumePositionMs: Long = 0L) {
         val title = msg.media?.filename?.takeIf { it.isNotBlank() }
@@ -301,8 +479,12 @@ fun TvAppShell(
             fileSize = msg.media?.sizeBytes ?: 0L,
             mimeType = msg.media?.mimeType,
         )
-        val hasExternal = ExternalPlayerLauncher.findPreferredMpvPackage(context) != null ||
-            ExternalPlayerLauncher.getInstalledPlayers(context).any { it.packageName == "org.videolan.vlc" }
+        val installedPackages = ExternalPlayerLauncher.getInstalledPlayers(context)
+            .mapNotNull { it.packageName }
+            .toSet()
+        val preferredPkg = creds.preferredPlayerPackage
+        val hasExternal = (!preferredPkg.isNullOrBlank() && preferredPkg in installedPackages) ||
+            installedPackages.isNotEmpty()
         if (!hasExternal) {
             Toast.makeText(context, "No external player installed; opening built-in player", Toast.LENGTH_SHORT).show()
             playerRequest = req
@@ -312,34 +494,32 @@ fun TvAppShell(
     }
 
     fun playByEnginePreference(req: TvPlayerRequest) {
-        when (creds.tvPlayerEngine) {
-            CredentialStore.TV_ENGINE_EXTERNAL -> {
-                val fakeMsg = CoreMessage(
-                    chatId = req.chatId,
-                    messageId = req.messageId,
-                    senderName = "",
-                    text = req.title,
-                    date = 0L,
-                    links = emptyList(),
-                    media = CoreMedia(
-                        kind = "video",
-                        filename = req.title,
-                        mimeType = req.mimeType ?: "video/mp4",
-                        sizeBytes = req.fileSize,
-                        durationSecs = req.durationSec,
-                        width = 0,
-                        height = 0,
-                        dcId = 0,
-                        docId = 0L,
-                        accessHash = 0L,
-                        fileRefB64 = "",
-                        hasThumb = false,
-                    ),
-                )
-                playOrFallbackToMedia3(fakeMsg, req.streamUrl, req.resumePositionMs)
-            }
-            // Stable built-in old player (TvPlayerScreen) for all built-in playback.
-            else -> playerRequest = req
+        if (creds.tvPlayerEngine == CredentialStore.TV_ENGINE_EXTERNAL) {
+            val fakeMsg = CoreMessage(
+                chatId = req.chatId,
+                messageId = req.messageId,
+                senderName = "",
+                text = req.title,
+                date = 0L,
+                links = emptyList(),
+                media = CoreMedia(
+                    kind = "video",
+                    filename = req.title,
+                    mimeType = req.mimeType ?: "video/mp4",
+                    sizeBytes = req.fileSize,
+                    durationSecs = req.durationSec,
+                    width = 0,
+                    height = 0,
+                    dcId = 0,
+                    docId = 0L,
+                    accessHash = 0L,
+                    fileRefB64 = "",
+                    hasThumb = false,
+                ),
+            )
+            playOrFallbackToMedia3(fakeMsg, req.streamUrl, req.resumePositionMs)
+        } else {
+            playerRequest = req
         }
     }
 
@@ -375,7 +555,7 @@ fun TvAppShell(
                     LocalTvLastFocus provides lastFocusHolder,
                     LocalTvBackHandler provides { enabled, onBack ->
                         BackHandler(
-                            enabled = enabled && activePlayer == null && !showUpdatePrompt,
+                            enabled = enabled && activePlayer == null && !updateController.showPrompt,
                             onBack = {
                                 if (BuildConfig.DEBUG) {
                                     Log.d("TvFocusTrace", "local_back_invoked tab=$activeTab")
@@ -432,10 +612,6 @@ fun TvAppShell(
                                 val userLabel = slot0?.username?.let { "@$it" }
                                     ?: slot0?.name?.takeIf { it.isNotBlank() }
                                     ?: "Authorized"
-                                val userStatus = when (activeTab) {
-                                    TvNavTab.CINEMA -> "Video library"
-                                    TvNavTab.SETTINGS -> "TV preferences"
-                                }
                                 var accountAvatarBitmap by remember(slot0?.userId) {
                                     mutableStateOf<ImageBitmap?>(null)
                                 }
@@ -466,7 +642,7 @@ fun TvAppShell(
                                     val returningFromSettings =
                                         previousActiveTab != TvNavTab.CINEMA && activeTab == TvNavTab.CINEMA
                                     previousActiveTab = activeTab
-                                    if (returningFromSettings && activePlayer == null && !showUpdatePrompt) {
+                                    if (returningFromSettings && activePlayer == null && !updateController.showPrompt) {
                                         withFrameNanos { }
                                         val ok = requestFocusWithRetry(activeHeaderFocus)
                                         if (BuildConfig.DEBUG) {
@@ -479,6 +655,7 @@ fun TvAppShell(
                                     val observer = LifecycleEventObserver { _, event ->
                                         if (event == Lifecycle.Event.ON_RESUME) {
                                             resumeTick++
+                                            updateController.clearPermissionErrorIfGranted()
                                         }
                                     }
                                     lifecycleOwner.lifecycle.addObserver(observer)
@@ -504,7 +681,7 @@ fun TvAppShell(
 
                                 DisposableEffect(Unit) {
                                     onRegisterDpadFocusRecovery {
-                                        if (activePlayer == null && !showUpdatePrompt && !shellHasFocus) {
+                                        if (activePlayer == null && !updateController.showPrompt && !shellHasFocus) {
                                             recoverFocus()
                                         } else {
                                             false
@@ -513,9 +690,9 @@ fun TvAppShell(
                                     onDispose { onRegisterDpadFocusRecovery(null) }
                                 }
 
-                                LaunchedEffect(activeTab, activePlayer == null, showUpdatePrompt, isWindowFocused, shellHasFocus, resumeTick) {
+                                LaunchedEffect(activeTab, activePlayer == null, updateController.showPrompt, isWindowFocused, shellHasFocus, resumeTick) {
                                     // never leave tv with zero focused nodes after overlays or external intents close
-                                    if (activePlayer == null && !showUpdatePrompt && isWindowFocused && !shellHasFocus) {
+                                    if (activePlayer == null && !updateController.showPrompt && isWindowFocused && !shellHasFocus) {
                                         withFrameNanos { }
                                         delay(300L)
                                         if (!shellHasFocus) {
@@ -534,7 +711,7 @@ fun TvAppShell(
                                         .background(p.bgRoot)
                                         .onPreviewKeyEvent { ev ->
                                             if (ev.type == KeyEventType.KeyDown && !shellHasFocus &&
-                                                activePlayer == null && !showUpdatePrompt &&
+                                                activePlayer == null && !updateController.showPrompt &&
                                                 (ev.key == Key.DirectionUp || ev.key == Key.DirectionDown ||
                                                     ev.key == Key.DirectionLeft || ev.key == Key.DirectionRight)
                                             ) {
@@ -544,7 +721,7 @@ fun TvAppShell(
                                                 false
                                             }
                                         }
-                                        .focusProperties { canFocus = activePlayer == null && !showUpdatePrompt },
+                                        .focusProperties { canFocus = activePlayer == null && !updateController.showPrompt },
                                 ) {
                                     TvTopHeader(
                                         activeTab = activeTab,
@@ -553,7 +730,6 @@ fun TvAppShell(
                                             uiPrefs.edit().putString("active_tab", it.name).apply()
                                         },
                                         userLabel = userLabel,
-                                        userStatus = userStatus,
                                         activeTabFocusRequester = activeHeaderFocus,
                                         accountBadge = TvAccountBadge(
                                             name = userLabel,
@@ -561,13 +737,13 @@ fun TvAppShell(
                                         ),
                                         accountAvatarBitmap = accountAvatarBitmap,
                                         updateBadgeLabel = when {
-                                            updateDownloadPct != null -> "Downloading ${updateDownloadPct}%"
-                                            readyUpdate?.apkFile?.exists() == true -> "Install update"
-                                            availableRelease != null -> "Update ${availableRelease!!.tagName}"
+                                            updateController.downloadPercent != null -> "Downloading ${updateController.downloadPercent}%"
+                                            updateController.isReadyToInstall -> "Install update"
+                                            updateController.availableRelease != null -> "Update ${updateController.availableRelease!!.tagName}"
                                             else -> null
                                         },
-                                        updateVersion = availableRelease?.tagName,
-                                        updateReadyToInstall = readyUpdate?.apkFile?.exists() == true,
+                                        updateVersion = updateController.availableRelease?.tagName,
+                                        updateReadyToInstall = updateController.isReadyToInstall,
                                         onDownFromHeader = {
                                             val handler = onDownToContent
                                             if (handler != null) {
@@ -579,25 +755,7 @@ fun TvAppShell(
                                             }
                                         },
                                         onClickUpdateBadge = {
-                                            val ready = readyUpdate
-                                            if (ready != null && ready.apkFile.exists()) {
-                                                when (val launched = ApkUpdateInstaller.launchInstaller(context, ready.apkFile)) {
-                                                    ApkUpdateInstaller.InstallResult.Launched -> {
-                                                        showStartupUpdatePill = false
-                                                    }
-                                                    ApkUpdateInstaller.InstallResult.NeedsUnknownSourcesPermission -> {
-                                                        updateError = "Allow 'Install unknown apps' in Android Settings, then retry."
-                                                        showUpdatePrompt = true
-                                                    }
-                                                    is ApkUpdateInstaller.InstallResult.Error -> {
-                                                        updateError = formatUpdateInstallError(launched.message)
-                                                        showUpdatePrompt = true
-                                                    }
-                                                }
-                                            } else {
-                                                updateError = null
-                                                showUpdatePrompt = true
-                                            }
+                                            updateController.openPromptOrInstall()
                                         },
                                     )
 
@@ -608,10 +766,10 @@ fun TvAppShell(
                                                 .fillMaxSize()
                                                 .zIndex(if (isCinemaActive) 1f else 0f)
                                                 .alpha(if (isCinemaActive) 1f else 0f)
-                                                .focusProperties { canFocus = isCinemaActive && activePlayer == null && !showUpdatePrompt },
+                                                .focusProperties { canFocus = isCinemaActive && activePlayer == null && !updateController.showPrompt },
                                         ) {
                                             TvCinemaScreen(
-                                                isVisible = isCinemaActive && activePlayer == null && !showUpdatePrompt,
+                                                isVisible = isCinemaActive && activePlayer == null && !updateController.showPrompt,
                                                 onPlayMedia3 = { playByEnginePreference(it) },
                                                 onPlayExternalVlc = { msg, url, resumeMs ->
                                                     playOrFallbackToMedia3(msg, url, resumeMs)
@@ -636,6 +794,7 @@ fun TvAppShell(
                                                         creds.suiteTheme = mode.key
                                                     },
                                                     sessionVm = sessionVm,
+                                                    updateController = updateController,
                                                     autoTimeTheme = autoTimeTheme,
                                                     dayTheme = dayTheme,
                                                     nightTheme = nightTheme,
@@ -695,15 +854,15 @@ fun TvAppShell(
                             }
                         }
 
-                        val startupRel = availableRelease
-                        val isReady = readyUpdate?.apkFile?.exists() == true
+                        val startupRel = updateController.availableRelease
+                        val isReady = updateController.isReadyToInstall
                         AnimatedVisibility(
                             visible = gateState is GateState.Ready &&
-                                showStartupUpdatePill &&
+                                updateController.showStartupPill &&
                                 startupRel != null &&
                                 activePlayer == null &&
-                                !showUpdatePrompt &&
-                                (isReady || updateDownloadPct == null),
+                                !updateController.showPrompt &&
+                                (isReady || updateController.downloadPercent == null),
                             enter = fadeIn() + slideInVertically { it / 2 },
                             exit = fadeOut() + slideOutVertically { it / 2 },
                             modifier = Modifier
@@ -727,96 +886,38 @@ fun TvAppShell(
                                         isReady = isReady,
                                         compact = false,
                                         onClick = {
-                                            val ready = readyUpdate
-                                            if (ready != null && ready.apkFile.exists()) {
-                                                when (val launched = ApkUpdateInstaller.launchInstaller(context, ready.apkFile)) {
-                                                    ApkUpdateInstaller.InstallResult.Launched -> {
-                                                        showStartupUpdatePill = false
-                                                    }
-                                                    ApkUpdateInstaller.InstallResult.NeedsUnknownSourcesPermission -> {
-                                                        updateError = "Allow 'Install unknown apps' in Android Settings, then retry."
-                                                        showUpdatePrompt = true
-                                                    }
-                                                    is ApkUpdateInstaller.InstallResult.Error -> {
-                                                        updateError = formatUpdateInstallError(launched.message)
-                                                        showUpdatePrompt = true
-                                                    }
-                                                }
-                                            } else {
-                                                updateError = null
-                                                showUpdatePrompt = true
-                                            }
+                                            updateController.openPromptOrInstall()
                                         },
                                     )
                                     TvIconButton(
                                         icon = Icons.Rounded.Close,
                                         contentDescription = "Dismiss update prompt",
                                         compact = true,
-                                        onClick = { showStartupUpdatePill = false },
+                                        onClick = { updateController.dismissStartupPill() },
                                     )
                                 }
                             }
                         }
 
-                        if (showUpdatePrompt && availableRelease != null) {
-                            val rel = availableRelease!!
+                        if (updateController.showPrompt && updateController.availableRelease != null) {
+                            val rel = updateController.availableRelease!!
                             TvUpdatePromptDialog(
                                 versionTag = rel.tagName,
                                 releaseNotes = rel.releaseNotes,
-                                downloadPercent = updateDownloadPct,
-                                errorMessage = updateError,
+                                downloadPercent = updateController.downloadPercent,
+                                errorMessage = updateController.errorMessage,
+                                isReady = isReady,
                                 onDownloadAndInstall = {
-                                    updateError = null
-                                    val cached = readyUpdate
-                                    if (cached != null && cached.apkFile.exists()) {
-                                        when (val launched = ApkUpdateInstaller.launchInstaller(context, cached.apkFile)) {
-                                            ApkUpdateInstaller.InstallResult.Launched -> {
-                                                showUpdatePrompt = false
-                                                showStartupUpdatePill = false
-                                            }
-                                            ApkUpdateInstaller.InstallResult.NeedsUnknownSourcesPermission -> {
-                                                updateError = "Allow 'Install unknown apps' in Android Settings, then retry."
-                                            }
-                                            is ApkUpdateInstaller.InstallResult.Error -> {
-                                                updateError = formatUpdateInstallError(launched.message)
-                                            }
-                                        }
-                                        return@TvUpdatePromptDialog
-                                    }
-                                    updateScope.launch {
-                                        updateDownloadPct = 0
-                                        val res = AppUpdater.downloadApk(context, rel) { pct ->
-                                            updateDownloadPct = pct
-                                        }
-                                        updateDownloadPct = null
-                                        res.onSuccess { file ->
-                                            val ready = ApkUpdateInstaller.ReadyUpdate(rel, file)
-                                            readyUpdate = ready
-                                            when (val launched = ApkUpdateInstaller.launchInstaller(context, file)) {
-                                                ApkUpdateInstaller.InstallResult.Launched -> {
-                                                    showUpdatePrompt = false
-                                                    showStartupUpdatePill = false
-                                                }
-                                                ApkUpdateInstaller.InstallResult.NeedsUnknownSourcesPermission -> {
-                                                    updateError = "Allow 'Install unknown apps' in Android Settings, then retry."
-                                                }
-                                                is ApkUpdateInstaller.InstallResult.Error -> {
-                                                    updateError = formatUpdateInstallError(launched.message)
-                                                }
-                                            }
-                                        }.onFailure { err ->
-                                            updateError = err.message ?: "Download failed"
-                                        }
-                                    }
+                                    updateController.downloadAndInstall(closePromptOnLaunch = true)
                                 },
-                                onDismiss = { showUpdatePrompt = false },
+                                onDismiss = { updateController.dismissPrompt() },
                             )
                         }
                     }
                 }
             }
 
-            BackHandler(enabled = gateState is GateState.Ready && activePlayer == null && !showUpdatePrompt && activeTab != TvNavTab.CINEMA) {
+            BackHandler(enabled = gateState is GateState.Ready && activePlayer == null && !updateController.showPrompt && activeTab != TvNavTab.CINEMA) {
                 if (BuildConfig.DEBUG) {
                     Log.d("TvFocusTrace", "tab_back_to_cinema from=$activeTab")
                 }
@@ -832,8 +933,8 @@ fun TvAppShell(
                 renderContent()
             }
 
-            BackHandler(enabled = showUpdatePrompt) {
-                showUpdatePrompt = false
+            BackHandler(enabled = updateController.showPrompt) {
+                updateController.dismissPrompt()
             }
 
             LaunchedEffect(gateState, needsStreamRefresh, activePlayer?.chatId, activePlayer?.messageId) {
@@ -904,7 +1005,7 @@ fun TvAppShell(
                             media = CoreMedia(
                                 kind = "video",
                                 filename = activePlayer.title,
-                                mimeType = activePlayer.mimeType ?: "",
+                                mimeType = activePlayer.mimeType ?: "video/mp4",
                                 sizeBytes = activePlayer.fileSize,
                                 durationSecs = activePlayer.durationSec,
                                 width = 0,

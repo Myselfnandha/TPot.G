@@ -1,9 +1,12 @@
 package com.tgpowersuite.app.core
 
 import android.app.UiModeManager
+import android.content.ClipData
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -13,10 +16,12 @@ import com.tgpowersuite.app.BuildConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
@@ -34,6 +39,14 @@ object AppUpdater {
     private const val UPDATES_DIR = "updates"
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 30_000
+    internal const val CHECKSUM_ASSET_PRIMARY = "SHA256SUMS-android.txt"
+    internal const val CHECKSUM_ASSET_LEGACY = "SHA256SUMS.txt"
+
+    internal data class ReleaseAsset(
+        val name: String,
+        val downloadUrl: String,
+        val sizeBytes: Long = 0L,
+    )
 
     data class ApkAsset(
         val name: String,
@@ -107,133 +120,216 @@ object AppUpdater {
     suspend fun checkForUpdates(context: Context): UpdateCheckResult = withContext(Dispatchers.IO) {
         val isTv = isTvDevice(context)
         val flavor = if (isTv) "tv" else "phone"
+        val supportedAbis = Build.SUPPORTED_ABIS?.toList().orEmpty()
         val includeMinor = isMinorUpdatesEnabled(context)
         val includeBeta = false
         val localVersion = normalizeVersion(BuildConfig.VERSION_NAME)
-        val apiUrl = RELEASES_LATEST_URL
 
         runCatching {
-            val conn = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                setRequestProperty("Accept", "application/vnd.github+json")
-                setRequestProperty("User-Agent", "TGPowerSuite-Android/${BuildConfig.VERSION_NAME}")
+            val (latestCode, latestBody) = fetchGitHubApi(RELEASES_LATEST_URL)
+            if (latestCode !in 200..299) {
+                return@withContext UpdateCheckResult.Error(formatHttpError(latestCode, latestBody))
             }
 
-            try {
-                val code = conn.responseCode
-                if (code !in 200..299) {
-                    val errText = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
-                    return@withContext UpdateCheckResult.Error(
-                        "GitHub API HTTP $code${if (errText.isNotBlank()) ": ${errText.take(120)}" else ""}",
-                    )
-                }
-
-                val body = conn.inputStream.bufferedReader().use { it.readText() }
-                val candidates = mutableListOf<JSONObject>()
-                if (includeBeta) {
-                    val arr = org.json.JSONArray(body)
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.optJSONObject(i) ?: continue
-                        if (!obj.optBoolean("draft", false)) candidates.add(obj)
-                    }
-                } else {
-                    val obj = JSONObject(body)
-                    if (!obj.optBoolean("draft", false)) candidates.add(obj)
-                }
-
-                if (candidates.isEmpty()) {
-                    return@withContext UpdateCheckResult.Error("No published GitHub release found")
-                }
-
-                var bestObservedTag: String? = null
-                var bestObservedVer: String? = null
-                var bestEligibleRelease: ReleaseInfo? = null
-                var bestEligibleMissingAssetTag: String? = null
-
-                for (json in candidates) {
-                    val tagName = json.optString("tag_name", "").trim()
-                    if (tagName.isEmpty()) continue
-                    val remoteVersion = normalizeVersion(tagName)
-                    val isPrerelease = json.optBoolean("prerelease", false)
-
-                    if (bestObservedVer == null || compareSemver(remoteVersion, bestObservedVer) > 0) {
-                        bestObservedVer = remoteVersion
-                        bestObservedTag = tagName
-                    }
-
-                    if (!isReleaseEligible(remoteVersion, localVersion, isPrerelease, includeMinor, includeBeta)) {
-                        continue
-                    }
-
-                    if (bestEligibleRelease != null && compareSemver(remoteVersion, bestEligibleRelease.versionName) <= 0) {
-                        continue
-                    }
-
-                    val assets = json.optJSONArray("assets")
-                    val apkCandidates = mutableListOf<ApkAsset>()
-                    var sha256SumsUrl: String? = null
-                    if (assets != null) {
-                        for (i in 0 until assets.length()) {
-                            val asset = assets.optJSONObject(i) ?: continue
-                            val name = asset.optString("name", "").trim()
-                            val url = asset.optString("browser_download_url", "").trim()
-                            if (name.equals("SHA256SUMS.txt", ignoreCase = true)) {
-                                sha256SumsUrl = url.ifEmpty { null }
-                            } else if (name.endsWith(".apk", ignoreCase = true) && url.isNotEmpty()) {
-                                apkCandidates.add(
-                                    ApkAsset(
-                                        name = name,
-                                        downloadUrl = url,
-                                        sizeBytes = asset.optLong("size", 0L),
-                                    ),
-                                )
-                            }
-                        }
-                    }
-
-                    val matchedAsset = selectBestApkAsset(
-                        assets = apkCandidates,
-                        flavor = flavor,
-                        supportedAbis = Build.SUPPORTED_ABIS?.toList().orEmpty(),
-                    )
-                    if (matchedAsset == null) {
-                        if (bestEligibleMissingAssetTag == null) bestEligibleMissingAssetTag = tagName
-                        continue
-                    }
-
-                    bestEligibleRelease = ReleaseInfo(
-                        tagName = tagName,
-                        versionName = remoteVersion,
-                        assetName = matchedAsset.name,
-                        downloadUrl = matchedAsset.downloadUrl,
-                        assetSizeBytes = matchedAsset.sizeBytes,
-                        releaseNotes = json.optString("body", ""),
-                        sha256SumsUrl = sha256SumsUrl,
-                    )
-                }
-
-                if (bestEligibleRelease != null) {
-                    return@withContext UpdateCheckResult.UpdateAvailable(bestEligibleRelease)
-                }
-                if (bestEligibleMissingAssetTag != null) {
-                    return@withContext UpdateCheckResult.Error(
-                        "Update $bestEligibleMissingAssetTag available, but no ${if (isTv) "TV" else "Phone"} APK asset found.",
-                    )
-                }
-                UpdateCheckResult.UpToDate(
-                    currentVersion = BuildConfig.VERSION_NAME,
-                    latestTag = bestObservedTag,
+            val latestJson = JSONObject(latestBody)
+            if (!shouldFallbackToReleaseList(latestJson, flavor, supportedAbis, includeBeta)) {
+                return@withContext evaluateReleaseCandidates(
+                    candidates = listOf(latestJson),
+                    localVersion = localVersion,
+                    flavor = flavor,
+                    isTv = isTv,
+                    supportedAbis = supportedAbis,
+                    includeMinor = includeMinor,
+                    includeBeta = includeBeta,
+                    currentVersionName = BuildConfig.VERSION_NAME,
                 )
-            } finally {
-                conn.disconnect()
             }
+
+            val (listCode, listBody) = fetchGitHubApi(RELEASES_LIST_URL)
+            if (listCode !in 200..299) {
+                return@withContext UpdateCheckResult.Error(formatHttpError(listCode, listBody))
+            }
+
+            val arr = JSONArray(listBody)
+            val candidates = mutableListOf<JSONObject>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                if (!obj.optBoolean("draft", false)) candidates.add(obj)
+            }
+            if (candidates.isEmpty()) {
+                return@withContext UpdateCheckResult.Error("No published GitHub release found")
+            }
+
+            evaluateReleaseCandidates(
+                candidates = candidates,
+                localVersion = localVersion,
+                flavor = flavor,
+                isTv = isTv,
+                supportedAbis = supportedAbis,
+                includeMinor = includeMinor,
+                includeBeta = includeBeta,
+                currentVersionName = BuildConfig.VERSION_NAME,
+            )
         }.onFailure { err ->
             if (err is CancellationException) throw err
         }.getOrElse { err ->
             UpdateCheckResult.Error(err.message ?: "Failed to check for updates")
         }
+    }
+
+    private fun fetchGitHubApi(url: String): Pair<Int, String> {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("User-Agent", "TGPowerSuite-Android/${BuildConfig.VERSION_NAME}")
+        }
+        return try {
+            val code = conn.responseCode
+            val text = if (code in 200..299) {
+                conn.inputStream.bufferedReader().use { it.readText() }
+            } else {
+                conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            }
+            code to text
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun formatHttpError(code: Int, errText: String): String {
+        return "GitHub API HTTP $code${if (errText.isNotBlank()) ": ${errText.take(120)}" else ""}"
+    }
+
+    private fun parseReleaseAssets(json: JSONObject): List<ReleaseAsset> {
+        val assets = json.optJSONArray("assets") ?: return emptyList()
+        val parsed = mutableListOf<ReleaseAsset>()
+        for (i in 0 until assets.length()) {
+            val asset = assets.optJSONObject(i) ?: continue
+            val name = asset.optString("name", "").trim()
+            val url = asset.optString("browser_download_url", "").trim()
+            if (name.isEmpty() || url.isEmpty()) continue
+            parsed.add(
+                ReleaseAsset(
+                    name = name,
+                    downloadUrl = url,
+                    sizeBytes = asset.optLong("size", 0L),
+                ),
+            )
+        }
+        return parsed
+    }
+
+    internal fun shouldFallbackToReleaseList(
+        latest: JSONObject,
+        flavor: String,
+        supportedAbis: List<String>,
+        includeBeta: Boolean,
+    ): Boolean {
+        if (latest.optBoolean("draft", false)) return true
+        if (latest.optBoolean("prerelease", false) && !includeBeta) return true
+        val apkCandidates = parseReleaseAssets(latest)
+            .filter { it.name.endsWith(".apk", ignoreCase = true) }
+            .map { ApkAsset(name = it.name, downloadUrl = it.downloadUrl, sizeBytes = it.sizeBytes) }
+        return selectBestApkAsset(apkCandidates, flavor, supportedAbis) == null
+    }
+
+    internal fun evaluateReleaseCandidates(
+        candidates: List<JSONObject>,
+        localVersion: String,
+        flavor: String,
+        isTv: Boolean,
+        supportedAbis: List<String>,
+        includeMinor: Boolean,
+        includeBeta: Boolean,
+        currentVersionName: String,
+    ): UpdateCheckResult {
+        var bestObservedTag: String? = null
+        var bestObservedVer: String? = null
+        var bestAndroidObservedTag: String? = null
+        var bestAndroidObservedVer: String? = null
+        var bestEligibleRelease: ReleaseInfo? = null
+        var bestEligibleMissingAssetTag: String? = null
+        var bestEligibleMissingAssetVer: String? = null
+        var hasPublishedCandidate = false
+
+        for (json in candidates) {
+            if (json.optBoolean("draft", false)) continue
+            val tagName = json.optString("tag_name", "").trim()
+            if (tagName.isEmpty()) continue
+            val isPrerelease = json.optBoolean("prerelease", false)
+            if (isPrerelease && !includeBeta) continue
+            hasPublishedCandidate = true
+
+            val remoteVersion = normalizeVersion(tagName)
+            if (bestObservedVer == null || compareSemver(remoteVersion, bestObservedVer) > 0) {
+                bestObservedVer = remoteVersion
+                bestObservedTag = tagName
+            }
+
+            val releaseAssets = parseReleaseAssets(json)
+            val apkCandidates = releaseAssets
+                .filter { it.name.endsWith(".apk", ignoreCase = true) }
+                .map { ApkAsset(name = it.name, downloadUrl = it.downloadUrl, sizeBytes = it.sizeBytes) }
+            val matchedAsset = selectBestApkAsset(
+                assets = apkCandidates,
+                flavor = flavor,
+                supportedAbis = supportedAbis,
+            )
+            if (matchedAsset != null &&
+                (bestAndroidObservedVer == null || compareSemver(remoteVersion, bestAndroidObservedVer) > 0)
+            ) {
+                bestAndroidObservedVer = remoteVersion
+                bestAndroidObservedTag = tagName
+            }
+
+            if (!isReleaseEligible(remoteVersion, localVersion, isPrerelease, includeMinor, includeBeta)) {
+                continue
+            }
+
+            if (bestEligibleRelease != null && compareSemver(remoteVersion, bestEligibleRelease.versionName) <= 0) {
+                continue
+            }
+
+            if (matchedAsset == null) {
+                // Only surface missing-asset errors for releases that actually ship Android APKs;
+                // desktop-only releases are silently skipped during fallback scanning.
+                if (apkCandidates.isNotEmpty() &&
+                    (bestEligibleMissingAssetVer == null || compareSemver(remoteVersion, bestEligibleMissingAssetVer) > 0)
+                ) {
+                    bestEligibleMissingAssetVer = remoteVersion
+                    bestEligibleMissingAssetTag = tagName
+                }
+                continue
+            }
+
+            bestEligibleRelease = ReleaseInfo(
+                tagName = tagName,
+                versionName = remoteVersion,
+                assetName = matchedAsset.name,
+                downloadUrl = matchedAsset.downloadUrl,
+                assetSizeBytes = matchedAsset.sizeBytes,
+                releaseNotes = json.optString("body", ""),
+                sha256SumsUrl = selectChecksumAsset(releaseAssets)?.downloadUrl,
+            )
+        }
+
+        if (!hasPublishedCandidate) {
+            return UpdateCheckResult.Error("No published GitHub release found")
+        }
+        if (bestEligibleRelease != null) {
+            return UpdateCheckResult.UpdateAvailable(bestEligibleRelease)
+        }
+        if (bestEligibleMissingAssetTag != null) {
+            return UpdateCheckResult.Error(
+                "Update $bestEligibleMissingAssetTag available, but no ${if (isTv) "TV" else "Phone"} APK asset found.",
+            )
+        }
+        return UpdateCheckResult.UpToDate(
+            currentVersion = currentVersionName,
+            latestTag = bestAndroidObservedTag ?: bestObservedTag,
+        )
     }
 
     suspend fun downloadApk(
@@ -246,10 +342,11 @@ object AppUpdater {
             val safeFileName = File(release.assetName).name.ifBlank { "update-${release.versionName}.apk" }
             val targetFile = File(updatesDir, safeFileName)
             val tempFile = File(updatesDir, "$safeFileName.part")
+            val sidecarFile = sha256SidecarFile(targetFile)
 
-            // Clean up stale APKs in cache/updates
+            // drop leftover apks so cache doesn't grow forever
             updatesDir.listFiles()?.forEach { file ->
-                if (file.name != safeFileName && file.name != tempFile.name) {
+                if (file.name != safeFileName && file.name != tempFile.name && file.name != sidecarFile.name) {
                     file.delete()
                 }
             }
@@ -260,34 +357,41 @@ object AppUpdater {
 
             val sumsUrl = release.sha256SumsUrl
             if (sumsUrl.isNullOrBlank()) {
-                throw SecurityException("Missing SHA256SUMS.txt in release; refusing unverified APK update")
+                throw SecurityException(
+                    "Missing checksum file ($CHECKSUM_ASSET_PRIMARY / $CHECKSUM_ASSET_LEGACY) in release; refusing unverified APK update",
+                )
             }
             if (!sumsUrl.startsWith("https://", ignoreCase = true)) {
-                throw SecurityException("Refusing non-HTTPS SHA256SUMS.txt URL")
+                throw SecurityException("Refusing non-HTTPS checksum file URL")
             }
 
             val expectedSha256 = fetchExpectedSha256(sumsUrl, safeFileName)
-                ?: throw SecurityException("SHA-256 entry for $safeFileName not found in SHA256SUMS.txt")
+                ?: throw SecurityException("SHA-256 entry for $safeFileName not found in release checksum file")
 
             if (targetFile.exists() && release.assetSizeBytes > 0L && targetFile.length() == release.assetSizeBytes) {
                 val cachedHash = computeFileSha256(targetFile)
                 if (cachedHash.equals(expectedSha256, ignoreCase = true) &&
                     verifyApkSignatureMatchesInstalled(context, targetFile)
                 ) {
-                    onProgress?.invoke(100)
+                    writeSha256Sidecar(targetFile, cachedHash)
+                    if (onProgress != null) {
+                        withContext(Dispatchers.Main) { onProgress(100) }
+                    }
                     return@runCatching targetFile
                 }
-                targetFile.delete()
+                deleteCachedApkAndSidecar(targetFile)
             }
 
             val conn = openFollowingRedirects(release.downloadUrl)
+            var promoted = false
             try {
                 val code = conn.responseCode
                 if (code !in 200..299) {
                     throw IllegalStateException("Download failed (HTTP $code)")
                 }
 
-                val totalBytes = conn.contentLengthLong.takeIf { it > 0L } ?: release.assetSizeBytes
+                val expectedContentLength = conn.contentLengthLong
+                val totalBytes = expectedContentLength.takeIf { it > 0L } ?: release.assetSizeBytes
                 var downloaded = 0L
                 var lastPct = -1
 
@@ -311,31 +415,68 @@ object AppUpdater {
                     }
                 }
 
+                if (expectedContentLength > 0L && downloaded != expectedContentLength) {
+                    throw IOException("Incomplete APK download ($downloaded of $expectedContentLength bytes)")
+                }
+
                 val actualSha256 = computeFileSha256(tempFile)
                 if (!actualSha256.equals(expectedSha256, ignoreCase = true)) {
-                    tempFile.delete()
                     throw SecurityException("APK SHA-256 verification failed for $safeFileName")
                 }
 
                 if (!verifyApkSignatureMatchesInstalled(context, tempFile)) {
-                    tempFile.delete()
                     throw SecurityException("APK signing certificate does not match the installed app")
                 }
 
-                if (targetFile.exists()) {
-                    targetFile.delete()
-                }
+                deleteCachedApkAndSidecar(targetFile)
                 if (!tempFile.renameTo(targetFile)) {
-                    tempFile.copyTo(targetFile, overwrite = true)
-                    tempFile.delete()
+                    try {
+                        tempFile.copyTo(targetFile, overwrite = true)
+                    } catch (copyErr: Throwable) {
+                        deleteCachedApkAndSidecar(targetFile)
+                        throw copyErr
+                    } finally {
+                        tempFile.delete()
+                    }
                 }
+                promoted = true
+                writeSha256Sidecar(targetFile, actualSha256)
                 targetFile
             } finally {
                 conn.disconnect()
+                if (!promoted) {
+                    tempFile.delete()
+                }
             }
         }.onFailure { err ->
             if (err is CancellationException) throw err
         }
+    }
+
+    internal suspend fun verifyCachedApk(
+        context: Context,
+        release: ReleaseInfo,
+        apkFile: File,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val sumsUrl = release.sha256SumsUrl
+        if (sumsUrl.isNullOrBlank() || !sumsUrl.startsWith("https://", ignoreCase = true)) {
+            return@withContext false
+        }
+        val safeFileName = File(release.assetName).name.ifBlank { "update-${release.versionName}.apk" }
+        val expectedSha256 = runCatching { fetchExpectedSha256(sumsUrl, safeFileName) }
+            .onFailure { if (it is CancellationException) throw it }
+            .getOrNull()
+            ?: return@withContext false
+        val actualSha256 = runCatching { computeFileSha256(apkFile) }.getOrNull()
+            ?: return@withContext false
+        if (!actualSha256.equals(expectedSha256, ignoreCase = true) ||
+            !verifyApkSignatureMatchesInstalled(context, apkFile)
+        ) {
+            deleteCachedApkAndSidecar(apkFile)
+            return@withContext false
+        }
+        writeSha256Sidecar(apkFile, actualSha256)
+        true
     }
 
     fun installApk(context: Context, apkFile: File): InstallLaunchResult {
@@ -343,8 +484,38 @@ object AppUpdater {
             return InstallLaunchResult.Error("Downloaded APK file not found")
         }
 
+        val pm = context.packageManager
+        val archiveInfo = runCatching {
+            pm.getPackageArchiveInfo(apkFile.absolutePath, 0)
+        }.getOrNull() ?: return InstallLaunchResult.Error(
+            "Downloaded APK is corrupted or unreadable",
+        )
+        if (archiveInfo.packageName != context.packageName) {
+            return InstallLaunchResult.Error(
+                "Downloaded APK package (${archiveInfo.packageName}) does not match installed app (${context.packageName})",
+            )
+        }
+        val installedInfo = runCatching {
+            pm.getPackageInfo(context.packageName, 0)
+        }.getOrNull() ?: return InstallLaunchResult.Error(
+            "Unable to read installed app version info",
+        )
+        val archiveVersionCode = getLongVersionCodeCompat(archiveInfo)
+        val installedVersionCode = getLongVersionCodeCompat(installedInfo)
+        if (archiveVersionCode <= installedVersionCode) {
+            return InstallLaunchResult.Error(
+                "Downloaded APK version code ($archiveVersionCode) is not newer than installed version ($installedVersionCode)",
+            )
+        }
+
+        if (!verifyApkSignatureMatchesInstalled(context, apkFile)) {
+            return InstallLaunchResult.Error(
+                "APK signing certificate does not match the installed app",
+            )
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            !context.packageManager.canRequestPackageInstalls()
+            !pm.canRequestPackageInstalls()
         ) {
             val settingsIntent = Intent(
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
@@ -370,12 +541,27 @@ object AppUpdater {
             )
             val installIntent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, "application/vnd.android.package-archive")
+                clipData = ClipData.newRawUri("APK update", uri)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             context.startActivity(installIntent)
             InstallLaunchResult.Launched
         }.getOrElse { err ->
-            InstallLaunchResult.Error(err.message ?: "Unable to launch package installer")
+            val msg = if (err is ActivityNotFoundException) {
+                "No package installer available on this device"
+            } else {
+                err.message ?: "Unable to launch package installer"
+            }
+            InstallLaunchResult.Error(msg)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun getLongVersionCodeCompat(info: PackageInfo): Long {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.longVersionCode
+        } else {
+            info.versionCode.toLong()
         }
     }
 
@@ -383,13 +569,19 @@ object AppUpdater {
         val conn = openFollowingRedirects(sumsUrl)
         return try {
             if (conn.responseCode !in 200..299) {
-                throw IllegalStateException("Failed to fetch SHA256SUMS.txt (HTTP ${conn.responseCode})")
+                throw IllegalStateException("Failed to fetch release checksum file (HTTP ${conn.responseCode})")
             }
             val text = conn.inputStream.bufferedReader().use { it.readText() }
             parseSha256Sums(text, assetName)
         } finally {
             conn.disconnect()
         }
+    }
+
+    internal fun selectChecksumAsset(assets: List<ReleaseAsset>): ReleaseAsset? {
+        val valid = assets.filter { it.downloadUrl.isNotBlank() }
+        return valid.firstOrNull { it.name.trim().equals(CHECKSUM_ASSET_PRIMARY, ignoreCase = true) }
+            ?: valid.firstOrNull { it.name.trim().equals(CHECKSUM_ASSET_LEGACY, ignoreCase = true) }
     }
 
     internal fun selectBestApkAsset(
@@ -407,7 +599,7 @@ object AppUpdater {
         }
         if (apkAssets.isEmpty()) return null
 
-        // Prefer an exact device-ABI APK matching supportedAbis priority order.
+        // match device abi priority before falling back to universal
         for (abi in supportedAbis) {
             val normalizedAbi = abi.trim().lowercase()
             if (normalizedAbi.isEmpty()) continue
@@ -416,13 +608,8 @@ object AppUpdater {
             if (exact != null) return exact
         }
 
-        // Fall back cleanly to the universal APK for the target flavor.
         val universalSuffix = "${expectedToken}universal.apk"
-        val universal = apkAssets.firstOrNull { it.name.trim().lowercase().endsWith(universalSuffix) }
-        if (universal != null) return universal
-
-        // Preserve backward compatibility with any other matching flavor APK name.
-        return apkAssets.firstOrNull()
+        return apkAssets.firstOrNull { it.name.trim().lowercase().endsWith(universalSuffix) }
     }
 
     internal fun parseSha256Sums(content: String, assetName: String): String? {
@@ -433,14 +620,43 @@ object AppUpdater {
             if (parts.size != 2) continue
             val digest = parts[0].trim().lowercase()
             val name = parts[1].trim().removePrefix("*").substringAfterLast('/')
-            if (name == assetName && digest.length == 64 && digest.all { it in '0'..'9' || it in 'a'..'f' }) {
+            if (name == assetName && isValidSha256Hex(digest)) {
                 return digest
             }
         }
         return null
     }
 
-    private fun computeFileSha256(file: File): String {
+    internal fun isValidSha256Hex(value: String): Boolean {
+        return value.length == 64 && value.all { it in '0'..'9' || it in 'a'..'f' }
+    }
+
+    internal fun sha256SidecarFile(apkFile: File): File {
+        return File(apkFile.parentFile, "${apkFile.name}.sha256")
+    }
+
+    internal fun readSha256Sidecar(apkFile: File): String? {
+        val sidecar = sha256SidecarFile(apkFile)
+        if (!sidecar.exists() || !sidecar.isFile) return null
+        val digest = runCatching { sidecar.readText(Charsets.UTF_8).trim().lowercase() }.getOrNull()
+            ?: return null
+        return digest.takeIf { isValidSha256Hex(it) }
+    }
+
+    internal fun writeSha256Sidecar(apkFile: File, sha256Hex: String) {
+        val normalized = sha256Hex.trim().lowercase()
+        if (!isValidSha256Hex(normalized)) return
+        runCatching {
+            sha256SidecarFile(apkFile).writeText(normalized, Charsets.UTF_8)
+        }
+    }
+
+    internal fun deleteCachedApkAndSidecar(apkFile: File) {
+        sha256SidecarFile(apkFile).delete()
+        apkFile.delete()
+    }
+
+    internal fun computeFileSha256(file: File): String {
         val md = MessageDigest.getInstance("SHA-256")
         FileInputStream(file).use { input ->
             val buf = ByteArray(16 * 1024)
@@ -517,7 +733,12 @@ object AppUpdater {
     }
 
     internal fun normalizeVersion(raw: String): String {
-        return raw.trim().removePrefix("v").removePrefix("V")
+        val trimmed = raw.trim()
+        return when {
+            trimmed.startsWith("android-v", ignoreCase = true) -> trimmed.substring("android-v".length)
+            trimmed.startsWith("v", ignoreCase = true) -> trimmed.substring(1)
+            else -> trimmed
+        }
     }
 
     internal fun compareSemver(remote: String, local: String): Int {
@@ -532,7 +753,37 @@ object AppUpdater {
         if (rPre == lPre) return 0
         if (rPre.isEmpty()) return 1
         if (lPre.isEmpty()) return -1
-        return rPre.compareTo(lPre)
+        return comparePrerelease(rPre, lPre)
+    }
+
+    private fun comparePrerelease(remotePre: String, localPre: String): Int {
+        val rIds = remotePre.split('.')
+        val lIds = localPre.split('.')
+        val minLen = minOf(rIds.size, lIds.size)
+        for (i in 0 until minLen) {
+            val rId = rIds[i]
+            val lId = lIds[i]
+            if (rId == lId) continue
+            val rIsNum = rId.isNotEmpty() && rId.all { it in '0'..'9' }
+            val lIsNum = lId.isNotEmpty() && lId.all { it in '0'..'9' }
+            if (rIsNum && lIsNum) {
+                val rNorm = rId.trimStart('0').ifEmpty { "0" }
+                val lNorm = lId.trimStart('0').ifEmpty { "0" }
+                val cmp = if (rNorm.length != lNorm.length) {
+                    rNorm.length.compareTo(lNorm.length)
+                } else {
+                    rNorm.compareTo(lNorm)
+                }
+                if (cmp != 0) return cmp
+            } else if (rIsNum) {
+                return -1
+            } else if (lIsNum) {
+                return 1
+            } else {
+                return rId.compareTo(lId)
+            }
+        }
+        return rIds.size.compareTo(lIds.size)
     }
 
     private fun splitVersion(version: String): Pair<List<Int>, String> {

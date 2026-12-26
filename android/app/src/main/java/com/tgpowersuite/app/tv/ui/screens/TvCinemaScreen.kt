@@ -131,18 +131,11 @@ fun TvCinemaScreen(
     }
     var selectedChatName by remember { mutableStateOf(tvPrefs.getString("selected_chat_name", "Saved Messages") ?: "Saved Messages") }
     var userClearedChat by remember { mutableStateOf(false) }
-    val initialFilter = remember { TvCinemaFilter.ALL }
     val initialSort = remember {
         runCatching { TvCinemaSort.valueOf(tvPrefs.getString("cinema_sort", TvCinemaSort.NEWEST.name)!!) }.getOrDefault(TvCinemaSort.NEWEST)
     }
-    val initialViewMode = remember {
-        runCatching { TvCinemaViewMode.valueOf(tvPrefs.getString("cinema_view_mode", TvCinemaViewMode.COMPACT.name)!!) }.getOrDefault(TvCinemaViewMode.COMPACT)
-    }
     val initialShowDock = remember { tvPrefs.getBoolean("show_chat_dock", true) }
     val initialSearchQuery = remember { tvPrefs.getString("cinema_search", "") ?: "" }
-    val initialSeriesTitle = remember { tvPrefs.getString("selected_series_title", null) }
-    val initialSeasonNum = remember { if (tvPrefs.contains("selected_season_num")) tvPrefs.getInt("selected_season_num", -1).takeIf { it >= 0 } else null }
-    val initialYearLabel = remember { tvPrefs.getString("selected_year_label", null) }
     val initialDockFilter = remember {
         runCatching { DockChatFilter.valueOf(tvPrefs.getString("dock_filter", DockChatFilter.ALL.name)!!) }.getOrDefault(DockChatFilter.ALL)
     }
@@ -156,11 +149,10 @@ fun TvCinemaScreen(
         }.getOrDefault(TvChatCategory.ALL)
     }
     val playbackSummaryText = remember(isVisible, creds.tvPlayerEngine, creds.tvDecoderMode, creds.tvSubtitleSizeSp) {
-        val engineLabel = when (creds.tvPlayerEngine) {
-            "libmpv" -> "mpvNova"
-            "exoplayer" -> "ExoPlayer"
-            "external" -> "External"
-            else -> creds.tvPlayerEngine
+        val engineLabel = if (creds.tvPlayerEngine == CredentialStore.TV_ENGINE_EXTERNAL) {
+            "External"
+        } else {
+            "Built-in"
         }
         "$engineLabel · ${creds.tvDecoderMode.uppercase()} · Subtitles ${creds.tvSubtitleSizeSp}"
     }
@@ -459,8 +451,9 @@ fun TvCinemaScreen(
         }
     }
 
-    fun launchStream(item: TvMediaItem, resumeMs: Long, useVlc: Boolean) {
+    fun launchStream(item: TvMediaItem, resumeMs: Long, forceExternal: Boolean) {
         if (!isVisible || streamJob?.isActive == true) return
+        val useExternalTelemetry = forceExternal || creds.tvPlayerEngine == CredentialStore.TV_ENGINE_EXTERNAL
         val msg = rawMessages.firstOrNull { it.chatId == item.chatId && it.messageId == item.messageId } ?: return
         val media = msg.media ?: return
         com.tgpowersuite.app.core.PrewarmHelper.cancelPending()
@@ -506,7 +499,7 @@ fun TvCinemaScreen(
                     TelemetryClient.track(
                         context = context,
                         event = "stream_error",
-                        player = if (useVlc) "vlc" else "media3",
+                        player = if (useExternalTelemetry) "vlc" else "media3",
                         durationMs = resolveElapsedMs,
                         errorCode = err::class.java.simpleName,
                         meta = streamMeta,
@@ -526,11 +519,11 @@ fun TvCinemaScreen(
                 TelemetryClient.track(
                     context = context,
                     event = "stream_start",
-                    player = if (useVlc) "vlc" else "media3",
+                    player = if (useExternalTelemetry) "vlc" else "media3",
                     durationMs = resolveElapsedMs,
                     meta = streamMeta,
                 )
-                if (useVlc) {
+                if (forceExternal) {
                     val effectiveMsg = if (msg.chatId != 0L) msg else msg.copy(chatId = effectiveChatId)
                     onPlayExternalVlc(effectiveMsg, stream.url, resumeMs)
                 } else {
@@ -643,14 +636,9 @@ fun TvCinemaScreen(
                 .apply()
         },
         selfUserId = TgPowerApp.instance.credentialStore.getAccountMetadata(0)?.userId?.takeIf { it > 0L },
-        initialFilter = initialFilter,
         initialSort = initialSort,
-        initialViewMode = initialViewMode,
         initialShowChatDock = initialShowDock,
         initialSearchQuery = initialSearchQuery,
-        initialSeriesTitle = initialSeriesTitle,
-        initialSeasonNum = initialSeasonNum,
-        initialYearLabel = initialYearLabel,
         initialDockFilter = initialDockFilter,
         initialDockSearch = initialDockSearch,
         initialGridSort = initialGridSort,
@@ -665,22 +653,9 @@ fun TvCinemaScreen(
         playbackSummaryText = playbackSummaryText,
         onFocusHeader = onFocusHeader,
         onRegisterDownFromHeader = onRegisterDownFromHeader,
-        onFilterChange = { tvPrefs.edit().putString("cinema_filter", it.name).apply() },
         onSortChange = { tvPrefs.edit().putString("cinema_sort", it.name).apply() },
-        onViewModeChange = { tvPrefs.edit().putString("cinema_view_mode", it.name).apply() },
         onToggleChatDock = { tvPrefs.edit().putBoolean("show_chat_dock", it).apply() },
         onSearchQueryChange = { tvPrefs.edit().putString("cinema_search", it).apply() },
-        onSeriesSelectionChange = { title, season ->
-            tvPrefs.edit().apply {
-                if (title != null) putString("selected_series_title", title) else remove("selected_series_title")
-                if (season != null) putInt("selected_season_num", season) else remove("selected_season_num")
-            }.apply()
-        },
-        onYearSelectionChange = { year ->
-            tvPrefs.edit().apply {
-                if (year != null) putString("selected_year_label", year) else remove("selected_year_label")
-            }.apply()
-        },
         onDockFilterChange = { tvPrefs.edit().putString("dock_filter", it.name).apply() },
         onDockSearchChange = { tvPrefs.edit().putString("dock_search", it).apply() },
         onRefresh = {
@@ -692,10 +667,9 @@ fun TvCinemaScreen(
             }
         },
         onPlay = { item, resumeMs ->
-            val useExternal = creds.tvPlayerEngine == CredentialStore.TV_ENGINE_EXTERNAL
-            launchStream(item, resumeMs, useVlc = useExternal)
+            launchStream(item, resumeMs, forceExternal = false)
         },
-        onPlayVlc = { item, resumeMs -> launchStream(item, resumeMs, useVlc = true) },
+        onPlayVlc = { item, resumeMs -> launchStream(item, resumeMs, forceExternal = true) },
         thumbProvider = { chatId, messageId ->
             val key = "${chatId}_${messageId}"
             var bmp by remember(key) { mutableStateOf(AndroidTvThumbCache.get(key)) }

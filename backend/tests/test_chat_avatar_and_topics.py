@@ -34,6 +34,7 @@ def _make_real_channel(cid: int, title: str, *, photo_id=None, forum: bool = Fal
     )
 
 
+# bump photo_version only when the avatar actually changes so clients bust cache properly
 @pytest.mark.asyncio
 async def test_fetch_dialogs_sets_photo_version_and_is_forum_and_updates_on_change():
     me = User(id=1001, first_name="Me", username="me_user")
@@ -86,7 +87,6 @@ async def test_fetch_dialogs_sets_photo_version_and_is_forum_and_updates_on_chan
     assert regular_v1.photo_url == "/api/chats/-1001555002002/avatar?v=444555666"
     assert regular_v1.is_forum is False
 
-    # Now photo_id and title change; force_refresh=true must immediately return updated values.
     ch_v2 = _make_real_channel(1555001001, "Renamed Forum", photo_id=999888777, forum=True)
     d1_v2 = SimpleNamespace(
         entity=ch_v2,
@@ -140,7 +140,6 @@ async def test_avatar_cache_busts_on_new_version_and_clears_none_marker(tmp_path
     none_path = tmp_path / "-100999111.none"
     ver_path = tmp_path / "-100999111.jpg.ver"
 
-    # Seed stale negative marker + stale version
     none_path.write_text("none")
     ver_path.write_text("old_ver")
 
@@ -162,13 +161,11 @@ async def test_avatar_cache_busts_on_new_version_and_clears_none_marker(tmp_path
         assert ver_path.read_text().strip() == "new_id"
         assert fake_client.download_profile_photo.await_count == 1
 
-        # Same version hits disk cache without re-downloading.
         resp_hit = await chats_route.get_chat_avatar(chat_id, req, v="new_id", refresh=False)
         assert resp_hit.body == b"JPEG_NEW_BYTES"
         assert resp_hit.headers["cache-control"] == "public, max-age=604800, immutable"
         assert fake_client.download_profile_photo.await_count == 1
 
-        # Different version busts disk cache and updates .ver.
         fake_client.download_profile_photo = AsyncMock(return_value=b"JPEG_V3_BYTES")
         resp_v3 = await chats_route.get_chat_avatar(chat_id, req, v="v3", refresh=False)
         assert resp_v3.body == b"JPEG_V3_BYTES"
@@ -176,12 +173,10 @@ async def test_avatar_cache_busts_on_new_version_and_clears_none_marker(tmp_path
         assert ver_path.read_text().strip() == "v3"
         assert fake_client.download_profile_photo.await_count == 1
 
-        # Unversioned cache hit uses max-age=300.
         resp_unver = await chats_route.get_chat_avatar(chat_id, req, v=None, refresh=False)
         assert resp_unver.body == b"JPEG_V3_BYTES"
         assert resp_unver.headers["cache-control"] == "public, max-age=300"
 
-        # Explicit refresh=true without version busts cache and returns max-age=300.
         fake_client.download_profile_photo = AsyncMock(return_value=b"JPEG_REFRESHED")
         resp_ref = await chats_route.get_chat_avatar(chat_id, req, v=None, refresh=True)
         assert resp_ref.body == b"JPEG_REFRESHED"
@@ -189,6 +184,7 @@ async def test_avatar_cache_busts_on_new_version_and_clears_none_marker(tmp_path
         assert fake_client.download_profile_photo.await_count == 1
 
 
+# non-forum chats and telegram rpc errors should return clean empty/error payloads
 @pytest.mark.asyncio
 async def test_list_chat_topics_forum_non_forum_and_errors():
     req = _make_request()
@@ -244,7 +240,6 @@ async def test_list_chat_topics_forum_non_forum_and_errors():
         },
     ]
 
-    # Non-forum channel returns [] without calling GetForumTopicsRequest.
     non_forum_ent = _make_real_channel(888112, "Plain Channel", forum=False)
     resolved_plain = SimpleNamespace(
         entity=non_forum_ent,
@@ -260,13 +255,11 @@ async def test_list_chat_topics_forum_non_forum_and_errors():
         assert await chats_route.list_chat_topics("-100888112", req) == []
     assert fake_client.await_count == 0
 
-    # Timeout degrades gracefully to [].
     fake_client.side_effect = asyncio.TimeoutError()
     with patch("app.routes.chats._resolve_chat_client", AsyncMock(return_value=fake_client)), \
          patch("app.routes.chats._resolve_chat_target", AsyncMock(return_value=(resolved_forum, "default", "default"))):
         assert await chats_route.list_chat_topics("-100888111", req) == []
 
-    # ChannelForumMissingError degrades gracefully to [].
     class ChannelForumMissingError(Exception):
         pass
 
@@ -322,7 +315,6 @@ async def test_get_chat_messages_supports_topic_id_without_mutating_watermarks()
         assert fake_client.get_messages.call_args.kwargs["reply_to"] == 42
         update_wm_mock.assert_not_awaited()
 
-        # Without topic_id, reply_to is omitted and watermark update behaves as before.
         fake_client.get_messages.reset_mock()
         res_all = await chats_route.get_chat_messages("-100888222", req, limit=20, topic_id=None)
         assert res_all["count"] == 1

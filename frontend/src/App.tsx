@@ -60,11 +60,11 @@ const MainLayout: React.FC = () => {
   const hasWorkspaceAccess = isLocalNoAuth;
 
   useEffect(() => {
+    // prompt login once on fresh local launch or expired session without spamming on re-renders
     if (hasWorkspaceAccess && authStatus && !authStatus.authenticated && !firstLaunchPromptedRef.current) {
       firstLaunchPromptedRef.current = true;
       setAuthModalOpen(true);
     }
-    // Re-open auth modal when backend signals relogin_required (session revoked elsewhere)
     if (!isLocalNoAuth && authStatus && !authStatus.authenticated && authStatus.relogin_required && !reloginPromptedRef.current) {
       reloginPromptedRef.current = true;
       setAuthModalOpen(true);
@@ -72,6 +72,7 @@ const MainLayout: React.FC = () => {
   }, [hasWorkspaceAccess, isLocalNoAuth, authStatus, setAuthModalOpen]);
 
   useEffect(() => {
+    // creep up to 92% so the bar feels alive while waiting for backend boot
     if (!isAuthLoading) return;
     const timer = window.setInterval(() => {
       setBootProgress((prev) => {
@@ -96,7 +97,6 @@ const MainLayout: React.FC = () => {
           setIsDeviceGateOpen(true);
         }
       } catch {
-        // Wait for auth listener if 401
       }
     };
     checkDeviceAuth();

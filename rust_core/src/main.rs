@@ -896,7 +896,19 @@ pub fn build_app_state(auth_token: String) -> Arc<AppState> {
         (p, s, u)
     } else {
         let p = Arc::new(AntiBanPacer::with_capacity(24.0, 48.0, 32.0));
-        let s = Arc::new(StreamEngine::with_limits(Arc::clone(&p), 32, 256, 12));
+        // Desktop Python _SLIDING_STREAM_BUFFER intercepts repeat reads first; keep Rust cache lean
+        // (default 32 x 512 KiB = 16 MiB) to avoid 128 MiB of dead duplicate RAM/swap.
+        let cache_entries = std::env::var("TPOTG_RUST_CACHE_ENTRIES")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .map(|n| n.clamp(8, 512))
+            .unwrap_or(32);
+        let s = Arc::new(StreamEngine::with_limits(
+            Arc::clone(&p),
+            32,
+            cache_entries,
+            12,
+        ));
         let u = Arc::new(UploadEngine::new(Arc::clone(&p), 16));
         (p, s, u)
     };
