@@ -304,8 +304,8 @@ fun TvAppShell(
         val hasExternal = ExternalPlayerLauncher.findPreferredMpvPackage(context) != null ||
             ExternalPlayerLauncher.getInstalledPlayers(context).any { it.packageName == "org.videolan.vlc" }
         if (!hasExternal) {
-            Toast.makeText(context, "No external player installed; opening built-in mpvNova player", Toast.LENGTH_SHORT).show()
-            launchMpvNova(req, forceEngine = CredentialStore.TV_ENGINE_LIBMPV)
+            Toast.makeText(context, "No external player installed; opening built-in player", Toast.LENGTH_SHORT).show()
+            playerRequest = req
         } else {
             onLaunchExternalVlc(msg, streamUrl, resumePositionMs)
         }
@@ -313,8 +313,6 @@ fun TvAppShell(
 
     fun playByEnginePreference(req: TvPlayerRequest) {
         when (creds.tvPlayerEngine) {
-            CredentialStore.TV_ENGINE_LIBMPV -> launchMpvNova(req, forceEngine = CredentialStore.TV_ENGINE_LIBMPV)
-            CredentialStore.TV_ENGINE_EXOPLAYER -> playerRequest = req
             CredentialStore.TV_ENGINE_EXTERNAL -> {
                 val fakeMsg = CoreMessage(
                     chatId = req.chatId,
@@ -340,7 +338,8 @@ fun TvAppShell(
                 )
                 playOrFallbackToMedia3(fakeMsg, req.streamUrl, req.resumePositionMs)
             }
-            else -> launchMpvNova(req, forceEngine = CredentialStore.TV_ENGINE_LIBMPV)
+            // Stable built-in old player (TvPlayerScreen) for all built-in playback.
+            else -> playerRequest = req
         }
     }
 

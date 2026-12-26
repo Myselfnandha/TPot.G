@@ -76,7 +76,7 @@ class CredentialStore(context: Context) {
         }
 
     var tvPlayerEngine: String
-        get() = normalizeTvPlayerEngine(prefs.getString(KEY_TV_PLAYER_ENGINE, TV_ENGINE_LIBMPV))
+        get() = normalizeTvPlayerEngine(prefs.getString(KEY_TV_PLAYER_ENGINE, TV_ENGINE_EXOPLAYER))
         set(value) {
             prefs.edit().putString(KEY_TV_PLAYER_ENGINE, normalizeTvPlayerEngine(value)).apply()
         }
@@ -245,8 +245,7 @@ class CredentialStore(context: Context) {
         return try {
             createEncryptedPrefs()
         } catch (_: GeneralSecurityException) {
-            // Reset corrupted encrypted store after device keystore invalidation and purge
-            // orphaned slot_*.json session files that can no longer be decrypted with a new key.
+            // keystore got wiped or invalidated, so clear unusable session files too
             appContext.deleteSharedPreferences(PREFS_FILE)
             cleanupOrphanedSessionFiles()
             createEncryptedPrefs()
@@ -363,7 +362,7 @@ class CredentialStore(context: Context) {
             TV_ENGINE_LIBMPV -> TV_ENGINE_LIBMPV
             TV_ENGINE_EXOPLAYER -> TV_ENGINE_EXOPLAYER
             TV_ENGINE_EXTERNAL -> TV_ENGINE_EXTERNAL
-            else -> TV_ENGINE_LIBMPV
+            else -> TV_ENGINE_EXOPLAYER
         }
 
         fun normalizeTvDecoderMode(raw: String?): String = when (raw?.trim()?.uppercase()) {
