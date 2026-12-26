@@ -174,6 +174,7 @@ impl ChunkRingCache {
 type AuthedDcKey = (String, usize, i32, bool);
 pub type DcAuthKey = (String, usize, i32);
 type AccountSemaphoreMap = HashMap<(String, usize), Arc<Semaphore>>;
+type DcDisconnectCooldownMap = HashMap<(String, usize, i32, bool), std::time::Instant>;
 
 #[derive(Clone, Debug)]
 enum DcAuthState {
@@ -242,7 +243,7 @@ pub struct StreamEngine {
     pacer: Arc<AntiBanPacer>,
     authed_dcs: Arc<RwLock<std::collections::HashSet<AuthedDcKey>>>,
     dc_auth_states: Arc<RwLock<HashMap<DcAuthKey, DcAuthState>>>,
-    dc_disconnect_cooldowns: Arc<RwLock<HashMap<(String, usize, i32, bool), std::time::Instant>>>,
+    dc_disconnect_cooldowns: Arc<RwLock<DcDisconnectCooldownMap>>,
     in_flight: Arc<tokio::sync::Mutex<InFlightMap>>,
     session_generations: Arc<RwLock<SessionGenMap>>,
 }
@@ -721,35 +722,39 @@ impl StreamEngine {
         let rpc_timeout_secs = if is_express { 10 } else { 20 };
         let t_get_file = std::time::Instant::now();
         let invoke_fut = client.invoke_in_dc(dc_id, &req);
-        let invoke_res =
-            match tokio::time::timeout(std::time::Duration::from_secs(rpc_timeout_secs), invoke_fut)
-                .await
-            {
-                Ok(r) => r,
-                Err(_) => {
-                    tracing::warn!(
+        let invoke_res = match tokio::time::timeout(
+            std::time::Duration::from_secs(rpc_timeout_secs),
+            invoke_fut,
+        )
+        .await
+        {
+            Ok(r) => r,
+            Err(_) => {
+                tracing::warn!(
                         "DC {dc_id} GetFile timed out after {rpc_timeout_secs}s (tenant={tenant_id}, account={account_idx}, express={is_express})"
                     );
-                    if let Some(h) = pool_handle {
-                        if self
-                            .should_disconnect_dc(
-                                tenant_id,
-                                account_idx,
-                                dc_id,
-                                is_express,
-                                DC_DISCONNECT_COOLDOWN,
-                            )
-                            .await
-                        {
-                            let sent = h.disconnect_from_dc(dc_id);
-                            tracing::warn!(
+                if let Some(h) = pool_handle {
+                    if self
+                        .should_disconnect_dc(
+                            tenant_id,
+                            account_idx,
+                            dc_id,
+                            is_express,
+                            DC_DISCONNECT_COOLDOWN,
+                        )
+                        .await
+                    {
+                        let sent = h.disconnect_from_dc(dc_id);
+                        tracing::warn!(
                                 "DC {dc_id} stale connection evicted after timeout (sent={sent}, tenant={tenant_id}, account={account_idx}, express={is_express})"
                             );
-                        }
                     }
-                    return Err(format!("MTProto GetFile timed out after {rpc_timeout_secs}s"));
                 }
-            };
+                return Err(format!(
+                    "MTProto GetFile timed out after {rpc_timeout_secs}s"
+                ));
+            }
+        };
 
         let result = match invoke_res {
             Ok(file) => {
@@ -1385,7 +1390,11 @@ mod tests {
         // Immediate concurrent timeout burst on same DC/lane must be debounced
         assert!(!engine.should_disconnect_dc("default", 0, 1, true, cd).await);
         // Different lane (bulk) or different DC (DC 4) is independent
-        assert!(engine.should_disconnect_dc("default", 0, 1, false, cd).await);
+        assert!(
+            engine
+                .should_disconnect_dc("default", 0, 1, false, cd)
+                .await
+        );
         assert!(engine.should_disconnect_dc("default", 0, 4, true, cd).await);
 
         // After cooldown elapses, DC 1 express may evict again
