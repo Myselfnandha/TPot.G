@@ -54,9 +54,10 @@ def test_hydrate_config_from_db_loads_telegram_api_credentials(monkeypatch):
     orig_id = config_mod.API_ID
     orig_raw = config_mod.API_ID_RAW
     orig_hash = config_mod.API_HASH
+    fake_hash = "0" * 32
     store = {
         "TG_API_ID": "7654321",
-        "TG_API_HASH": "fedcba9876543210fedcba9876543210",
+        "TG_API_HASH": fake_hash,
     }
 
     monkeypatch.setattr(config_mod, "API_ID", 0)
@@ -72,9 +73,9 @@ def test_hydrate_config_from_db_loads_telegram_api_credentials(monkeypatch):
     try:
         config_mod.hydrate_config_from_db()
         assert config_mod.API_ID == 7654321
-        assert config_mod.API_HASH == "fedcba9876543210fedcba9876543210"
+        assert config_mod.API_HASH == fake_hash
         assert config_mod.os.environ["TG_API_ID"] == "7654321"
-        assert config_mod.os.environ["TG_API_HASH"] == "fedcba9876543210fedcba9876543210"
+        assert config_mod.os.environ["TG_API_HASH"] == fake_hash
     finally:
         config_mod.reload_telegram_api_credentials(api_id=orig_id or orig_raw, api_hash=orig_hash)
 
