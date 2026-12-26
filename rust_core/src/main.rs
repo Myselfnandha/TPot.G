@@ -1,6 +1,7 @@
 mod safety;
 mod session;
 mod stream;
+mod telemetry;
 mod upload;
 
 use axum::extract::{Json, Request, State};
@@ -40,6 +41,8 @@ pub struct AppState {
 #[derive(Serialize)]
 struct HealthResponse {
     status: &'static str,
+    process_healthy: bool,
+    ready: bool,
     engine: &'static str,
     active_accounts: usize,
     rate_limit_mbs: f64,
@@ -52,6 +55,13 @@ struct HealthResponse {
     chunks_failed: u64,
     bytes_delivered: u64,
     avg_chunk_latency_ms: f64,
+    cache_hits: u64,
+    cache_misses: u64,
+    cache_hit_ratio: f64,
+    cache_entries: usize,
+    cache_bytes: usize,
+    adaptive_timeout_enabled: bool,
+    dc_metrics: std::collections::HashMap<i32, crate::stream::DcMetricsSnapshot>,
 }
 
 fn normalize_tenant_id(raw: Option<&str>) -> String {
@@ -197,8 +207,20 @@ async fn health_handler(State(state): State<Arc<AppState>>) -> Json<HealthRespon
         0.0
     };
 
+    let (cache_hits, cache_misses, cache_entries, cache_bytes) =
+        state.stream_engine.cache_stats().await;
+    let total_lookups = cache_hits.saturating_add(cache_misses);
+    let cache_hit_ratio = if total_lookups > 0 {
+        ((cache_hits as f64 / total_lookups as f64) * 1000.0).round() / 1000.0
+    } else {
+        0.0
+    };
+    let dc_metrics = state.stream_engine.dc_metrics_snapshot().await;
+
     Json(HealthResponse {
         status: "ok",
+        process_healthy: true,
+        ready: active > 0,
         engine: "Rust MTProto (grammers)",
         active_accounts: active,
         rate_limit_mbs: rate,
@@ -211,6 +233,13 @@ async fn health_handler(State(state): State<Arc<AppState>>) -> Json<HealthRespon
         chunks_failed: failed,
         bytes_delivered: bytes,
         avg_chunk_latency_ms: (avg_lat * 10.0).round() / 10.0,
+        cache_hits,
+        cache_misses,
+        cache_hit_ratio,
+        cache_entries,
+        cache_bytes,
+        adaptive_timeout_enabled: state.stream_engine.is_adaptive_timeout_enabled(),
+        dc_metrics,
     })
 }
 
@@ -515,8 +544,7 @@ async fn fetch_chunk_handler(
         fetch_fut.await
     };
 
-    // If a concurrent re-registration replaced the SenderPoolRunner while in flight,
-    // retry once on the new live runner rather than returning a dropped-runner error.
+    // retry once if a concurrent re-register swapped the sender runner mid-flight
     if let Err(ref e) = res {
         if is_runner_dropped_error(e)
             && state
@@ -529,22 +557,36 @@ async fn fetch_chunk_handler(
                 .get_scoped_lane_client_and_handle(&tenant_id, selected_idx, is_express)
                 .await
             {
-                res = state
-                    .stream_engine
-                    .fetch_chunk_with_handle(
-                        &fresh_client,
-                        fresh_handle.as_ref(),
-                        &tenant_id,
-                        payload.dc_id,
-                        payload.doc_id,
-                        payload.access_hash,
-                        file_ref,
-                        payload.offset,
-                        payload.limit,
-                        effective_prio,
-                        selected_idx,
-                    )
-                    .await;
+                let retry_fut = state.stream_engine.fetch_chunk_with_handle(
+                    &fresh_client,
+                    fresh_handle.as_ref(),
+                    &tenant_id,
+                    payload.dc_id,
+                    payload.doc_id,
+                    payload.access_hash,
+                    file_ref,
+                    payload.offset,
+                    payload.limit,
+                    effective_prio,
+                    selected_idx,
+                );
+                res = if let Some((ref sess_id, req_gen, ref notify)) = cancel_notify {
+                    tokio::pin!(retry_fut);
+                    loop {
+                        tokio::select! {
+                            r = &mut retry_fut => break r,
+                            _ = notify.notified() => {
+                                if state.stream_engine.is_session_generation_obsolete(&tenant_id, sess_id, req_gen).await {
+                                    state.chunks_cancelled.fetch_add(1, Ordering::Relaxed);
+                                    guard.finished = true;
+                                    return Err((StatusCode::CONFLICT, "Stream request cancelled by newer seek".to_string()));
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    retry_fut.await
+                };
             }
         }
     }
@@ -854,6 +896,7 @@ async fn report_flood_handler(
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    // compare tokens in constant time so bearer auth doesn't leak length/prefix timing
     let len_diff = a.len() ^ b.len();
     let max_len = a.len().max(b.len());
     let mut diff = 0u8;
@@ -883,6 +926,7 @@ async fn auth_middleware(
 }
 
 pub fn build_app_state(auth_token: String) -> Arc<AppState> {
+    // dial back cache and concurrency limits on render's small free-tier memory ceiling
     let is_render_free = std::env::var("DEPLOYMENT_PROFILE")
         .map(|v| v.trim().eq_ignore_ascii_case("render_free"))
         .unwrap_or(false);
@@ -1006,7 +1050,6 @@ mod tests {
             b"Bearer wrong_token_12345"
         ));
 
-        // Direct handler validation tests (zero network sockets required)
         let bad_chunk = fetch_chunk_handler(
             State(Arc::clone(&state)),
             Json(FetchChunkRequest {

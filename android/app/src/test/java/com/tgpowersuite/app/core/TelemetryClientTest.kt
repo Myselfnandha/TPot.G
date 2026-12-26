@@ -35,10 +35,8 @@ class TelemetryClientTest {
 
         assertTrue(first.isNotBlank())
         assertEquals(first, second)
-        // Must parse as a valid UUID
         UUID.fromString(first)
 
-        // Distinct backing prefs produce a distinct install ID
         val other = TelemetryClient.getOrCreateInstallId(FakePrefsContext())
         assertNotEquals(first, other)
     }
@@ -106,6 +104,187 @@ class TelemetryClientTest {
         assertFalse(payload.has("player"))
         assertFalse(payload.has("duration_ms"))
         assertFalse(payload.has("meta"))
+    }
+
+    @Test
+    fun endpointsMatchContract() {
+        assertEquals(
+            "https://tpotg-telemetry.nandhaalagesan.workers.dev/v1/events",
+            TelemetryClient.TELEMETRY_ENDPOINT,
+        )
+        assertEquals(
+            "https://tpotg-telemetry.nandhaalagesan.workers.dev/v1/logs",
+            TelemetryClient.TELEMETRY_LOGS_ENDPOINT,
+        )
+    }
+
+    @Test
+    fun scrubTextRedactsSecretsPiiUrlsAndPaths() {
+        val raw = buildString {
+            append("bot=123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZ_12345 ")
+            append("auth='Bearer secret.bearer.token_123' ")
+            append("jwt=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U ")
+            append("api_hash=abcdef0123456789abcdef0123456789 ")
+            append("email=user.name+tag@example.com ")
+            append("phone=+1 (555) 123-4567 ")
+            append("chat_id=-1001234567890 user_id=987654321 ")
+            append("url=https://user:pass@stream.example.com/v1/play?token=abc&sig=xyz ")
+            append("p1=/data/user/0/com.tgpowersuite.app/files/session.db ")
+            append("p2=/storage/emulated/0/Download/movie.mkv ")
+            append("p3=/home/alice/.config/secret ")
+            append("p4=C:\\Users\\alice\\file.mp4")
+        }
+
+        val scrubbed = TelemetryClient.scrubText(raw)
+
+        assertFalse(scrubbed.contains("123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZ_12345"))
+        assertFalse(scrubbed.contains("secret.bearer.token_123"))
+        assertFalse(scrubbed.contains("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"))
+        assertFalse(scrubbed.contains("abcdef0123456789abcdef0123456789"))
+        assertFalse(scrubbed.contains("user.name+tag@example.com"))
+        assertFalse(scrubbed.contains("+1 (555) 123-4567"))
+        assertFalse(scrubbed.contains("-1001234567890"))
+        assertFalse(scrubbed.contains("987654321"))
+        assertFalse(scrubbed.contains("user:pass@"))
+        assertFalse(scrubbed.contains("token=abc"))
+        assertFalse(scrubbed.contains("sig=xyz"))
+        assertFalse(scrubbed.contains("/data/user/0/com.tgpowersuite.app"))
+        assertFalse(scrubbed.contains("/storage/emulated/0/Download"))
+        assertFalse(scrubbed.contains("/home/alice/.config"))
+        assertFalse(scrubbed.contains("C:\\Users\\alice"))
+
+        assertTrue(scrubbed.contains("<BOT_TOKEN>"))
+        assertTrue(scrubbed.contains("Bearer <TOKEN>"))
+        assertTrue(scrubbed.contains("<JWT>"))
+        assertTrue(scrubbed.contains("<EMAIL>"))
+        assertTrue(scrubbed.contains("<PHONE>"))
+        assertTrue(scrubbed.contains("<ID>"))
+        assertTrue(scrubbed.contains("https://<REDACTED>@stream.example.com/v1/play?<REDACTED>"))
+        assertTrue(scrubbed.contains("<PATH>"))
+    }
+
+    @Test
+    fun logInfoRingBufferCapsAt30AndEvictsOldest() {
+        TelemetryClient.clearLogBuffers()
+        for (i in 1..40) {
+            TelemetryClient.logInfo("player", "step-$i")
+        }
+
+        val info = TelemetryClient.snapshotContextInfo()
+        assertEquals(TelemetryClient.MAX_CONTEXT_INFO, info.size)
+        assertEquals(30, info.size)
+        assertEquals("step-11", info.first().message)
+        assertEquals("step-40", info.last().message)
+    }
+
+    @Test
+    fun pendingLogsRingBufferCapsAt50AndEvictsOldest() {
+        TelemetryClient.clearLogBuffers()
+        for (i in 1..65) {
+            TelemetryClient.enqueueLogEntry(
+                TelemetryClient.LogEntry(
+                    tsMs = i.toLong(),
+                    level = "error",
+                    component = "network",
+                    errorCode = "E_NET",
+                    message = "err-$i",
+                    stack = null,
+                )
+            )
+        }
+
+        val logs = TelemetryClient.snapshotPendingLogs()
+        assertEquals(TelemetryClient.MAX_PENDING_LOGS, logs.size)
+        assertEquals(50, logs.size)
+        assertEquals("err-16", logs.first().message)
+        assertEquals("err-65", logs.last().message)
+    }
+
+    @Test
+    fun buildLogsPayloadMatchesContractAndFiltersBlockedMetaKeys() {
+        val payload = TelemetryClient.buildLogsPayload(
+            installId = "11111111-2222-3333-4444-555555555555",
+            logs = listOf(
+                TelemetryClient.LogEntry(
+                    tsMs = 1_700_000_000_000L,
+                    level = "error",
+                    component = "stream_loader",
+                    errorCode = "IOException",
+                    message = "Failed loading /storage/emulated/0/secret.mkv chat_id=-1001234567",
+                    stack = "java.io.IOException: Bearer abc123def456 at /data/user/0/app/file",
+                    meta = mapOf(
+                        "user_id" to 123456L,
+                        "chat_id" to -1001234567L,
+                        "phone" to "+15551234567",
+                        "filename" to "secret.mkv",
+                        "path" to "/storage/emulated/0/secret.mkv",
+                        "token" to "secret-tok",
+                        "url" to "https://example.com/stream?token=1",
+                        "stream_url" to "https://example.com/stream?token=1",
+                        "player" to "exo",
+                        "detail" to "contact user@example.com",
+                        "retry" to 3,
+                    ),
+                )
+            ),
+            contextInfo = listOf(
+                TelemetryClient.ContextInfoEntry(
+                    tsMs = 1_699_999_999_000L,
+                    component = "ui",
+                    message = "Opened /home/alice/video.mp4",
+                )
+            ),
+            appVersion = "1.2.3",
+            flavor = "tv",
+        )
+
+        assertEquals("11111111-2222-3333-4444-555555555555", payload.getString("install_id"))
+        assertEquals("android", payload.getString("platform"))
+        assertEquals("1.2.3", payload.getString("app_version"))
+        assertEquals("tv", payload.getString("flavor"))
+
+        val logs = payload.getJSONArray("logs")
+        assertEquals(1, logs.length())
+        val entry = logs.getJSONObject(0)
+        assertEquals(1_700_000_000_000L, entry.getLong("ts_ms"))
+        assertEquals("error", entry.getString("level"))
+        assertEquals("stream_loader", entry.getString("component"))
+        assertEquals("IOException", entry.getString("error_code"))
+        assertFalse(entry.getString("message").contains("/storage/emulated/0"))
+        assertFalse(entry.getString("message").contains("-1001234567"))
+        assertFalse(entry.getString("stack").contains("abc123def456"))
+        assertFalse(entry.getString("stack").contains("/data/user/0/app"))
+
+        val meta = entry.getJSONObject("meta")
+        assertEquals(3, meta.length())
+        assertEquals("exo", meta.getString("player"))
+        assertEquals(3, meta.getInt("retry"))
+        assertFalse(meta.getString("detail").contains("user@example.com"))
+        assertTrue(meta.getString("detail").contains("<EMAIL>"))
+
+        val ctx = payload.getJSONArray("context_info")
+        assertEquals(1, ctx.length())
+        val ctxEntry = ctx.getJSONObject(0)
+        assertEquals(1_699_999_999_000L, ctxEntry.getLong("ts_ms"))
+        assertEquals("ui", ctxEntry.getString("component"))
+        assertFalse(ctxEntry.getString("message").contains("/home/alice"))
+    }
+
+    @Test
+    fun logErrorRespectsOptOut() {
+        TelemetryClient.clearLogBuffers()
+        val context = FakePrefsContext()
+        TelemetryClient.setEnabled(context, false)
+
+        TelemetryClient.logError(
+            context = context,
+            component = "player",
+            level = "crash",
+            errorCode = "E_BOOM",
+            message = "Should not be recorded",
+        )
+
+        assertTrue(TelemetryClient.snapshotPendingLogs().isEmpty())
     }
 
     private class FakePrefsContext(

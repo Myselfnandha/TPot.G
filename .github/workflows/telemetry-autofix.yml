@@ -1,0 +1,81 @@
+name: Telemetry Autofix Swarm
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Run planner/verifier without pushing branches, opening PRs, or updating Worker status"
+        required: false
+        type: boolean
+        default: false
+      max_issues:
+        description: "Maximum number of pending telemetry issues to process"
+        required: false
+        type: string
+        default: "3"
+
+permissions:
+  contents: write
+  pull-requests: write
+  models: read
+
+concurrency:
+  group: telemetry-autofix
+  cancel-in-progress: false
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  TELEMETRY_ENDPOINT: ${{ vars.TELEMETRY_ENDPOINT || 'https://tpotg-telemetry.nandhaalagesan.workers.dev' }}
+  TELEMETRY_ADMIN_TOKEN: ${{ secrets.TELEMETRY_ADMIN_TOKEN }}
+  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  GITHUB_MODELS_ENDPOINT: ${{ vars.GITHUB_MODELS_ENDPOINT || 'https://models.github.ai/inference/chat/completions' }}
+  GITHUB_MODELS_MODEL: ${{ vars.GITHUB_MODELS_MODEL || 'openai/gpt-4o-mini' }}
+
+jobs:
+  autofix-swarm:
+    name: Telemetry Autofix Swarm
+    runs-on: ubuntu-latest
+    if: github.repository == 'Myselfnandha/TPot.G' || github.event_name == 'workflow_dispatch'
+    timeout-minutes: 20
+
+    steps:
+      - name: Check required telemetry secret
+        id: preflight
+        run: |
+          if [ -z "${TELEMETRY_ADMIN_TOKEN:-}" ]; then
+            echo "::notice::TELEMETRY_ADMIN_TOKEN secret is not configured yet; skipping telemetry autofix run."
+            echo "configured=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          echo "configured=true" >> "${GITHUB_OUTPUT}"
+
+      - name: Checkout repository
+        if: steps.preflight.outputs.configured == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup Python 3.12
+        if: steps.preflight.outputs.configured == 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Run telemetry autofix orchestrator
+        if: steps.preflight.outputs.configured == 'true'
+        env:
+          INPUT_DRY_RUN: ${{ inputs.dry_run || 'false' }}
+          INPUT_MAX_ISSUES: ${{ inputs.max_issues || '3' }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          args=(--max-issues "${INPUT_MAX_ISSUES}")
+          if [ "${INPUT_DRY_RUN}" = "true" ]; then
+            args+=(--dry-run)
+          fi
+
+          python3 scripts/telemetry_autofix_swarm.py "${args[@]}"
