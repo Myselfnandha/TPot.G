@@ -16,9 +16,12 @@ pub struct PageKey {
     pub offset: i64,
 }
 
+const MAX_PINNED_PAGES: usize = 4;
+
 struct RamCacheInner {
     map: HashMap<PageKey, Bytes>,
     order: VecDeque<PageKey>,
+    pinned: VecDeque<PageKey>,
     current_bytes: usize,
     max_bytes: usize,
 }
@@ -34,6 +37,7 @@ impl RamRingCache {
             inner: Mutex::new(RamCacheInner {
                 map: HashMap::new(),
                 order: VecDeque::new(),
+                pinned: VecDeque::new(),
                 current_bytes: 0,
                 max_bytes,
             }),
@@ -52,14 +56,21 @@ impl RamRingCache {
     }
 
     pub fn insert(&self, key: PageKey, data: Bytes) {
+        self.insert_inner(key, data, false);
+    }
+
+    /// Inserts a page and pins it (bounded to at most `MAX_PINNED_PAGES` and `max_bytes / 4`)
+    /// so container head/tail index pages (e.g., MKV EBML header & Cues) survive sequential LRU churn.
+    pub fn insert_pinned(&self, key: PageKey, data: Bytes) {
+        self.insert_inner(key, data, true);
+    }
+
+    fn insert_inner(&self, key: PageKey, data: Bytes, pin: bool) {
         if data.is_empty() {
             return;
         }
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if inner.max_bytes == 0 {
-            return;
-        }
-        if data.len() > inner.max_bytes {
+        if inner.max_bytes == 0 || data.len() > inner.max_bytes {
             return;
         }
         if let Some(prev) = inner.map.remove(&key) {
@@ -68,12 +79,36 @@ impl RamRingCache {
                 inner.order.remove(pos);
             }
         }
+        if pin && data.len() <= inner.max_bytes / 4 {
+            if let Some(pos) = inner.pinned.iter().position(|k| k == &key) {
+                inner.pinned.remove(pos);
+            }
+            inner.pinned.push_back(key);
+            while inner.pinned.len() > MAX_PINNED_PAGES {
+                inner.pinned.pop_front();
+            }
+        }
         while inner.current_bytes + data.len() > inner.max_bytes {
-            let Some(oldest) = inner.order.pop_front() else {
+            let victim_pos = inner
+                .order
+                .iter()
+                .position(|k| !inner.pinned.contains(k))
+                .or(if inner.order.is_empty() {
+                    None
+                } else {
+                    Some(0)
+                });
+            let Some(pos) = victim_pos else {
+                break;
+            };
+            let Some(oldest) = inner.order.remove(pos) else {
                 break;
             };
             if let Some(removed) = inner.map.remove(&oldest) {
                 inner.current_bytes = inner.current_bytes.saturating_sub(removed.len());
+            }
+            if let Some(pin_pos) = inner.pinned.iter().position(|k| k == &oldest) {
+                inner.pinned.remove(pin_pos);
             }
         }
         inner.current_bytes += data.len();
@@ -92,6 +127,7 @@ impl RamRingCache {
         let freed = inner.current_bytes as u64;
         inner.map.clear();
         inner.order.clear();
+        inner.pinned.clear();
         inner.current_bytes = 0;
         self.bytes_metric.store(0, Ordering::Relaxed);
         freed
@@ -160,7 +196,6 @@ impl DiskLruCache {
             }
         }
 
-        // Oldest mtime gets lowest lru_seq so it evicts first
         initial_items.sort_by_key(|item| item.3);
         let mut entries = HashMap::with_capacity(initial_items.len());
         let mut total_bytes = 0u64;
@@ -376,8 +411,7 @@ impl DiskLruCache {
         if idx.total_bytes <= max_bytes {
             return Vec::new();
         }
-        // Fast path: check if evicting the single oldest entry satisfies the budget
-        // without allocating or sorting.
+        // fast path: avoid sorting when dropping one entry frees enough space
         if let Some((oldest_key, oldest_size)) = idx
             .entries
             .iter()
@@ -513,14 +547,12 @@ mod tests {
             offset: 8,
         };
 
-        cache.insert(k1, Bytes::from_static(b"aaaa")); // 4 bytes
-        cache.insert(k2, Bytes::from_static(b"bbbb")); // 8 bytes
+        cache.insert(k1, Bytes::from_static(b"aaaa"));
+        cache.insert(k2, Bytes::from_static(b"bbbb"));
         assert_eq!(cache.current_bytes(), 8);
 
-        // Touch k1 so k2 becomes LRU
         assert_eq!(cache.get(&k1).as_deref(), Some(&b"aaaa"[..]));
 
-        // Insert k3 (4 bytes): total would be 12 > 10, so k2 must be evicted
         cache.insert(k3, Bytes::from_static(b"cccc"));
         assert_eq!(cache.current_bytes(), 8);
         assert!(cache.get(&k1).is_some());
@@ -533,13 +565,46 @@ mod tests {
     }
 
     #[test]
+    fn test_ram_ring_cache_pinned_head_tail_survives_lru_churn() {
+        let cache = RamRingCache::new(16);
+        let head = PageKey {
+            dc_id: 2,
+            doc_id: 7,
+            offset: 0,
+        };
+        let tail = PageKey {
+            dc_id: 2,
+            doc_id: 7,
+            offset: 100,
+        };
+        cache.insert_pinned(head, Bytes::from_static(b"HHHH"));
+        cache.insert_pinned(tail, Bytes::from_static(b"TTTT"));
+
+        for i in 1..=10 {
+            let k = PageKey {
+                dc_id: 2,
+                doc_id: 7,
+                offset: i * 4,
+            };
+            cache.insert(k, Bytes::from_static(b"XXXX"));
+        }
+
+        assert_eq!(cache.current_bytes(), 16);
+        assert_eq!(cache.get(&head).as_deref(), Some(&b"HHHH"[..]));
+        assert_eq!(cache.get(&tail).as_deref(), Some(&b"TTTT"[..]));
+
+        // Clear also releases pinned entries
+        let freed = cache.clear();
+        assert_eq!(freed, 16);
+        assert!(cache.get(&head).is_none());
+    }
+
+    #[test]
     fn test_disk_lru_cache_atomic_eviction_and_resize() {
         let dir = temp_test_dir("disk_lru");
-        // Put stale tmp file to confirm cleanup on init
         std::fs::create_dir_all(dir.join("chunks")).unwrap();
         std::fs::write(dir.join("chunks").join("c_2_1_0.blk.tmp.999"), b"stale").unwrap();
 
-        // 1 MB cap
         let disk = DiskLruCache::new(&dir, 1).expect("init disk cache");
         assert!(!dir.join("chunks").join("c_2_1_0.blk.tmp.999").exists());
 
@@ -551,26 +616,21 @@ mod tests {
         disk.put_chunk(2, 10, 524288, &payload_b);
         assert_eq!(disk.current_bytes(), 800 * 1024);
 
-        // Touch chunk A so chunk B becomes LRU
         assert_eq!(disk.get_chunk(2, 10, 0).unwrap().len(), 400 * 1024);
 
-        // Insert chunk C -> exceeds 1 MB, so B must evict while A and C remain
         disk.put_chunk(2, 10, 1048576, &payload_c);
         assert_eq!(disk.current_bytes(), 800 * 1024);
         assert!(disk.get_chunk(2, 10, 0).is_some());
         assert!(disk.get_chunk(2, 10, 524288).is_none());
         assert!(disk.get_chunk(2, 10, 1048576).is_some());
 
-        // Thumb caching and total accounting
         disk.put_thumb(123, 45, b"jpeg_bytes");
         assert_eq!(disk.get_thumb(123, 45).as_deref(), Some(&b"jpeg_bytes"[..]));
 
-        // Shrink budget to 0 MB -> evicts everything
         disk.set_max_mb(0);
         assert_eq!(disk.current_bytes(), 0);
         assert!(disk.get_chunk(2, 10, 0).is_none());
 
-        // Re-enable and clear
         disk.set_max_mb(1);
         disk.put_thumb(123, 46, b"hello");
         let freed = disk.clear();
@@ -622,20 +682,17 @@ mod tests {
 
         assert_eq!(disk.current_bytes(), 3 * 512 * 1024 + 5);
 
-        // Touch chunk A so chunk B becomes the LRU entry
         assert_eq!(
             disk.get_chunk_async(2, 100, 0).await.map(|b| b.len()),
             Some(512 * 1024)
         );
 
-        // Shrink budget to 1 MB -> must evict LRU entries until <= 1 MB
         disk.set_max_mb_async(1).await;
         assert_eq!(disk.max_mb(), 1);
         assert!(disk.current_bytes() <= 1024 * 1024);
         assert!(disk.get_chunk_async(2, 100, 524_288).await.is_none());
         assert!(disk.get_chunk_async(2, 100, 0).await.is_some());
 
-        // Shrink budget to 0 MB -> evicts everything including thumbs
         disk.set_max_mb_async(0).await;
         assert_eq!(disk.current_bytes(), 0);
         assert!(disk.get_chunk_async(2, 100, 0).await.is_none());
@@ -655,12 +712,10 @@ mod tests {
 
         let drained = disk.drain_entries_for_clear();
         assert_eq!(drained.len(), 3);
-        // Index is already empty and accounted bytes are 0 while files still exist on disk
         assert_eq!(disk.current_bytes(), 0);
         assert!(disk.index.lock().unwrap().entries.is_empty());
         assert!(drained.iter().all(|(path, _)| path.exists()));
 
-        // A full clear still sweeps remaining files outside the index lock
         let freed = disk.clear();
         assert_eq!(freed, 5 + 4 + 3);
         assert!(drained.iter().all(|(path, _)| !path.exists()));
