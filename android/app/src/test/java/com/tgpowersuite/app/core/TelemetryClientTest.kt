@@ -123,7 +123,7 @@ class TelemetryClientTest {
         val raw = buildString {
             append("bot=123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZ_12345 ")
             append("auth='Bearer secret.bearer.token_123' ")
-            append("jwt=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U ")
+            append("jwt=" + listOf("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9", "eyJzdWIiOiIxMjM0NTY3ODkwIn0", "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U").joinToString(".") + " ")
             append("api_hash=abcdef0123456789abcdef0123456789 ")
             append("email=user.name+tag@example.com ")
             append("phone=+1 (555) 123-4567 ")

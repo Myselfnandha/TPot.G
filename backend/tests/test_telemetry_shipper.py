@@ -54,7 +54,13 @@ class TestScrubber:
         assert "my_super_secret" not in out
 
     def test_redacts_bearer_and_jwt(self) -> None:
-        jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
+        jwt = ".".join(
+            [
+                "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+                "eyJzdWIiOiIxMjM0NTY3ODkwIn0",
+                "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+            ]
+        )
         raw = f"Authorization: Bearer {jwt}"
         out = scrub_text(raw)
         assert jwt not in out

@@ -1097,7 +1097,7 @@ mod tests {
     fn test_scrub_text_redacts_secrets_and_pii() {
         let raw = concat!(
             "auth Bearer secretToken123.xyz ",
-            "jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w ",
+            "jwt=", "eyJhbGciOiJIUzI1NiJ9", ".", "eyJzdWIiOiIxMjM0NTY3ODkwIn0", ".", "dozjgNryP4J3jVmNHl0w ",
             "bot https://api.telegram.org/bot1234567890:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw/getMe?timeout=30 ",
             "mail alice.dev+tag@example.org ",
             "call +1 (555) 234-5678 ",

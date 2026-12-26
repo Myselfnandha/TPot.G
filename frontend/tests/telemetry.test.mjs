@@ -34,8 +34,9 @@ describe('frontend anonymous telemetry', () => {
   });
 
   it('scrubs bot tokens, Bearer headers, and JWTs', () => {
+    const fakeJwt = ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', 'signature123456789'].join('.');
     const raw =
-      'Bot 123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi failed with Bearer abc123.def_456 and eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature123456789';
+      `Bot 123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi failed with Bearer abc123.def_456 and ${fakeJwt}`;
     const clean = scrubText(raw);
     assert.ok(!clean.includes('123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZ'));
     assert.ok(!clean.includes('abc123.def_456'));

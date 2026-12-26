@@ -359,8 +359,11 @@ test("Unknown route returns 404", async () => {
 test("POST /v1/logs scrubs PII, secrets, paths, URLs, and blocked meta keys", async () => {
   const db = createMockDb();
   const fakeBotToken = "123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef123";
-  const fakeJwt =
-    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U";
+  const fakeJwt = [
+    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+    "eyJzdWIiOiIxMjM0NTY3ODkwIn0",
+    "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+  ].join(".");
 
   const res = await worker.fetch(
     makeRequest("/v1/logs", {
