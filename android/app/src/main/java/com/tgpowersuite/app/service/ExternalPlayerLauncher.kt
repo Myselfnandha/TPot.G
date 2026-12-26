@@ -22,6 +22,7 @@ enum class PlayerKind {
     VLC,
     MX_FREE,
     MX_PRO,
+    BUILTIN_TV_MMP,
     SYSTEM_CHOOSER,
 }
 
@@ -58,6 +59,7 @@ object ExternalPlayerLauncher {
     const val PKG_VLC = "org.videolan.vlc"
     const val PKG_MX_FREE = "com.mxtech.videoplayer.ad"
     const val PKG_MX_PRO = "com.mxtech.videoplayer.pro"
+    const val PKG_HOMWEE_MMP = "com.homwee.mmp.fileexplorer"
 
     private const val COMPLETION_THRESHOLD_PERCENT = 90L
     private const val MIN_RESUME_SAVE_MS = 3_000L
@@ -105,6 +107,9 @@ object ExternalPlayerLauncher {
         }
         if (isPackageInstalled(pm, PKG_MX_FREE)) {
             list += InstalledPlayer(PlayerKind.MX_FREE, PKG_MX_FREE, "MX Player")
+        }
+        if (isPackageInstalled(pm, PKG_HOMWEE_MMP)) {
+            list += InstalledPlayer(PlayerKind.BUILTIN_TV_MMP, PKG_HOMWEE_MMP, "TV Media Player (Homwee MMP)")
         }
         list += InstalledPlayer(PlayerKind.SYSTEM_CHOOSER, null, "System Chooser")
         return list
@@ -177,10 +182,10 @@ object ExternalPlayerLauncher {
             PKG_MPV_NOVA, PKG_MPV_JDTECH, PKG_MPV, PKG_JUST_PLAYER,
             PKG_VLC, PKG_MX_FREE, PKG_MX_PRO,
         )
+        // don't leak local core auth token to arbitrary chooser apps
         val effectiveHeaders = if (effectivePkg != null && effectivePkg in allowedPackages) {
             headers
         } else {
-            // Never broadcast local X-Core-Token to non-allowlisted or chooser apps.
             headers.filterKeys { !it.equals("X-Core-Token", ignoreCase = true) }
         }
         val effectiveStreamUrl = appendStreamToken(streamUrl, streamToken)
@@ -231,6 +236,21 @@ object ExternalPlayerLauncher {
                     )
                 }
                 base
+            }
+
+            PKG_HOMWEE_MMP -> {
+                // Legacy TV MMP players ignore/stall on custom header-array extras and rely on
+                // the clean inline Content-Type + ephemeral ?st= token + keep-alive byte-range stream.
+                Intent(Intent.ACTION_VIEW).apply {
+                    setPackage(PKG_HOMWEE_MMP)
+                    setDataAndType(Uri.parse(effectiveStreamUrl), resolvedMime)
+                    putExtra("title", title)
+                    putExtra("displayName", filename)
+                    addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    if (resumePositionMs > 0L) {
+                        putExtra("position", resumePositionMs)
+                    }
+                }
             }
 
             else -> {

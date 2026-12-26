@@ -2827,7 +2827,8 @@ async fn stream_proxy_handler(
             format!("inline; filename=\"{safe_disposition_name}\""),
         )
         .header(header::CONTENT_LENGTH, content_length.to_string())
-        .header(header::CACHE_CONTROL, "no-store");
+        .header(header::CACHE_CONTROL, "no-store, no-transform")
+        .header(header::CONNECTION, "keep-alive");
 
     if is_partial {
         builder = builder.header(
@@ -2905,16 +2906,31 @@ async fn stream_proxy_handler(
 
         let slice = page_bytes.slice(in_page_start..in_page_end);
         let next_cur = slice_end_abs + 1;
+        let was_first = st.is_first;
         st.cur = next_cur;
         st.is_first = false;
 
-        if !st.is_small_probe && next_cur <= st.end && page_offset + st.page_sz < st.meta.size_bytes
-        {
-            st.state.stream_engine.spawn_lookahead(
-                Arc::clone(&st.state.pool),
-                st.meta.clone(),
-                (page_offset + st.page_sz) as i64,
-            );
+        if !st.is_small_probe && next_cur <= st.end {
+            let next_page = page_offset + st.page_sz;
+            if next_page < st.meta.size_bytes {
+                st.state.stream_engine.spawn_lookahead(
+                    Arc::clone(&st.state.pool),
+                    st.meta.clone(),
+                    next_page as i64,
+                );
+            }
+            // Pre-warm one extra page on the initial streaming read so legacy TV players
+            // (e.g., Homwee MMP / Stagefright) start smoothly without stalling between pages.
+            if was_first {
+                let second_page = next_page + st.page_sz;
+                if second_page < st.meta.size_bytes {
+                    st.state.stream_engine.spawn_lookahead(
+                        Arc::clone(&st.state.pool),
+                        st.meta.clone(),
+                        second_page as i64,
+                    );
+                }
+            }
         }
 
         Ok(Some((slice, st)))
