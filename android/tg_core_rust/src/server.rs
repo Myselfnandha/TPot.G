@@ -481,9 +481,10 @@ async fn restore_account_handler(
         .spawn_multi_lane_slot(slot, Arc::clone(&session), cfg.api_id, None, false)
         .await;
 
+    let (express_client, _) = entry.express_client_and_handle();
     let authorized = tokio::time::timeout(
         std::time::Duration::from_secs(15),
-        entry.express_client.is_authorized(),
+        express_client.is_authorized(),
     )
     .await
     .map_err(|_| {
@@ -504,7 +505,7 @@ async fn restore_account_handler(
         ));
     }
 
-    let profile = fetch_account_profile(&entry.express_client)
+    let profile = fetch_account_profile(&express_client)
         .await
         .map_err(|e| api_err(StatusCode::BAD_GATEWAY, "PROFILE_ERROR", e))?;
     entry.authorized.store(true, Ordering::Release);
@@ -1223,11 +1224,9 @@ async fn logout_handler(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let slot = validate_slot(req.slot)?;
     if let Some(entry) = state.pool.get_slot(slot).await {
-        let _ = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            entry.express_client.sign_out(),
-        )
-        .await;
+        let (express_client, _) = entry.express_client_and_handle();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), express_client.sign_out())
+            .await;
     }
     state.pool.remove_slot(slot).await;
     state.stream_engine.clear_authed_dcs_for_slot(slot).await;
@@ -1268,7 +1267,7 @@ async fn dialogs_handler(
             "Slot 0 primary account not connected",
         )
     })?;
-    let client = slot0.express_client.clone();
+    let (client, _) = slot0.express_client_and_handle();
     let self_user_id = slot0.self_user_id().await;
 
     let limit = q.query_limit();
@@ -1440,7 +1439,8 @@ async fn forum_topics_handler(
         offset_topic: 0,
         limit,
     };
-    let res = tokio::time::timeout(MTPROTO_RPC_TIMEOUT, slot0.express_client.invoke(&req))
+    let (express_client, _) = slot0.express_client_and_handle();
+    let res = tokio::time::timeout(MTPROTO_RPC_TIMEOUT, express_client.invoke(&req))
         .await
         .map_err(|_| {
             api_err(
@@ -2064,7 +2064,7 @@ async fn messages_handler(
     Query(q): Query<MessagesQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let (slot0, peer_ref) = resolve_peer_ref(&state, chat_id).await?;
-    let client = slot0.express_client.clone();
+    let (client, _) = slot0.express_client_and_handle();
     let limit = q.limit.unwrap_or(40).clamp(1, 100);
     let offset_id = q.offset_id.unwrap_or(0);
     let filter_str = q
@@ -2357,9 +2357,10 @@ async fn send_message_handler(
     if let Some(reply_id) = req.reply_to {
         input = input.reply_to(Some(reply_id));
     }
+    let (express_client, _) = slot0.express_client_and_handle();
     let sent = tokio::time::timeout(
         MTPROTO_RPC_TIMEOUT,
-        slot0.express_client.send_message(peer_ref, input),
+        express_client.send_message(peer_ref, input),
     )
     .await
     .map_err(|_| {
@@ -2438,12 +2439,11 @@ async fn thumb_handler(
     }
 
     let (slot0, peer_ref) = resolve_peer_ref(&state, chat_id).await?;
+    let (express_client, _) = slot0.express_client_and_handle();
     let peer_ref = crate::session::normalize_peer_ref_for_messages(chat_id, peer_ref);
     let msgs = tokio::time::timeout(
         MTPROTO_RPC_TIMEOUT,
-        slot0
-            .express_client
-            .get_messages_by_id(peer_ref, &[message_id]),
+        express_client.get_messages_by_id(peer_ref, &[message_id]),
     )
     .await
     .map_err(|_| {
@@ -2509,7 +2509,7 @@ async fn thumb_handler(
     let mut thumb_bytes = None;
     let mut last_dl_err: Option<String> = None;
     for candidate in ordered_candidates {
-        match download_photo_size_bytes(&slot0.express_client, candidate).await {
+        match download_photo_size_bytes(&express_client, candidate).await {
             Ok(Some(bytes)) => {
                 thumb_bytes = Some(bytes);
                 break;
@@ -2565,25 +2565,23 @@ async fn chat_photo_handler(
     }
 
     let (slot0, peer_ref) = resolve_peer_ref(&state, chat_id).await?;
-    let peer = tokio::time::timeout(
-        MTPROTO_RPC_TIMEOUT,
-        slot0.express_client.resolve_peer(peer_ref),
-    )
-    .await
-    .map_err(|_| {
-        api_err(
-            StatusCode::GATEWAY_TIMEOUT,
-            "PEER_RESOLVE_TIMEOUT",
-            "Timed out resolving peer",
-        )
-    })?
-    .map_err(|e| {
-        api_err(
-            StatusCode::BAD_GATEWAY,
-            "PEER_RESOLVE_FAILED",
-            e.to_string(),
-        )
-    })?;
+    let (express_client, _) = slot0.express_client_and_handle();
+    let peer = tokio::time::timeout(MTPROTO_RPC_TIMEOUT, express_client.resolve_peer(peer_ref))
+        .await
+        .map_err(|_| {
+            api_err(
+                StatusCode::GATEWAY_TIMEOUT,
+                "PEER_RESOLVE_TIMEOUT",
+                "Timed out resolving peer",
+            )
+        })?
+        .map_err(|e| {
+            api_err(
+                StatusCode::BAD_GATEWAY,
+                "PEER_RESOLVE_FAILED",
+                e.to_string(),
+            )
+        })?;
 
     let chat_photo = tokio::time::timeout(MTPROTO_RPC_TIMEOUT, peer.photo(false))
         .await
@@ -2603,7 +2601,7 @@ async fn chat_photo_handler(
             )
         })?;
 
-    let mut dl = slot0.express_client.iter_download(&chat_photo);
+    let mut dl = express_client.iter_download(&chat_photo);
     let mut bytes = Vec::new();
     let deadline = tokio::time::Instant::now() + MTPROTO_STREAM_TIMEOUT;
     while let Some(chunk) = tokio::time::timeout_at(deadline, dl.next())
@@ -2768,6 +2766,22 @@ struct StreamProxyQuery {
     st: Option<String>,
 }
 
+fn build_stream_error_response(err_str: &str) -> Response {
+    if let Some(wait_secs) = crate::safety::extract_flood_wait_secs(err_str) {
+        return Response::builder()
+            .status(StatusCode::TOO_MANY_REQUESTS)
+            .header(header::RETRY_AFTER, wait_secs.max(1).to_string())
+            .header(header::CACHE_CONTROL, "no-store")
+            .body(Body::from(format!("FLOOD_WAIT_{wait_secs}")))
+            .unwrap_or_else(|_| StatusCode::TOO_MANY_REQUESTS.into_response());
+    }
+    Response::builder()
+        .status(StatusCode::BAD_GATEWAY)
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from(err_str.to_string()))
+        .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
+}
+
 async fn stream_proxy_handler(
     State(state): State<Arc<AppState>>,
     AxumPath((stream_token, chat_id, message_id, _filename)): AxumPath<(String, i64, i32, String)>,
@@ -2845,10 +2859,38 @@ async fn stream_proxy_handler(
 
     let page_sz = CHUNK_PAGE_SIZE as u64;
     let is_small_probe = content_length <= page_sz * 2;
-    if !is_small_probe {
-        let start_page = start - (start % page_sz);
-        let next_page = start_page + page_sz;
-        if next_page <= end && next_page < meta.size_bytes {
+    let first_page_offset = start - (start % page_sz);
+    // Fetch the initial page before committing 200/206 headers so upstream failures
+    // return proper 429/502 responses instead of truncated 0-byte bodies.
+    let first_page_bytes = match state
+        .stream_engine
+        .fetch_page(&state.pool, &meta, first_page_offset as i64, true)
+        .await
+    {
+        Ok(b) => b,
+        Err(err_str) => return build_stream_error_response(&err_str),
+    };
+    if first_page_bytes.is_empty() {
+        return build_stream_error_response(&format!(
+            "Empty page returned at offset {start} before stream end {end}"
+        ));
+    }
+    let first_in_page_start = (start - first_page_offset) as usize;
+    if first_in_page_start >= first_page_bytes.len() {
+        return build_stream_error_response(&format!(
+            "Short page ({} bytes) at page_offset {first_page_offset} for cursor {start} (end {end})",
+            first_page_bytes.len()
+        ));
+    }
+    let first_page_end_abs = first_page_offset + (first_page_bytes.len() as u64) - 1;
+    let first_slice_end_abs = end.min(first_page_end_abs);
+    let first_in_page_end = (first_slice_end_abs - first_page_offset + 1) as usize;
+    let first_slice = first_page_bytes.slice(first_in_page_start..first_in_page_end);
+    let initial_next_cur = first_slice_end_abs + 1;
+
+    if !is_small_probe && initial_next_cur <= end {
+        let next_page = first_page_offset + page_sz;
+        if next_page < meta.size_bytes {
             state.stream_engine.spawn_lookahead(
                 Arc::clone(&state.pool),
                 meta.clone(),
@@ -2856,27 +2898,31 @@ async fn stream_proxy_handler(
             );
         }
     }
+
     struct StreamCursor {
+        pending_first: Option<Bytes>,
         cur: u64,
         end: u64,
         page_sz: u64,
-        is_first: bool,
         is_small_probe: bool,
         state: Arc<AppState>,
         meta: MediaStreamMeta,
     }
 
     let cursor = StreamCursor {
-        cur: start,
+        pending_first: Some(first_slice),
+        cur: initial_next_cur,
         end,
         page_sz,
-        is_first: true,
         is_small_probe,
         state: Arc::clone(&state),
         meta,
     };
 
     let byte_stream = futures::stream::try_unfold(cursor, |mut st| async move {
+        if let Some(first) = st.pending_first.take() {
+            return Ok::<Option<(Bytes, StreamCursor)>, std::io::Error>(Some((first, st)));
+        }
         if st.cur > st.end {
             return Ok::<Option<(Bytes, StreamCursor)>, std::io::Error>(None);
         }
@@ -2884,7 +2930,7 @@ async fn stream_proxy_handler(
         let page_bytes = st
             .state
             .stream_engine
-            .fetch_page(&st.state.pool, &st.meta, page_offset as i64, st.is_first)
+            .fetch_page(&st.state.pool, &st.meta, page_offset as i64, false)
             .await
             .map_err(std::io::Error::other)?;
 
@@ -2918,7 +2964,6 @@ async fn stream_proxy_handler(
         let slice = page_bytes.slice(in_page_start..in_page_end);
         let next_cur = slice_end_abs + 1;
         st.cur = next_cur;
-        st.is_first = false;
 
         if !st.is_small_probe && next_cur <= st.end {
             let next_page = page_offset + st.page_sz;
@@ -3364,12 +3409,9 @@ mod tests {
         )
         .await;
         assert!(
-            r_empty_page.starts_with("HTTP/1.1 200") || r_empty_page.is_empty(),
+            r_empty_page.starts_with("HTTP/1.1 502"),
             "unexpected empty_page response: {r_empty_page:?}"
         );
-        if let Some((_, empty_body)) = r_empty_page.split_once("\r\n\r\n") {
-            assert!(empty_body.is_empty());
-        }
 
         let r_short_page = send_raw_http(
             port,
@@ -3379,12 +3421,9 @@ mod tests {
         )
         .await;
         assert!(
-            r_short_page.starts_with("HTTP/1.1 206") || r_short_page.is_empty(),
+            r_short_page.starts_with("HTTP/1.1 502") && r_short_page.contains("Short page"),
             "unexpected short_page response: {r_short_page:?}"
         );
-        if let Some((_, short_body)) = r_short_page.split_once("\r\n\r\n") {
-            assert!(short_body.is_empty());
-        }
 
         srv.abort();
         let _ = std::fs::remove_dir_all(&base);
@@ -3478,6 +3517,76 @@ mod tests {
         assert!(auth_resp.contains("\"timeouts\":1"));
         assert!(auth_resp.contains("\"per_dc\""));
         assert!(auth_resp.contains("\"recent_errors\""));
+
+        srv.abort();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_build_stream_error_response_flood_wait_and_upstream() {
+        let flood = build_stream_error_response("FLOOD_WAIT_12: bulk slot 0 cooling");
+        assert_eq!(flood.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            flood
+                .headers()
+                .get(header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+            Some("12")
+        );
+
+        let upstream = build_stream_error_response("GetFile timeout on slot 0");
+        assert_eq!(upstream.status(), StatusCode::BAD_GATEWAY);
+    }
+
+    #[tokio::test]
+    async fn test_stream_proxy_returns_502_before_committing_headers_on_page0_error() {
+        let base = std::env::temp_dir().join(format!(
+            "tg_core_stream_502_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let state = build_app_state(
+            base.join("files"),
+            base.join("cache"),
+            32,
+            "test_core_token_502".to_string(),
+            [0x44u8; 32],
+        )
+        .unwrap();
+        let meta = MediaStreamMeta {
+            chat_id: 12345,
+            message_id: 99,
+            dc_id: 2,
+            doc_id: 555_001,
+            access_hash: 777,
+            file_reference: vec![1, 2, 3],
+            size_bytes: 2 * 1024 * 1024,
+            mime_type: "video/x-matroska".to_string(),
+            filename: "movie.mkv".to_string(),
+            is_photo: false,
+            photo_thumb_size: String::new(),
+        };
+        state.stream_engine.put_media_meta(meta).await;
+        let st = state.mint_ephemeral_stream_token(12345, 99).unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let router = build_router(Arc::clone(&state));
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let req = format!(
+            "GET /stream/ephemeral/12345/99/movie.mkv?st={st} HTTP/1.1\r\nHost: 127.0.0.1\r\nRange: bytes=0-1048575\r\nConnection: close\r\n\r\n"
+        );
+        let resp = send_raw_http(port, &req).await;
+        assert!(
+            resp.starts_with("HTTP/1.1 502"),
+            "expected 502 instead of truncated 206, got: {resp}"
+        );
 
         srv.abort();
         let _ = std::fs::remove_dir_all(&base);

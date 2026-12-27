@@ -72,6 +72,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -134,15 +135,20 @@ suspend fun requestFocusWithRetry(
     requester: FocusRequester,
     attempts: Int = 3,
     delayMs: Long = 60L,
+    isFocused: (() -> Boolean)? = null,
 ): Boolean {
     repeat(attempts) { attempt ->
         withFrameNanos { }
         if (attempt > 0) delay(delayMs)
-        val ok = runCatching {
-            val res: Any? = requester.requestFocus()
-            res != false
+        val requested = runCatching {
+            requester.requestFocus()
+            true
         }.getOrDefault(false)
-        if (ok) return true
+        if (requested) {
+            if (isFocused == null) return true
+            withFrameNanos { }
+            if (isFocused()) return true
+        }
     }
     return false
 }
@@ -170,21 +176,28 @@ private fun RoundRect.insetBy(delta: Float): RoundRect {
 
 class TvLastFocusHolder {
     var lastRequester: FocusRequester? = null
+    private var lastIsFocused: (() -> Boolean)? = null
 
-    fun remember(requester: FocusRequester) {
+    fun remember(requester: FocusRequester, isFocused: (() -> Boolean)? = null) {
         lastRequester = requester
+        lastIsFocused = isFocused
     }
 
     fun clear() {
         lastRequester = null
+        lastIsFocused = null
     }
 
-    fun restore(): Boolean {
+    fun restore(isFocused: (() -> Boolean)? = null): Boolean {
         val req = lastRequester ?: return false
-        return runCatching {
-            val res: Any? = req.requestFocus()
-            res != false
+        val requested = runCatching {
+            req.requestFocus()
+            true
         }.getOrDefault(false)
+        if (!requested) return false
+        val checkLast = lastIsFocused?.invoke() ?: true
+        val checkCaller = isFocused?.invoke() ?: true
+        return checkLast && checkCaller
     }
 }
 
@@ -1943,14 +1956,24 @@ fun TvSidePanel(title: String, dismiss: () -> Unit, showBack: Boolean = true, ac
         val first = remember { FocusRequester() }
         val slide = remember { androidx.compose.animation.core.Animatable(1f) }
         LaunchedEffect(Unit) {
+            launch { slide.animateTo(0f, tween(200)) }
             requestFocusWithRetry(first)
-            slide.animateTo(0f, androidx.compose.animation.core.tween(200))
         }
         BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.28f))) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .focusProperties { canFocus = false }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = dismiss,
+                    ),
+            )
             Column(Modifier.align(Alignment.CenterEnd).width((maxWidth * .30f).coerceAtLeast(300.dp).coerceAtMost(maxWidth))
                 .fillMaxHeight().graphicsLayer { translationX = size.width * slide.value }
                 .clip(RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp))
-                .background(p.bgSurface).verticalScroll(rememberScrollState()).padding(22.dp),
+                .background(p.bgSurface).focusGroup().verticalScroll(rememberScrollState()).padding(22.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(title, color = p.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 actions(Modifier.fillMaxWidth().focusRequester(first))

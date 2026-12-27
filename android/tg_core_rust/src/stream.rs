@@ -29,6 +29,7 @@ pub struct MediaStreamMeta {
 }
 
 pub type DcAuthKey = (usize, i32);
+type DcDisconnectKey = (usize, i32, bool, Option<usize>);
 type AccountSemaphoreMap = HashMap<usize, Arc<Semaphore>>;
 type RefreshLockMap = BoundedLruMap<(i64, i32), Arc<Mutex<()>>>;
 type PageFetchWatch = watch::Receiver<Option<Result<Bytes, String>>>;
@@ -46,7 +47,9 @@ enum DcAuthState {
     Authing {
         rx: watch::Receiver<Option<Result<(), String>>>,
     },
-    Authed,
+    Authed {
+        gen: u64,
+    },
     Failed {
         reason: String,
         backoff_until: std::time::Instant,
@@ -60,7 +63,9 @@ pub struct StreamEngine {
     pub pacer: Arc<AntiBanPacer>,
     pub telemetry: Arc<TelemetryStore>,
     dc_auth_states: Arc<RwLock<HashMap<DcAuthKey, DcAuthState>>>,
-    dc_disconnect_cooldowns: Mutex<HashMap<(usize, i32, bool), std::time::Instant>>,
+    dc_auth_gen: Arc<AtomicU64>,
+    lane_dc_disconnected_gen: Mutex<HashMap<DcDisconnectKey, u64>>,
+    dc_disconnect_cooldowns: Mutex<HashMap<DcDisconnectKey, std::time::Instant>>,
     media_meta: Mutex<BoundedLruMap<(i64, i32), MediaStreamMeta>>,
     refresh_locks: Mutex<RefreshLockMap>,
     in_flight: Arc<Mutex<HashMap<PageKey, InFlightEntry>>>,
@@ -76,8 +81,16 @@ pub struct StreamEngine {
 }
 
 const MAX_FETCH_ATTEMPTS: usize = 3;
-const LOOKAHEAD_PAGES: usize = 6;
+const LOOKAHEAD_PAGES: usize = 4;
+const MAX_CANCELLED_WAIT_RETRIES: usize = 3;
+const FILE_MIGRATE_ERROR_CODE: i32 = 303;
+const MAX_FILE_MIGRATE_REDIRECTS: usize = 2;
 const DC_DISCONNECT_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(5);
+const BULK_MAX_COOLDOWN_SLEEP: std::time::Duration = std::time::Duration::from_secs(6);
+const EXPRESS_PAGE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(18);
+const BULK_PAGE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(24);
+const EXPRESS_RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+const BULK_RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const MTPROTO_RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 async fn wait_for_prefetch_gen_change(rx: &mut watch::Receiver<u64>, expected_gen: u64) {
@@ -92,9 +105,52 @@ fn is_runner_dropped_error(err_str: &str) -> bool {
     tg_core_common::is_runner_dropped_error(err_str)
 }
 
-fn should_disconnect_dc_now(
-    cooldowns: &mut HashMap<(usize, i32, bool), std::time::Instant>,
-    key: (usize, i32, bool),
+fn extract_file_migrate_dc(err: &grammers_mtsender::InvocationError) -> Option<i32> {
+    match err {
+        grammers_mtsender::InvocationError::Rpc(rpc)
+            if rpc.code == FILE_MIGRATE_ERROR_CODE && rpc.name == "FILE_MIGRATE" =>
+        {
+            rpc.value
+                .and_then(|v| i32::try_from(v).ok())
+                .filter(|&dc| dc > 0)
+        }
+        _ => None,
+    }
+}
+
+fn build_get_file_request(
+    meta: &MediaStreamMeta,
+    page_offset: i64,
+) -> tl::functions::upload::GetFile {
+    let location = if meta.is_photo {
+        tl::enums::InputFileLocation::InputPhotoFileLocation(tl::types::InputPhotoFileLocation {
+            id: meta.doc_id,
+            access_hash: meta.access_hash,
+            file_reference: meta.file_reference.clone(),
+            thumb_size: meta.photo_thumb_size.clone(),
+        })
+    } else {
+        tl::enums::InputFileLocation::InputDocumentFileLocation(
+            tl::types::InputDocumentFileLocation {
+                id: meta.doc_id,
+                access_hash: meta.access_hash,
+                file_reference: meta.file_reference.clone(),
+                thumb_size: String::new(),
+            },
+        )
+    };
+    tl::functions::upload::GetFile {
+        precise: true,
+        cdn_supported: false,
+        location,
+        offset: page_offset,
+        limit: CHUNK_PAGE_SIZE as i32,
+    }
+}
+
+fn should_disconnect_dc_now<K: Eq + std::hash::Hash>(
+    cooldowns: &mut HashMap<K, std::time::Instant>,
+    key: K,
     now: std::time::Instant,
 ) -> bool {
     if let Some(last) = cooldowns.get(&key) {
@@ -250,6 +306,8 @@ impl StreamEngine {
             pacer,
             telemetry,
             dc_auth_states: Arc::new(RwLock::new(HashMap::new())),
+            dc_auth_gen: Arc::new(AtomicU64::new(1)),
+            lane_dc_disconnected_gen: Mutex::new(HashMap::new()),
             dc_disconnect_cooldowns: Mutex::new(HashMap::new()),
             media_meta: Mutex::new(BoundedLruMap::new(MAX_MEDIA_META_ENTRIES)),
             refresh_locks: Mutex::new(BoundedLruMap::new(MAX_REFRESH_LOCK_ENTRIES)),
@@ -315,13 +373,14 @@ impl StreamEngine {
         slot: usize,
         dc_id: i32,
         is_express: bool,
+        lane_idx: Option<usize>,
         handle: &grammers_mtsender::SenderPoolHandle,
-    ) {
+    ) -> bool {
         let should = {
             let mut map = self.dc_disconnect_cooldowns.lock().await;
             should_disconnect_dc_now(
                 &mut map,
-                (slot, dc_id, is_express),
+                (slot, dc_id, is_express, lane_idx),
                 std::time::Instant::now(),
             )
         };
@@ -329,6 +388,7 @@ impl StreamEngine {
             handle.disconnect_from_dc(dc_id);
             self.telemetry.record_dc_disconnect(dc_id);
         }
+        should
     }
 
     pub async fn put_media_meta(&self, meta: MediaStreamMeta) {
@@ -346,16 +406,27 @@ impl StreamEngine {
     pub async fn clear_authed_dcs_for_slot(&self, slot: usize) {
         let mut st = self.dc_auth_states.write().await;
         st.retain(|(s, _), _| *s != slot);
+        let mut seen = self.lane_dc_disconnected_gen.lock().await;
+        seen.retain(|(s, _, _, _), _| *s != slot);
     }
 
     pub async fn clear_authed_dc(&self, slot: usize, dc_id: i32) {
         let mut st = self.dc_auth_states.write().await;
         st.remove(&(slot, dc_id));
+        let mut seen = self.lane_dc_disconnected_gen.lock().await;
+        seen.retain(|(s, d, _, _), _| !(*s == slot && *d == dc_id));
+    }
+
+    async fn authed_dc_gen(&self, slot: usize, dc_id: i32) -> Option<u64> {
+        let map = self.dc_auth_states.read().await;
+        match map.get(&(slot, dc_id)) {
+            Some(DcAuthState::Authed { gen }) => Some(*gen),
+            _ => None,
+        }
     }
 
     pub async fn is_dc_authed(&self, slot: usize, dc_id: i32) -> bool {
-        let map = self.dc_auth_states.read().await;
-        matches!(map.get(&(slot, dc_id)), Some(DcAuthState::Authed))
+        self.authed_dc_gen(slot, dc_id).await.is_some()
     }
 
     pub async fn cleanup_account_semaphores(&self, slot: Option<usize>) {
@@ -513,7 +584,7 @@ impl StreamEngine {
         let maybe_rx = {
             let map = self.dc_auth_states.read().await;
             match map.get(&key) {
-                Some(DcAuthState::Authed) => return Ok(()),
+                Some(DcAuthState::Authed { .. }) => return Ok(()),
                 Some(DcAuthState::Authing { rx }) => Some(rx.clone()),
                 Some(DcAuthState::Failed {
                     reason,
@@ -539,7 +610,7 @@ impl StreamEngine {
             // singleflight under write lock so concurrent callers share one dc auth
             let mut map = self.dc_auth_states.write().await;
             let prev_failures = match map.get(&key) {
-                Some(DcAuthState::Authed) => return Ok(()),
+                Some(DcAuthState::Authed { .. }) => return Ok(()),
                 Some(DcAuthState::Authing { rx }) => {
                     let mut rx_c = rx.clone();
                     drop(map);
@@ -568,12 +639,14 @@ impl StreamEngine {
             map.insert(key, DcAuthState::Authing { rx: rx.clone() });
 
             let states_ref = Arc::clone(&self.dc_auth_states);
+            let gen_ref = Arc::clone(&self.dc_auth_gen);
             tokio::spawn(async move {
                 let res = handshake_fn().await;
                 match &res {
                     Ok(()) => {
+                        let gen = gen_ref.fetch_add(1, Ordering::Relaxed);
                         let mut st = states_ref.write().await;
-                        st.insert(key, DcAuthState::Authed);
+                        st.insert(key, DcAuthState::Authed { gen });
                     }
                     Err(err) => {
                         let backoff = if let Some(fw_secs) = extract_flood_wait_secs(err) {
@@ -666,30 +739,51 @@ impl StreamEngine {
         self.telemetry.record_cache_miss();
 
         let mut guard = {
-            let mut map = self.in_flight.lock().await;
-            if let Some(existing) = map.get(&key) {
-                let mut existing_rx = existing.rx.clone();
-                drop(map);
-                loop {
-                    if let Some(res) = existing_rx.borrow().clone() {
-                        if res.is_ok() {
-                            self.telemetry.record_singleflight_hit();
+            let mut cancel_retries = 0usize;
+            loop {
+                let mut map = self.in_flight.lock().await;
+                if let Some(existing) = map.get(&key) {
+                    let mut existing_rx = existing.rx.clone();
+                    drop(map);
+                    let waited = loop {
+                        if let Some(res) = existing_rx.borrow().clone() {
+                            break res;
                         }
-                        return res;
-                    }
-                    if existing_rx.changed().await.is_err() {
-                        return Err("in-flight page fetch dropped".to_string());
+                        if existing_rx.changed().await.is_err() {
+                            break Err("in-flight page fetch dropped".to_string());
+                        }
+                    };
+                    match waited {
+                        Ok(bytes) => {
+                            self.telemetry.record_singleflight_hit();
+                            return Ok(bytes);
+                        }
+                        Err(ref err)
+                            if (err == "in-flight page fetch cancelled"
+                                || err == "in-flight page fetch dropped")
+                                && cancel_retries < MAX_CANCELLED_WAIT_RETRIES =>
+                        {
+                            cancel_retries += 1;
+                            if let Some(bytes) = self.ram_cache.get(&key) {
+                                self.telemetry.record_ram_hit();
+                                self.pacer.record_delivered_bytes(bytes.len());
+                                return Ok(bytes);
+                            }
+                            tokio::task::yield_now().await;
+                            continue;
+                        }
+                        Err(err) => return Err(err),
                     }
                 }
-            }
-            let (tx, rx) = watch::channel(None);
-            let gen = self.in_flight_gen.fetch_add(1, Ordering::Relaxed);
-            map.insert(key, InFlightEntry { gen, rx });
-            InFlightGuard {
-                in_flight: Arc::clone(&self.in_flight),
-                key,
-                gen,
-                tx: Some(tx),
+                let (tx, rx) = watch::channel(None);
+                let gen = self.in_flight_gen.fetch_add(1, Ordering::Relaxed);
+                map.insert(key, InFlightEntry { gen, rx });
+                break InFlightGuard {
+                    in_flight: Arc::clone(&self.in_flight),
+                    key,
+                    gen,
+                    tx: Some(tx),
+                };
             }
         };
 
@@ -767,67 +861,111 @@ impl StreamEngine {
         let mut current_meta = meta.clone();
         let mut last_err = String::from("No accounts succeeded");
         let total_attempts = ordered.len().max(MAX_FETCH_ATTEMPTS);
+        let page_deadline = tokio::time::Instant::now()
+            + if is_express {
+                EXPRESS_PAGE_DEADLINE
+            } else {
+                BULK_PAGE_DEADLINE
+            };
+        let per_rpc_timeout = if is_express {
+            EXPRESS_RPC_TIMEOUT
+        } else {
+            BULK_RPC_TIMEOUT
+        };
 
         for attempt in 0..total_attempts {
+            let Some(rem) = page_deadline.checked_duration_since(tokio::time::Instant::now())
+            else {
+                break;
+            };
+            if rem.is_zero() {
+                break;
+            }
+
             let slot = ordered[attempt % ordered.len()];
             let Some(slot_entry) = pool.get_slot(slot).await else {
                 continue;
             };
 
-            let max_cooldown_wait = if is_express {
-                Some(EXPRESS_MAX_COOLDOWN_SLEEP)
+            let base_cooldown_cap = if is_express {
+                EXPRESS_MAX_COOLDOWN_SLEEP
             } else {
-                None
+                BULK_MAX_COOLDOWN_SLEEP
             };
+            let max_cooldown_wait = Some(base_cooldown_cap.min(rem));
             if let Err(rem_secs) = self
                 .pacer
                 .wait_for_slot_bounded(slot, CHUNK_PAGE_SIZE, is_express, max_cooldown_wait)
                 .await
             {
-                last_err = format!("FLOOD_WAIT_{rem_secs}: express slot {slot} cooling");
+                last_err = format!(
+                    "FLOOD_WAIT_{rem_secs}: {} slot {slot} cooling",
+                    if is_express { "express" } else { "bulk" }
+                );
                 if attempt + 1 >= ordered.len() {
                     break;
                 }
                 continue;
             }
 
-            let _account_permit = self
-                .get_account_semaphore(slot, is_express)
-                .await
-                .acquire_owned()
-                .await
-                .map_err(|e| e.to_string())?;
+            let Some(rem) = page_deadline.checked_duration_since(tokio::time::Instant::now())
+            else {
+                break;
+            };
+            let Ok(_account_permit) = tokio::time::timeout(
+                rem,
+                self.get_account_semaphore(slot, is_express)
+                    .await
+                    .acquire_owned(),
+            )
+            .await
+            else {
+                if last_err == "No accounts succeeded" {
+                    last_err = format!("GetFile timeout waiting for slot {slot} permit");
+                }
+                break;
+            };
+            let _account_permit = _account_permit.map_err(|e| e.to_string())?;
 
             let _permit = if !is_express {
-                Some(
-                    self.bulk_semaphore
-                        .acquire()
-                        .await
-                        .map_err(|e| e.to_string())?,
-                )
+                let Some(rem) = page_deadline.checked_duration_since(tokio::time::Instant::now())
+                else {
+                    break;
+                };
+                let Ok(acq) = tokio::time::timeout(rem, self.bulk_semaphore.acquire()).await else {
+                    if last_err == "No accounts succeeded" {
+                        last_err = "GetFile timeout waiting for bulk permit".to_string();
+                    }
+                    break;
+                };
+                Some(acq.map_err(|e| e.to_string())?)
             } else {
                 None
             };
 
-            let (mut client, mut pool_handle) = if is_express {
-                slot_entry.express_client_and_handle()
+            let (mut lane_idx, mut client, mut pool_handle) = if is_express {
+                let (c, h) = slot_entry.express_client_and_handle();
+                (None, c, h)
             } else {
-                slot_entry.next_bulk_client_and_handle()
+                let (idx, c, h) = slot_entry.next_bulk_lane();
+                (Some(idx), c, h)
             };
 
-            if !slot_entry.is_runner_alive(is_express) {
+            if !slot_entry.is_lane_alive(is_express, lane_idx) {
                 let msg = format!("SenderPoolRunner exited on slot {slot} (express={is_express})");
                 self.telemetry.record_runner_drop(current_meta.dc_id, &msg);
-                let recovered = slot_entry.recover_dead_lanes(is_express, false);
+                let recovered = slot_entry.recover_dead_lanes_for(is_express, lane_idx, false);
                 if recovered > 0 {
                     self.telemetry.record_runner_recovery(
                         current_meta.dc_id,
                         &format!("slot={slot} express={is_express} lanes={recovered}"),
                     );
-                    (client, pool_handle) = if is_express {
-                        slot_entry.express_client_and_handle()
+                    (lane_idx, client, pool_handle) = if is_express {
+                        let (c, h) = slot_entry.express_client_and_handle();
+                        (None, c, h)
                     } else {
-                        slot_entry.next_bulk_client_and_handle()
+                        let (idx, c, h) = slot_entry.next_bulk_lane();
+                        (Some(idx), c, h)
                     };
                 } else {
                     last_err = msg;
@@ -846,217 +984,324 @@ impl StreamEngine {
                 .session
                 .home_dc_id()
                 .unwrap_or(current_meta.dc_id);
-            if let Err(e) = self
-                .ensure_dc_authed(&client, slot, current_meta.dc_id, home_dc)
-                .await
+            let Some(rem) = page_deadline.checked_duration_since(tokio::time::Instant::now())
+            else {
+                break;
+            };
+            match tokio::time::timeout(
+                rem,
+                self.ensure_dc_authed(&client, slot, current_meta.dc_id, home_dc),
+            )
+            .await
             {
-                let in_backoff = e.contains("auth in backoff");
-                last_err = e;
-                if in_backoff && attempt + 1 >= ordered.len() {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    let in_backoff = e.contains("auth in backoff");
+                    last_err = e;
+                    if in_backoff && attempt + 1 >= ordered.len() {
+                        break;
+                    }
+                    if attempt + 1 < total_attempts && attempt + 1 >= ordered.len() {
+                        if let Some(rem) =
+                            page_deadline.checked_duration_since(tokio::time::Instant::now())
+                        {
+                            let wait = retry_backoff_duration(attempt + 1 - ordered.len());
+                            if rem <= wait {
+                                break;
+                            }
+                            tokio::time::sleep(wait).await;
+                        } else {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                Err(_) => {
+                    last_err = format!("DC {} auth timed out on slot {slot}", current_meta.dc_id);
                     break;
                 }
-                if attempt + 1 < total_attempts && attempt + 1 >= ordered.len() {
-                    tokio::time::sleep(retry_backoff_duration(attempt + 1 - ordered.len())).await;
-                }
-                continue;
             }
 
-            let location = if current_meta.is_photo {
-                tl::enums::InputFileLocation::InputPhotoFileLocation(
-                    tl::types::InputPhotoFileLocation {
-                        id: current_meta.doc_id,
-                        access_hash: current_meta.access_hash,
-                        file_reference: current_meta.file_reference.clone(),
-                        thumb_size: current_meta.photo_thumb_size.clone(),
-                    },
-                )
-            } else {
-                tl::enums::InputFileLocation::InputDocumentFileLocation(
-                    tl::types::InputDocumentFileLocation {
-                        id: current_meta.doc_id,
-                        access_hash: current_meta.access_hash,
-                        file_reference: current_meta.file_reference.clone(),
-                        thumb_size: String::new(),
-                    },
-                )
-            };
+            let mut req = build_get_file_request(&current_meta, page_offset);
+            let mut migrate_redirects = 0usize;
+            let mut stale_disconnect_tried = false;
+            let mut reauth_tried = false;
+            let mut file_ref_refreshed = false;
+            let mut stop_all_attempts = false;
 
-            let req = tl::functions::upload::GetFile {
-                precise: true,
-                cdn_supported: false,
-                location,
-                offset: page_offset,
-                limit: CHUNK_PAGE_SIZE as i32,
-            };
-
-            let timeout_secs = if is_express { 12 } else { 20 };
-            let wire_start = std::time::Instant::now();
-            let res = tokio::time::timeout(
-                std::time::Duration::from_secs(timeout_secs),
-                client.invoke_in_dc(current_meta.dc_id, &req),
-            )
-            .await;
-
-            match res {
-                Ok(Ok(tl::enums::upload::File::File(f))) => {
-                    let lat_ms = wire_start.elapsed().as_millis() as u64;
-                    self.telemetry
-                        .record_chunk_success(current_meta.dc_id, f.bytes.len(), lat_ms);
-                    self.pacer.report_success(slot, f.bytes.len()).await;
-                    return Ok(Bytes::from(f.bytes));
+            loop {
+                let Some(rem) = page_deadline.checked_duration_since(tokio::time::Instant::now())
+                else {
+                    stop_all_attempts = true;
+                    break;
+                };
+                if rem.is_zero() {
+                    stop_all_attempts = true;
+                    break;
                 }
-                Ok(Ok(tl::enums::upload::File::CdnRedirect(_))) => {
-                    self.telemetry.record_error(
-                        current_meta.dc_id,
-                        "cdn_redirect",
-                        "CDN redirects unsupported",
-                    );
-                    return Err("CDN redirects unsupported".to_string());
-                }
-                Ok(Err(e)) => {
-                    let err_str = format!("{e:?}");
-                    if err_str.contains("AUTH_KEY_UNREGISTERED") {
+                let rpc_timeout = per_rpc_timeout.min(rem);
+                let wire_start = std::time::Instant::now();
+                let res = tokio::time::timeout(
+                    rpc_timeout,
+                    client.invoke_in_dc(current_meta.dc_id, &req),
+                )
+                .await;
+
+                match res {
+                    Ok(Ok(tl::enums::upload::File::File(f))) => {
+                        let lat_ms = wire_start.elapsed().as_millis() as u64;
+                        self.telemetry.record_chunk_success(
+                            current_meta.dc_id,
+                            f.bytes.len(),
+                            lat_ms,
+                        );
+                        self.pacer.report_success(slot, f.bytes.len()).await;
+                        if current_meta.dc_id != meta.dc_id {
+                            self.put_media_meta(current_meta.clone()).await;
+                        }
+                        return Ok(Bytes::from(f.bytes));
+                    }
+                    Ok(Ok(tl::enums::upload::File::CdnRedirect(_))) => {
+                        self.telemetry.record_error(
+                            current_meta.dc_id,
+                            "cdn_redirect",
+                            "CDN redirects unsupported",
+                        );
+                        return Err("CDN redirects unsupported".to_string());
+                    }
+                    Ok(Err(e)) => {
+                        if let Some(target_dc) = extract_file_migrate_dc(&e) {
+                            let err_str = format!("{e:?}");
+                            if migrate_redirects < MAX_FILE_MIGRATE_REDIRECTS
+                                && target_dc != current_meta.dc_id
+                            {
+                                migrate_redirects += 1;
+                                current_meta.dc_id = target_dc;
+                                let Some(rem) = page_deadline
+                                    .checked_duration_since(tokio::time::Instant::now())
+                                else {
+                                    last_err = err_str;
+                                    stop_all_attempts = true;
+                                    break;
+                                };
+                                match tokio::time::timeout(
+                                    rem,
+                                    self.ensure_dc_authed(&client, slot, target_dc, home_dc),
+                                )
+                                .await
+                                {
+                                    Ok(Ok(())) => {
+                                        stale_disconnect_tried = false;
+                                        reauth_tried = false;
+                                        continue;
+                                    }
+                                    Ok(Err(auth_err)) => {
+                                        last_err = auth_err;
+                                        break;
+                                    }
+                                    Err(_) => {
+                                        last_err = format!(
+                                            "DC {target_dc} auth timed out after FILE_MIGRATE"
+                                        );
+                                        stop_all_attempts = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            self.telemetry.record_error(
+                                current_meta.dc_id,
+                                "file_migrate",
+                                &err_str,
+                            );
+                            last_err = err_str;
+                            break;
+                        }
+
+                        let err_str = format!("{e:?}");
+                        if err_str.contains("AUTH_KEY_UNREGISTERED") {
+                            let disconnect_key = (slot, current_meta.dc_id, is_express, lane_idx);
+                            let cur_gen = self.authed_dc_gen(slot, current_meta.dc_id).await;
+                            let already_disconnected_for_gen = if let Some(g) = cur_gen {
+                                self.lane_dc_disconnected_gen
+                                    .lock()
+                                    .await
+                                    .get(&disconnect_key)
+                                    .copied()
+                                    == Some(g)
+                            } else {
+                                false
+                            };
+                            if !stale_disconnect_tried
+                                && cur_gen.is_some()
+                                && !already_disconnected_for_gen
+                            {
+                                stale_disconnect_tried = true;
+                                let disconnected = self
+                                    .maybe_disconnect_dc(
+                                        slot,
+                                        current_meta.dc_id,
+                                        is_express,
+                                        lane_idx,
+                                        &pool_handle,
+                                    )
+                                    .await;
+                                if disconnected {
+                                    if let Some(g) = cur_gen {
+                                        self.lane_dc_disconnected_gen
+                                            .lock()
+                                            .await
+                                            .insert(disconnect_key, g);
+                                    }
+                                    continue;
+                                }
+                            }
+                            if !reauth_tried {
+                                reauth_tried = true;
+                                self.maybe_disconnect_dc(
+                                    slot,
+                                    current_meta.dc_id,
+                                    is_express,
+                                    lane_idx,
+                                    &pool_handle,
+                                )
+                                .await;
+                                self.clear_authed_dc(slot, current_meta.dc_id).await;
+                                let Some(rem) = page_deadline
+                                    .checked_duration_since(tokio::time::Instant::now())
+                                else {
+                                    last_err = err_str;
+                                    stop_all_attempts = true;
+                                    break;
+                                };
+                                if let Ok(Ok(())) = tokio::time::timeout(
+                                    rem,
+                                    self.ensure_dc_authed(
+                                        &client,
+                                        slot,
+                                        current_meta.dc_id,
+                                        home_dc,
+                                    ),
+                                )
+                                .await
+                                {
+                                    continue;
+                                }
+                            }
+                            self.telemetry
+                                .record_error(current_meta.dc_id, "auth_key", &err_str);
+                            last_err = err_str;
+                            break;
+                        } else if err_str.contains("FILE_REFERENCE_EXPIRED") {
+                            if !file_ref_refreshed {
+                                file_ref_refreshed = true;
+                                let Some(rem) = page_deadline
+                                    .checked_duration_since(tokio::time::Instant::now())
+                                else {
+                                    last_err = err_str;
+                                    stop_all_attempts = true;
+                                    break;
+                                };
+                                if let Ok(Ok(refreshed)) = tokio::time::timeout(
+                                    rem,
+                                    self.refresh_file_reference(
+                                        pool,
+                                        current_meta.chat_id,
+                                        current_meta.message_id,
+                                    ),
+                                )
+                                .await
+                                {
+                                    current_meta = refreshed;
+                                    req = build_get_file_request(&current_meta, page_offset);
+                                    continue;
+                                }
+                            }
+                            self.telemetry.record_error(
+                                current_meta.dc_id,
+                                "file_ref_expired",
+                                &err_str,
+                            );
+                            last_err = err_str;
+                            break;
+                        } else if let Some(wait_secs) = extract_flood_wait_secs(&err_str) {
+                            self.telemetry
+                                .record_flood_wait(current_meta.dc_id, wait_secs);
+                            self.pacer.report_flood_wait(slot, wait_secs).await;
+                            last_err = format!("FLOOD_WAIT_{wait_secs}: {err_str}");
+                            if wait_secs > 5 && attempt + 1 >= ordered.len() {
+                                stop_all_attempts = true;
+                            }
+                            break;
+                        } else if is_runner_dropped_error(&err_str) {
+                            self.telemetry
+                                .record_runner_drop(current_meta.dc_id, &err_str);
+                            if !slot_entry.is_lane_alive(is_express, lane_idx) {
+                                let recovered =
+                                    slot_entry.recover_dead_lanes_for(is_express, lane_idx, false);
+                                if recovered > 0 {
+                                    self.telemetry.record_runner_recovery(
+                                        current_meta.dc_id,
+                                        &format!(
+                                            "slot={slot} express={is_express} lanes={recovered}"
+                                        ),
+                                    );
+                                }
+                            }
+                            last_err = err_str;
+                            break;
+                        } else if is_permanent_file_rpc_error(&err_str) {
+                            self.telemetry.record_error(
+                                current_meta.dc_id,
+                                "permanent_rpc",
+                                &err_str,
+                            );
+                            if slot > 0 {
+                                pool.mark_chat_inaccessible(slot, current_meta.chat_id)
+                                    .await;
+                            }
+                            last_err = err_str;
+                            if attempt + 1 >= ordered.len() {
+                                stop_all_attempts = true;
+                            }
+                            break;
+                        } else {
+                            self.telemetry
+                                .record_error(current_meta.dc_id, "rpc", &err_str);
+                            last_err = err_str;
+                            break;
+                        }
+                    }
+                    Err(_) => {
+                        let msg = format!("GetFile timeout on slot {slot}");
+                        self.telemetry.record_timeout(current_meta.dc_id, &msg);
                         self.maybe_disconnect_dc(
                             slot,
                             current_meta.dc_id,
                             is_express,
+                            lane_idx,
                             &pool_handle,
                         )
                         .await;
-                        self.clear_authed_dc(slot, current_meta.dc_id).await;
-                        if self
-                            .ensure_dc_authed(&client, slot, current_meta.dc_id, home_dc)
-                            .await
-                            .is_ok()
-                        {
-                            let retry_start = std::time::Instant::now();
-                            if let Ok(Ok(tl::enums::upload::File::File(f))) = tokio::time::timeout(
-                                std::time::Duration::from_secs(timeout_secs),
-                                client.invoke_in_dc(current_meta.dc_id, &req),
-                            )
-                            .await
-                            {
-                                let lat_ms = retry_start.elapsed().as_millis() as u64;
-                                self.telemetry.record_chunk_success(
-                                    current_meta.dc_id,
-                                    f.bytes.len(),
-                                    lat_ms,
-                                );
-                                self.pacer.report_success(slot, f.bytes.len()).await;
-                                return Ok(Bytes::from(f.bytes));
-                            }
-                        }
-                        self.telemetry
-                            .record_error(current_meta.dc_id, "auth_key", &err_str);
-                        last_err = err_str;
-                    } else if err_str.contains("FILE_REFERENCE_EXPIRED") {
-                        if let Ok(refreshed) = self
-                            .refresh_file_reference(
-                                pool,
-                                current_meta.chat_id,
-                                current_meta.message_id,
-                            )
-                            .await
-                        {
-                            current_meta = refreshed;
-                            let retry_loc = if current_meta.is_photo {
-                                tl::enums::InputFileLocation::InputPhotoFileLocation(
-                                    tl::types::InputPhotoFileLocation {
-                                        id: current_meta.doc_id,
-                                        access_hash: current_meta.access_hash,
-                                        file_reference: current_meta.file_reference.clone(),
-                                        thumb_size: current_meta.photo_thumb_size.clone(),
-                                    },
-                                )
-                            } else {
-                                tl::enums::InputFileLocation::InputDocumentFileLocation(
-                                    tl::types::InputDocumentFileLocation {
-                                        id: current_meta.doc_id,
-                                        access_hash: current_meta.access_hash,
-                                        file_reference: current_meta.file_reference.clone(),
-                                        thumb_size: String::new(),
-                                    },
-                                )
-                            };
-                            let retry_req = tl::functions::upload::GetFile {
-                                precise: true,
-                                cdn_supported: false,
-                                location: retry_loc,
-                                offset: page_offset,
-                                limit: CHUNK_PAGE_SIZE as i32,
-                            };
-                            let retry_start = std::time::Instant::now();
-                            if let Ok(Ok(tl::enums::upload::File::File(f))) = tokio::time::timeout(
-                                std::time::Duration::from_secs(timeout_secs),
-                                client.invoke_in_dc(current_meta.dc_id, &retry_req),
-                            )
-                            .await
-                            {
-                                let lat_ms = retry_start.elapsed().as_millis() as u64;
-                                self.telemetry.record_chunk_success(
-                                    current_meta.dc_id,
-                                    f.bytes.len(),
-                                    lat_ms,
-                                );
-                                self.pacer.report_success(slot, f.bytes.len()).await;
-                                return Ok(Bytes::from(f.bytes));
-                            }
-                        }
-                        self.telemetry.record_error(
-                            current_meta.dc_id,
-                            "file_ref_expired",
-                            &err_str,
-                        );
-                        last_err = err_str;
-                    } else if let Some(wait_secs) = extract_flood_wait_secs(&err_str) {
-                        self.telemetry
-                            .record_flood_wait(current_meta.dc_id, wait_secs);
-                        self.pacer.report_flood_wait(slot, wait_secs).await;
-                        last_err = format!("FLOOD_WAIT_{wait_secs}: {err_str}");
-                        if wait_secs > 5 && attempt + 1 >= ordered.len() {
-                            break;
-                        }
-                        continue;
-                    } else if is_runner_dropped_error(&err_str) {
-                        self.telemetry
-                            .record_runner_drop(current_meta.dc_id, &err_str);
-                        let recovered = slot_entry.recover_dead_lanes(is_express, true);
-                        if recovered > 0 {
-                            self.telemetry.record_runner_recovery(
-                                current_meta.dc_id,
-                                &format!("slot={slot} express={is_express} lanes={recovered}"),
-                            );
-                        }
-                        last_err = err_str;
-                    } else if is_permanent_file_rpc_error(&err_str) {
-                        self.telemetry
-                            .record_error(current_meta.dc_id, "permanent_rpc", &err_str);
-                        if slot > 0 {
-                            pool.mark_chat_inaccessible(slot, current_meta.chat_id)
-                                .await;
-                        }
-                        last_err = err_str;
-                        if attempt + 1 >= ordered.len() {
-                            break;
-                        }
-                        continue;
-                    } else {
-                        self.telemetry
-                            .record_error(current_meta.dc_id, "rpc", &err_str);
-                        last_err = err_str;
+                        last_err = msg;
+                        break;
                     }
-                }
-                Err(_) => {
-                    let msg = format!("GetFile timeout on slot {slot}");
-                    self.telemetry.record_timeout(current_meta.dc_id, &msg);
-                    self.maybe_disconnect_dc(slot, current_meta.dc_id, is_express, &pool_handle)
-                        .await;
-                    last_err = msg;
                 }
             }
 
+            if stop_all_attempts {
+                break;
+            }
+
             if attempt + 1 < total_attempts && attempt + 1 >= ordered.len() {
-                tokio::time::sleep(retry_backoff_duration(attempt + 1 - ordered.len())).await;
+                let Some(rem) = page_deadline.checked_duration_since(tokio::time::Instant::now())
+                else {
+                    break;
+                };
+                let wait = retry_backoff_duration(attempt + 1 - ordered.len());
+                if rem <= wait {
+                    break;
+                }
+                tokio::time::sleep(wait).await;
             }
         }
 
@@ -1080,11 +1325,10 @@ impl StreamEngine {
             chat_id,
             slot0.resolve_peer_ref_with_dialogs(chat_id).await?,
         );
+        let (client, _) = slot0.express_client_and_handle();
         let msgs = tokio::time::timeout(
             MTPROTO_RPC_TIMEOUT,
-            slot0
-                .express_client
-                .get_messages_by_id(peer_ref, &[message_id]),
+            client.get_messages_by_id(peer_ref, &[message_id]),
         )
         .await
         .map_err(|_| "Timed out refreshing message".to_string())?
@@ -1117,21 +1361,14 @@ impl StreamEngine {
         let engine_head = Arc::clone(self);
         let pool_head = Arc::clone(&pool);
         let meta_head = meta.clone();
-        let mut rx_head = self.prefetch_gen_tx.subscribe();
-        let rx_head_check = rx_head.clone();
+        let rx_head = self.prefetch_gen_tx.subscribe();
         tokio::spawn(async move {
-            tokio::select! {
-                biased;
-                _ = wait_for_prefetch_gen_change(&mut rx_head, gen) => {}
-                _ = async move {
-                    if *rx_head_check.borrow() != gen {
-                        return;
-                    }
-                    let _ = engine_head
-                        .fetch_page(&pool_head, &meta_head, 0, true)
-                        .await;
-                } => {}
+            if *rx_head.borrow() != gen {
+                return;
             }
+            let _ = engine_head
+                .fetch_page(&pool_head, &meta_head, 0, true)
+                .await;
         });
 
         let page_sz = CHUNK_PAGE_SIZE as u64;
@@ -1140,21 +1377,14 @@ impl StreamEngine {
             let tail_offset = (raw_tail - (raw_tail % page_sz)) as i64;
             if tail_offset > 0 {
                 let engine_tail = Arc::clone(self);
-                let mut rx_tail = self.prefetch_gen_tx.subscribe();
-                let rx_tail_check = rx_tail.clone();
+                let rx_tail = self.prefetch_gen_tx.subscribe();
                 tokio::spawn(async move {
-                    tokio::select! {
-                        biased;
-                        _ = wait_for_prefetch_gen_change(&mut rx_tail, gen) => {}
-                        _ = async move {
-                            if *rx_tail_check.borrow() != gen {
-                                return;
-                            }
-                            let _ = engine_tail
-                                .fetch_page(&pool, &meta, tail_offset, true)
-                                .await;
-                        } => {}
+                    if *rx_tail.borrow() != gen {
+                        return;
                     }
+                    let _ = engine_tail
+                        .fetch_page(&pool, &meta, tail_offset, true)
+                        .await;
                 });
             }
         }
@@ -1195,19 +1425,23 @@ impl StreamEngine {
             let mut rx_cancel = self.prefetch_gen_tx.subscribe();
             let rx_check = rx_cancel.clone();
             tokio::spawn(async move {
-                tokio::select! {
+                // Only cancel while queued before inserting into `in_flight`; never
+                // drop an active singleflight leader that an HTTP request may join.
+                let permit = tokio::select! {
                     biased;
-                    _ = wait_for_prefetch_gen_change(&mut rx_cancel, gen) => {}
-                    _ = async move {
-                        let Ok(_permit) = engine.prefetch_semaphore.acquire().await else {
-                            return;
-                        };
-                        if *rx_check.borrow() != gen {
-                            return;
+                    _ = wait_for_prefetch_gen_change(&mut rx_cancel, gen) => return,
+                    res = engine.prefetch_semaphore.acquire() => {
+                        match res {
+                            Ok(p) => p,
+                            Err(_) => return,
                         }
-                        let _ = engine.fetch_page(&pool_ref, &meta_ref, off, false).await;
-                    } => {}
+                    }
+                };
+                if *rx_check.borrow() != gen {
+                    return;
                 }
+                let _ = engine.fetch_page(&pool_ref, &meta_ref, off, false).await;
+                drop(permit);
             });
         }
     }
@@ -1527,6 +1761,28 @@ mod tests {
             photo_thumb_size: String::new(),
         };
 
+        // Raw watch observer still sees explicit cancellation from InFlightGuard::drop.
+        let key = PageKey {
+            dc_id: meta.dc_id,
+            doc_id: meta.doc_id,
+            offset: 0,
+        };
+        let (tx, mut rx) = watch::channel(None);
+        drop(InFlightGuard {
+            in_flight: Arc::clone(&engine.in_flight),
+            key,
+            gen: 99,
+            tx: Some(tx),
+        });
+        assert!(rx
+            .borrow_and_update()
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap_err()
+            .contains("cancelled"));
+
+        // A real fetch_page_with waiter must recover cleanly by retrying instead of failing.
         let eng_leader = Arc::clone(&engine);
         let meta_leader = meta.clone();
         let leader = tokio::spawn(async move {
@@ -1544,17 +1800,122 @@ mod tests {
 
         let waiter_res = engine
             .fetch_page_with(&meta, 0, || async {
-                Ok(Bytes::from_static(b"should_not_run_while_in_flight"))
+                Ok(Bytes::from_static(b"recovered-after-cancel"))
             })
             .await;
 
         leader.await.unwrap();
-        let err = waiter_res.unwrap_err();
-        assert!(
-            err.contains("cancelled"),
-            "waiter must be notified on leader cancel, got: {err}"
+        assert_eq!(
+            waiter_res.expect("waiter must retry and recover after leader cancel"),
+            Bytes::from_static(b"recovered-after-cancel")
         );
         assert!(engine.in_flight.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_fetch_page_with_waiter_retry_cap_on_repeated_cancels() {
+        let engine = test_engine(4, 4);
+        let meta = MediaStreamMeta {
+            chat_id: 2009,
+            message_id: 79,
+            dc_id: 2,
+            doc_id: 888_009,
+            access_hash: 456,
+            file_reference: vec![1, 2, 3],
+            size_bytes: 1024,
+            mime_type: "video/mp4".to_string(),
+            filename: "cap.mp4".to_string(),
+            is_photo: false,
+            photo_thumb_size: String::new(),
+        };
+        let key = PageKey {
+            dc_id: meta.dc_id,
+            doc_id: meta.doc_id,
+            offset: 0,
+        };
+        let (tx, rx) = watch::channel(Some(Err("in-flight page fetch cancelled".to_string())));
+        engine
+            .in_flight
+            .lock()
+            .await
+            .insert(key, InFlightEntry { gen: 1, rx });
+        let err = engine
+            .fetch_page_with(&meta, 0, || async {
+                Ok(Bytes::from_static(b"unreachable"))
+            })
+            .await
+            .unwrap_err();
+        drop(tx);
+        assert_eq!(err, "in-flight page fetch cancelled");
+    }
+
+    #[test]
+    fn test_extract_file_migrate_dc() {
+        let migrate = grammers_mtsender::InvocationError::Rpc(grammers_mtsender::RpcError {
+            code: 303,
+            name: "FILE_MIGRATE".to_string(),
+            value: Some(4),
+            caused_by: None,
+        });
+        assert_eq!(extract_file_migrate_dc(&migrate), Some(4));
+
+        let phone_migrate = grammers_mtsender::InvocationError::Rpc(grammers_mtsender::RpcError {
+            code: 303,
+            name: "PHONE_MIGRATE".to_string(),
+            value: Some(2),
+            caused_by: None,
+        });
+        assert_eq!(extract_file_migrate_dc(&phone_migrate), None);
+
+        let flood = grammers_mtsender::InvocationError::Rpc(grammers_mtsender::RpcError {
+            code: 420,
+            name: "FLOOD_WAIT".to_string(),
+            value: Some(5),
+            caused_by: None,
+        });
+        assert_eq!(extract_file_migrate_dc(&flood), None);
+
+        let zero_dc = grammers_mtsender::InvocationError::Rpc(grammers_mtsender::RpcError {
+            code: 303,
+            name: "FILE_MIGRATE".to_string(),
+            value: Some(0),
+            caused_by: None,
+        });
+        assert_eq!(extract_file_migrate_dc(&zero_dc), None);
+    }
+
+    #[tokio::test]
+    async fn test_dc_auth_gen_tracks_reauth_and_clears_disconnect_markers() {
+        let engine = test_engine(4, 4);
+        engine
+            .ensure_dc_authed_with(0, 4, || async { Ok(()) })
+            .await
+            .unwrap();
+        let gen1 = engine.authed_dc_gen(0, 4).await.expect("authed gen 1");
+        engine
+            .lane_dc_disconnected_gen
+            .lock()
+            .await
+            .insert((0, 4, false, Some(1)), gen1);
+
+        engine.clear_authed_dc(0, 4).await;
+        assert!(engine.authed_dc_gen(0, 4).await.is_none());
+        assert!(engine.lane_dc_disconnected_gen.lock().await.is_empty());
+
+        engine
+            .ensure_dc_authed_with(0, 4, || async { Ok(()) })
+            .await
+            .unwrap();
+        let gen2 = engine.authed_dc_gen(0, 4).await.expect("authed gen 2");
+        assert!(gen2 > gen1);
+    }
+
+    #[test]
+    fn test_lookahead_and_page_deadlines_within_exoplayer_budget() {
+        assert_eq!(LOOKAHEAD_PAGES, 4);
+        assert!(EXPRESS_PAGE_DEADLINE < std::time::Duration::from_secs(30));
+        assert!(BULK_PAGE_DEADLINE < std::time::Duration::from_secs(30));
+        assert!(BULK_MAX_COOLDOWN_SLEEP <= std::time::Duration::from_secs(8));
     }
 
     #[tokio::test]

@@ -539,11 +539,19 @@ impl Session for FileSession {
 
     fn set_home_dc_id(&self, dc_id: i32) -> BoxFuture<'_, Result<(), FileSessionError>> {
         Box::pin(async move {
-            {
+            let changed = {
                 let mut guard = self.state.lock().map_err(|_| FileSessionError::Poisoned)?;
-                guard.home_dc = dc_id;
+                if guard.home_dc == dc_id {
+                    false
+                } else {
+                    guard.home_dc = dc_id;
+                    true
+                }
+            };
+            if changed {
+                self.save_to_disk_async().await?;
             }
-            self.save_to_disk_async().await
+            Ok(())
         })
     }
 
@@ -559,11 +567,24 @@ impl Session for FileSession {
     fn set_dc_option(&self, dc_option: &DcOption) -> BoxFuture<'_, Result<(), FileSessionError>> {
         let dc_option = dc_option.clone();
         Box::pin(async move {
-            {
+            let changed = {
                 let mut guard = self.state.lock().map_err(|_| FileSessionError::Poisoned)?;
-                guard.dc_options.insert(dc_option.id, dc_option);
+                let same = guard.dc_options.get(&dc_option.id).is_some_and(|prev| {
+                    prev.ipv4 == dc_option.ipv4
+                        && prev.ipv6 == dc_option.ipv6
+                        && prev.auth_key == dc_option.auth_key
+                });
+                if same {
+                    false
+                } else {
+                    guard.dc_options.insert(dc_option.id, dc_option);
+                    true
+                }
+            };
+            if changed {
+                self.save_to_disk_async().await?;
             }
-            self.save_to_disk_async().await
+            Ok(())
         })
     }
 
@@ -866,23 +887,30 @@ impl SlotEntry {
         c
     }
 
-    pub fn next_bulk_client_and_handle(&self) -> (Client, SenderPoolHandle) {
+    pub fn next_bulk_lane(&self) -> (usize, Client, SenderPoolHandle) {
         let lanes = self.bulk_lanes.read().unwrap_or_else(|e| e.into_inner());
         if lanes.is_empty() {
-            return self.express_client_and_handle();
+            let (c, h) = self.express_client_and_handle();
+            return (0, c, h);
         }
         let start = self.next_lane.fetch_add(1, Ordering::Relaxed) % lanes.len();
         for offset in 0..lanes.len() {
-            let (ref c, ref h, ref abort) = lanes[(start + offset) % lanes.len()];
+            let idx = (start + offset) % lanes.len();
+            let (ref c, ref h, ref abort) = lanes[idx];
             if !abort.is_finished() {
-                return (c.clone(), h.clone());
+                return (idx, c.clone(), h.clone());
             }
         }
         let (ref c, ref h, _) = lanes[start];
-        (c.clone(), h.clone())
+        (start, c.clone(), h.clone())
     }
 
-    pub fn is_runner_alive(&self, is_express: bool) -> bool {
+    pub fn next_bulk_client_and_handle(&self) -> (Client, SenderPoolHandle) {
+        let (_, c, h) = self.next_bulk_lane();
+        (c, h)
+    }
+
+    pub fn is_lane_alive(&self, is_express: bool, bulk_lane_idx: Option<usize>) -> bool {
         if self.shutting_down.load(Ordering::Acquire) {
             return false;
         }
@@ -896,8 +924,17 @@ impl SlotEntry {
                     *self.express_lane.read().unwrap_or_else(|e| e.into_inner());
                 return !abort.is_finished();
             }
+            if let Some(idx) = bulk_lane_idx {
+                if let Some((_, _, abort)) = lanes.get(idx) {
+                    return !abort.is_finished();
+                }
+            }
             lanes.iter().any(|(_, _, abort)| !abort.is_finished())
         }
+    }
+
+    pub fn is_runner_alive(&self, is_express: bool) -> bool {
+        self.is_lane_alive(is_express, None)
     }
 
     pub fn runner_health_counts(&self) -> (usize, usize) {
@@ -917,6 +954,17 @@ impl SlotEntry {
     /// healthy lanes and enforcing single-flight + exponential backoff + storm cap.
     /// Returns the number of lanes successfully respawned.
     pub fn recover_dead_lanes(&self, is_express: bool, force: bool) -> usize {
+        self.recover_dead_lanes_for(is_express, None, force)
+    }
+
+    /// Recreate dead runner(s) for the requested lane class, optionally scoped to
+    /// a single bulk lane index so sibling active bulk lanes are never aborted.
+    pub fn recover_dead_lanes_for(
+        &self,
+        is_express: bool,
+        failed_lane_idx: Option<usize>,
+        force: bool,
+    ) -> usize {
         if self.shutting_down.load(Ordering::Acquire) {
             return 0;
         }
@@ -928,11 +976,7 @@ impl SlotEntry {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .len();
-        let candidate_indices: Vec<usize> = if is_express {
-            vec![bulk_len]
-        } else {
-            (0..bulk_len).collect()
-        };
+        let candidate_indices = recovery_candidate_indices(bulk_len, is_express, failed_lane_idx);
 
         let mut recovered = 0usize;
         for lane_idx in candidate_indices {
@@ -1063,6 +1107,20 @@ impl SlotEntry {
             return Ok(PeerId::self_user().to_ambient_ref());
         }
         Ok(peer_id.to_ambient_ref())
+    }
+}
+
+fn recovery_candidate_indices(
+    bulk_len: usize,
+    is_express: bool,
+    failed_lane_idx: Option<usize>,
+) -> Vec<usize> {
+    if is_express {
+        vec![bulk_len]
+    } else if let Some(idx) = failed_lane_idx.filter(|&i| i < bulk_len) {
+        vec![idx]
+    } else {
+        (0..bulk_len).collect()
     }
 }
 
@@ -1226,7 +1284,7 @@ impl MultiAccountPool {
     pub async fn primary_client(&self) -> Option<Client> {
         let entry = self.get_slot(0).await?;
         if entry.authorized.load(Ordering::Acquire) {
-            Some(entry.express_client.clone())
+            Some(entry.express_client_and_handle().0)
         } else {
             None
         }
@@ -1750,5 +1808,49 @@ mod tests {
 
         let after_window = t0 + RUNNER_RECOVERY_WINDOW + std::time::Duration::from_secs(1);
         assert_eq!(st.try_begin(after_window), RecoveryDecision::Proceed);
+    }
+
+    #[test]
+    fn test_recovery_candidate_indices_scopes_single_bulk_lane() {
+        assert_eq!(recovery_candidate_indices(3, true, None), vec![3]);
+        assert_eq!(recovery_candidate_indices(3, true, Some(1)), vec![3]);
+        assert_eq!(recovery_candidate_indices(3, false, Some(1)), vec![1]);
+        assert_eq!(recovery_candidate_indices(3, false, Some(9)), vec![0, 1, 2]);
+        assert_eq!(recovery_candidate_indices(3, false, None), vec![0, 1, 2]);
+        assert_eq!(
+            recovery_candidate_indices(0, false, Some(0)),
+            Vec::<usize>::new()
+        );
+    }
+
+    #[tokio::test]
+    async fn test_set_dc_option_and_home_dc_skip_save_when_unchanged() {
+        let path = temp_session_path("dc_opt_noop");
+        let key = Arc::new(SessionKey::new([0x99u8; 32]));
+        let sess = FileSession::new_staged(path.clone(), key);
+        let dc_opt = DcOption {
+            id: 2,
+            ipv4: SocketAddrV4::new(Ipv4Addr::new(149, 154, 167, 41), 443),
+            ipv6: SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, 443, 0, 0),
+            auth_key: Some([0x33u8; 256]),
+        };
+        sess.set_home_dc_id(2).await.unwrap();
+        sess.set_dc_option(&dc_opt).await.unwrap();
+        sess.enable_and_save_async().await.unwrap();
+        assert!(path.exists());
+
+        // Remove the persisted file; identical writes must skip save_to_disk_async.
+        std::fs::remove_file(&path).unwrap();
+        sess.set_home_dc_id(2).await.unwrap();
+        sess.set_dc_option(&dc_opt).await.unwrap();
+        assert!(!path.exists(), "unchanged dc_option/home_dc must not write");
+
+        // Changing auth_key must trigger a save.
+        let mut updated = dc_opt;
+        updated.auth_key = Some([0x44u8; 256]);
+        sess.set_dc_option(&updated).await.unwrap();
+        assert!(path.exists(), "changed dc_option must persist");
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

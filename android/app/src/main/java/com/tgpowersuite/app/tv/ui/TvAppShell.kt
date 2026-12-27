@@ -64,6 +64,7 @@ import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
@@ -667,12 +668,12 @@ fun TvAppShell(
 
                                 val focusManager = LocalFocusManager.current
                                 val recoverFocus: () -> Boolean = {
-                                    if (lastFocusHolder.restore()) {
+                                    if (lastFocusHolder.restore(isFocused = { shellHasFocus })) {
                                         true
                                     } else {
                                         val focusedHeader = runCatching {
                                             activeHeaderFocus.requestFocus()
-                                            true
+                                            shellHasFocus
                                         }.getOrDefault(false)
                                         if (focusedHeader) {
                                             true
@@ -682,10 +683,15 @@ fun TvAppShell(
                                     }
                                 }
 
+                                val currentActivePlayer by rememberUpdatedState(activePlayer)
+                                val currentShowPrompt by rememberUpdatedState(updateController.showPrompt)
+                                val currentShellHasFocus by rememberUpdatedState(shellHasFocus)
+                                val currentRecoverFocus by rememberUpdatedState(recoverFocus)
+
                                 DisposableEffect(Unit) {
                                     onRegisterDpadFocusRecovery {
-                                        if (activePlayer == null && !updateController.showPrompt && !shellHasFocus) {
-                                            recoverFocus()
+                                        if (currentActivePlayer == null && !currentShowPrompt && !currentShellHasFocus) {
+                                            currentRecoverFocus()
                                         } else {
                                             false
                                         }
@@ -699,8 +705,8 @@ fun TvAppShell(
                                         withFrameNanos { }
                                         delay(300L)
                                         if (!shellHasFocus) {
-                                            if (!lastFocusHolder.restore()) {
-                                                if (!requestFocusWithRetry(activeHeaderFocus)) {
+                                            if (!lastFocusHolder.restore(isFocused = { shellHasFocus })) {
+                                                if (!requestFocusWithRetry(activeHeaderFocus, isFocused = { shellHasFocus })) {
                                                     runCatching { focusManager.moveFocus(FocusDirection.Next) }
                                                 }
                                             }
@@ -719,17 +725,15 @@ fun TvAppShell(
                                                     ev.key == Key.DirectionLeft || ev.key == Key.DirectionRight)
                                             ) {
                                                 recoverFocus()
-                                                true
                                             } else {
                                                 false
                                             }
                                         }
-                                        .focusGroup()
                                         .focusProperties {
                                             val shellCanFocus = activePlayer == null && !updateController.showPrompt
-                                            canFocus = shellCanFocus
                                             enter = { if (shellCanFocus) FocusRequester.Default else FocusRequester.Cancel }
-                                        },
+                                        }
+                                        .focusGroup(),
                                 ) {
                                     TvTopHeader(
                                         activeTab = activeTab,
@@ -774,12 +778,11 @@ fun TvAppShell(
                                                 .fillMaxSize()
                                                 .zIndex(if (isCinemaActive) 1f else 0f)
                                                 .alpha(if (isCinemaActive) 1f else 0f)
-                                                .focusGroup()
                                                 .focusProperties {
                                                     val cinemaCanFocus = isCinemaActive && activePlayer == null && !updateController.showPrompt
-                                                    canFocus = cinemaCanFocus
                                                     enter = { if (cinemaCanFocus) FocusRequester.Default else FocusRequester.Cancel }
-                                                },
+                                                }
+                                                .focusGroup(),
                                         ) {
                                             TvCinemaScreen(
                                                 isVisible = isCinemaActive && activePlayer == null && !updateController.showPrompt,
@@ -916,7 +919,7 @@ fun TvAppShell(
                             }
                         }
 
-                        if (updateController.showPrompt && updateController.availableRelease != null) {
+                        if (activePlayer == null && updateController.showPrompt && updateController.availableRelease != null) {
                             val rel = updateController.availableRelease!!
                             TvUpdatePromptDialog(
                                 versionTag = rel.tagName,
@@ -980,6 +983,10 @@ fun TvAppShell(
             }
 
             if (gateState is GateState.Ready && activePlayer != null && needsStreamRefresh) {
+                val cancelFocus = remember { FocusRequester() }
+                LaunchedEffect(Unit) {
+                    requestFocusWithRetry(cancelFocus)
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1001,6 +1008,7 @@ fun TvAppShell(
                                 playerRequest = null
                                 needsStreamRefresh = false
                             },
+                            modifier = Modifier.focusRequester(cancelFocus),
                             compact = true,
                         )
                     }

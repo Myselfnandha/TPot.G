@@ -536,7 +536,7 @@ fun TvCinemaScreen(
                             durationSec = media.durationSecs,
                             resumePositionMs = resumeMs,
                             fileSize = media.sizeBytes,
-                            mimeType = media.mimeType,
+                            mimeType = stream.mimeType.takeIf { it.isNotBlank() } ?: media.mimeType,
                         ),
                     )
                 }
