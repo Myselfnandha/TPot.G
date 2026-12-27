@@ -261,7 +261,9 @@ fun TvCinemaContent(
         )
     }
 
+    var detailVideoKey by rememberSaveable(selectedChatId, selectedTopic?.id) { mutableStateOf<String?>(null) }
     var detailVideo by remember(selectedChatId, selectedTopic?.id) { mutableStateOf<TvMediaItem?>(null) }
+    val activeDetail = detailVideo ?: detailVideoKey?.let { key -> videos.firstOrNull { it.mediaKey == key } }
     var wasDetailOpen by remember { mutableStateOf(false) }
     var playLaunchPending by remember { mutableStateOf(false) }
 
@@ -298,10 +300,11 @@ fun TvCinemaContent(
     val refreshButtonFocus = remember { FocusRequester() }
     val dockCategoryFocus = remember { FocusRequester() }
     val activeDockCategoryFocus = remember { FocusRequester() }
-    LaunchedEffect(detailVideo != null, isVisible) {
-        val closed = wasDetailOpen && detailVideo == null
-        wasDetailOpen = detailVideo != null
+    LaunchedEffect(activeDetail != null, isVisible) {
+        val closed = wasDetailOpen && activeDetail == null
+        wasDetailOpen = activeDetail != null
         if (closed && isVisible) {
+            withFrameNanos { }
             if (!requestFocusWithRetry(restoreMediaFocus) &&
                 !requestFocusWithRetry(firstVisibleMediaFocus)
             ) {
@@ -357,7 +360,7 @@ fun TvCinemaContent(
         if (!isVisible) return@current
         when {
             showChatDock && !showingTopicsInDock && lastFocusedChatId != null -> dockResumeRestoreNonce++
-            (hasPlayedSinceVisible || anchorMediaKey != null) && !showChatDock && detailVideo == null -> resumeRestoreNonce++
+            (hasPlayedSinceVisible || anchorMediaKey != null) && !showChatDock && activeDetail == null -> resumeRestoreNonce++
         }
     }
 
@@ -386,7 +389,7 @@ fun TvCinemaContent(
         if (becameVisible) {
             when {
                 showChatDock && !showingTopicsInDock -> dockResumeRestoreNonce++
-                (hasPlayedSinceVisible || anchorMediaKey != null) && !showChatDock && detailVideo == null -> resumeRestoreNonce++
+                (hasPlayedSinceVisible || anchorMediaKey != null) && !showChatDock && activeDetail == null -> resumeRestoreNonce++
             }
         }
     }
@@ -409,7 +412,7 @@ fun TvCinemaContent(
 
     LaunchedEffect(resumeRestoreNonce) {
         if (resumeRestoreNonce == 0) return@LaunchedEffect
-        if (!isVisible || showChatDock || detailVideo != null) return@LaunchedEffect
+        if (!isVisible || showChatDock || activeDetail != null) return@LaunchedEffect
         if (sortedFilteredVideos.isEmpty()) return@LaunchedEffect
         // Wait for parent shell canFocus=true recomposition before requesting focus
         withFrameNanos { }
@@ -472,13 +475,14 @@ fun TvCinemaContent(
         onToggleChatDock(true)
     }
 
-    LocalTvBackHandler.current(isVisible && detailVideo != null) {
+    LocalTvBackHandler.current(isVisible && activeDetail != null) {
         detailVideo = null
+        detailVideoKey = null
     }
-    LocalTvBackHandler.current(isVisible && detailVideo == null && showingTopicsInDock) {
+    LocalTvBackHandler.current(isVisible && activeDetail == null && showingTopicsInDock) {
         handleBackToChats()
     }
-    LocalTvBackHandler.current(isVisible && detailVideo == null && !showingTopicsInDock && !showChatDock) {
+    LocalTvBackHandler.current(isVisible && activeDetail == null && !showingTopicsInDock && !showChatDock) {
         if (selectedTopic != null || isSelectedSupergroup) {
             onBackToTopics()
         }
@@ -606,7 +610,7 @@ fun TvCinemaContent(
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .focusProperties { canFocus = detailVideo == null },
+                .focusProperties { canFocus = activeDetail == null },
         ) {
             AnimatedVisibility(
                 visible = showChatDock,
@@ -1397,6 +1401,7 @@ fun TvCinemaContent(
                                         savedGridIndex = gridState.firstVisibleItemIndex
                                         savedGridOffset = gridState.firstVisibleItemScrollOffset
                                         detailVideo = media
+                                        detailVideoKey = media.mediaKey
                                     },
                                     onQuickPlay = { media, resumeMs ->
                                         savePlaybackAnchor(media)
@@ -1415,7 +1420,6 @@ fun TvCinemaContent(
             }
         }
 
-        val activeDetail = detailVideo
         if (activeDetail != null && isVisible) {
             val watch = continueItems.firstOrNull {
                 it.chatId == activeDetail.chatId && it.messageId == activeDetail.messageId
@@ -1441,26 +1445,28 @@ fun TvCinemaContent(
                 playbackSummaryText = playbackSummaryText,
                 nextEpisode = nextEp,
                 thumbProvider = thumbProvider,
-                onDismiss = { detailVideo = null },
+                onDismiss = {
+                    detailVideo = null
+                    detailVideoKey = null
+                },
                 onPlay = { ms ->
                     if (playLaunchPending) return@CinemaDetailHeroOverlay
                     playLaunchPending = true
                     savePlaybackAnchor(activeDetail)
-                    detailVideo = null
                     onPlay(activeDetail, ms)
                 },
                 onPlayExternal = {
                     if (playLaunchPending) return@CinemaDetailHeroOverlay
                     playLaunchPending = true
                     savePlaybackAnchor(activeDetail)
-                    detailVideo = null
                     onPlayVlc(activeDetail, resumeMs)
                 },
                 onPlayNext = { next ->
                     if (playLaunchPending) return@CinemaDetailHeroOverlay
                     playLaunchPending = true
                     savePlaybackAnchor(next)
-                    detailVideo = null
+                    detailVideo = next
+                    detailVideoKey = next.mediaKey
                     onPlay(next, 0L)
                 },
             )
@@ -1487,6 +1493,9 @@ private fun CinemaDetailHeroOverlay(
     val playFocus = remember { FocusRequester() }
 
     LaunchedEffect(video.mediaKey) {
+        // Wait for parent shell canFocus=true recomposition when returning from player
+        withFrameNanos { }
+        withFrameNanos { }
         requestFocusWithRetry(playFocus)
     }
 
@@ -1504,7 +1513,7 @@ private fun CinemaDetailHeroOverlay(
                 exit = { FocusRequester.Cancel }
             }
             .onPreviewKeyEvent { ev ->
-                if (ev.type == KeyEventType.KeyDown && (ev.key == Key.Escape || ev.key == Key.Back)) {
+                if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape) {
                     onDismiss()
                     true
                 } else {

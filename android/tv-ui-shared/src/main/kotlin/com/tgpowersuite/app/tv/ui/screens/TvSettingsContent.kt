@@ -69,6 +69,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -262,11 +263,12 @@ fun TvSettingsContent(
         }
     }
 
-    DisposableEffect(category) {
+    val currentCategory by rememberUpdatedState(category)
+    DisposableEffect(Unit) {
         onRegisterDownFromHeader {
             runCatching {
-                categoryRequesters[category.ordinal].requestFocus()
-                true
+                val result: Any? = categoryRequesters[currentCategory.ordinal].requestFocus()
+                result != false
             }.getOrDefault(false)
         }
         onDispose { onRegisterDownFromHeader(null) }
@@ -277,6 +279,7 @@ fun TvSettingsContent(
     val logoutFocus = remember { FocusRequester() }
     val clearCacheFocus = remember { FocusRequester() }
     val resetPrefsFocus = remember { FocusRequester() }
+    val checkUpdateFocus = remember { FocusRequester() }
 
     val resolvedVersion = updateState?.currentVersion?.takeIf { it.isNotBlank() } ?: appVersion
     val resolvedAutoUpdate = updateState?.autoUpdateEnabled ?: autoUpdateEnabled
@@ -961,6 +964,7 @@ fun TvSettingsContent(
                                             TvSecondaryButton(
                                                 label = "Check for update",
                                                 icon = Icons.Rounded.Refresh,
+                                                modifier = Modifier.focusRequester(checkUpdateFocus),
                                                 onClick = onCheckForUpdates,
                                                 loading = resolvedChecking,
                                                 compact = true,

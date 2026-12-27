@@ -134,9 +134,8 @@ class TvMainActivity : ComponentActivity() {
                             dpadRecoveryStartMs = now
                         }
                         if (now - dpadRecoveryStartMs > DPAD_FOCUS_RECOVERY_TIMEOUT_MS) {
-                            // Recovery stalled: stop trapping and dispatch normally so D-pad
-                            // is never blocked indefinitely.
-                            dpadFocusRecoveryHandler = null
+                            // Recovery window expired: stop trapping this burst but keep
+                            // the handler registered so future D-pad presses can recover.
                             dpadRecoveryStartMs = 0L
                         } else if (handler.invoke()) {
                             dpadRecoveryStartMs = 0L

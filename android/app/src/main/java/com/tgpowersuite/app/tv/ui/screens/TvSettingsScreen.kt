@@ -175,8 +175,8 @@ fun TvSettingsScreen(
         onToggleMinorUpdates = { enabled -> updateController.setMinorUpdates(enabled) },
         onCheckForUpdates = {
             updateController.checkForUpdates(
-                autoDownload = updateController.autoUpdateEnabled,
-                showPillOnFound = true,
+                autoDownload = false,
+                showPillOnFound = false,
             )
         },
         onDownloadAndInstallUpdate = {

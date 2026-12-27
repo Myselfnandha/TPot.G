@@ -638,7 +638,8 @@ fun TvAppShell(
 
                                 val activeHeaderFocus = remember { FocusRequester() }
                                 var previousActiveTab by remember { mutableStateOf(activeTab) }
-                                var onDownToContent by remember(activeTab) { mutableStateOf<(() -> Boolean)?>(null) }
+                                var onDownToCinema by remember { mutableStateOf<(() -> Boolean)?>(null) }
+                                var onDownToSettings by remember { mutableStateOf<(() -> Boolean)?>(null) }
                                 var resumeTick by remember { mutableIntStateOf(0) }
                                 val isWindowFocused = LocalWindowInfo.current.isWindowFocused
                                 val lifecycleOwner = LocalLifecycleOwner.current
@@ -758,7 +759,7 @@ fun TvAppShell(
                                         updateVersion = updateController.availableRelease?.tagName,
                                         updateReadyToInstall = updateController.isReadyToInstall,
                                         onDownFromHeader = {
-                                            val handler = onDownToContent
+                                            val handler = if (activeTab == TvNavTab.CINEMA) onDownToCinema else onDownToSettings
                                             if (handler != null) {
                                                 if (!handler.invoke()) {
                                                     lastFocusHolder.restore()
@@ -795,7 +796,7 @@ fun TvAppShell(
                                                     runCatching { activeHeaderFocus.requestFocus() }
                                                 },
                                                 onRegisterDownFromHeader = { handler ->
-                                                    onDownToContent = handler
+                                                    onDownToCinema = handler
                                                 },
                                                 sessionVm = sessionVm,
                                             )
@@ -828,7 +829,7 @@ fun TvAppShell(
                                                         uiPrefs.edit().putString("night_theme", mode.key).apply()
                                                     },
                                                     onRegisterDownFromHeader = { handler ->
-                                                        onDownToContent = handler
+                                                        onDownToSettings = handler
                                                     },
                                                 )
                                             }

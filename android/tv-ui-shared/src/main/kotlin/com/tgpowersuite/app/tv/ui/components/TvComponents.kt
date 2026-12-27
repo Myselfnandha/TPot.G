@@ -405,12 +405,14 @@ private fun TvGlassInteractiveButton(
             .clip(shape)
             .then(if (isInteractive) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
             .clickable(
-                enabled = isInteractive,
+                enabled = enabled,
                 interactionSource = interactionSource,
                 indication = ripple(color = if (filled) p.onAccent else p.accentBright),
                 onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onClick()
+                    if (!loading) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onClick()
+                    }
                 },
             )
             .semantics(mergeDescendants = true) {},
