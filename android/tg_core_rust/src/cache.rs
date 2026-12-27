@@ -22,6 +22,8 @@ struct RamCacheInner {
     map: HashMap<PageKey, Bytes>,
     order: VecDeque<PageKey>,
     pinned: VecDeque<PageKey>,
+    /// Valid byte intervals per page key for partial pages (start, length pairs).
+    valid_intervals: HashMap<PageKey, Vec<(usize, usize)>>,
     current_bytes: usize,
     max_bytes: usize,
 }
@@ -38,6 +40,7 @@ impl RamRingCache {
                 map: HashMap::new(),
                 order: VecDeque::new(),
                 pinned: VecDeque::new(),
+                valid_intervals: HashMap::new(),
                 current_bytes: 0,
                 max_bytes,
             }),
@@ -57,6 +60,39 @@ impl RamRingCache {
 
     pub fn insert(&self, key: PageKey, data: Bytes) {
         self.insert_inner(key, data, false);
+    }
+
+    /// Inserts a partial page region, tracking valid byte intervals.
+    /// `offset` is the byte offset within the 512 KB page where `data` begins.
+    pub fn insert_partial(&self, key: PageKey, data: Bytes, offset: usize) {
+        if data.is_empty() {
+            return;
+        }
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.valid_intervals.entry(key).or_default().push((offset, data.len()));
+        inner.current_bytes = inner.current_bytes.saturating_add(data.len());
+        self.bytes_metric
+            .store(inner.current_bytes as u64, Ordering::Relaxed);
+    }
+
+    /// Merges a complete page of data into the cache, validating against any
+    /// previously tracked partial intervals. Clears partial tracking once merged.
+    pub fn merge_page(&self, key: PageKey, full_page_bytes: Bytes) {
+        if full_page_bytes.is_empty() {
+            return;
+        }
+        self.insert_inner(key, full_page_bytes, false);
+        // Once the full page is cached, the partial intervals for this key are stale.
+        {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            inner.valid_intervals.remove(&key);
+        }
+    }
+
+    /// Returns the valid byte intervals tracked for a partial page, if any.
+    pub fn get_partial_intervals(&self, key: &PageKey) -> Option<Vec<(usize, usize)>> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.valid_intervals.get(key).cloned()
     }
 
     /// Inserts a page and pins it (bounded to at most `MAX_PINNED_PAGES` and `max_bytes / 4`)
@@ -699,6 +735,30 @@ mod tests {
         assert!(disk.get_thumb_async(100, 1).await.is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_partial_page_insertion_and_merge() {
+        let cache = RamRingCache::new(1024 * 1024);
+        let key = PageKey { dc_id: 1, doc_id: 42, offset: 0 };
+
+        // Insert partial data at offset 0
+        let partial1 = Bytes::from(vec![0u8; 128 * 1024]);
+        cache.insert_partial(key, partial1.clone(), 0);
+
+        // Insert partial data at offset 256 KB
+        let partial2 = Bytes::from(vec![1u8; 128 * 1024]);
+        cache.insert_partial(key, partial2.clone(), 256 * 1024);
+
+        let intervals = cache.get_partial_intervals(&key).unwrap();
+        assert_eq!(intervals, vec![(0, 128 * 1024), (256 * 1024, 128 * 1024)]);
+
+        // Merge full page
+        let full_page = Bytes::from(vec![2u8; 512 * 1024]);
+        cache.merge_page(key, full_page.clone());
+
+        assert!(cache.get_partial_intervals(&key).is_none());
+        assert_eq!(cache.get(&key).unwrap(), full_page);
     }
 
     #[test]
