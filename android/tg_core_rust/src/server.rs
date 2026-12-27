@@ -3026,12 +3026,31 @@ async fn stream_proxy_handler(
             return Ok::<Option<(Bytes, StreamCursor)>, std::io::Error>(None);
         }
         let page_offset = st.cur - (st.cur % st.page_sz);
-        let page_bytes = st
+        let page_bytes = match st
             .state
             .stream_engine
             .fetch_page(&st.state.pool, &st.meta, page_offset as i64, false)
             .await
-            .map_err(std::io::Error::other)?;
+        {
+            Ok(bytes) => bytes,
+            Err(first_err) => {
+                let is_non_retryable = first_err.contains("FLOOD_WAIT_")
+                    || first_err.contains("FILE_REFERENCE_EXPIRED")
+                    || first_err.contains("CHANNEL_PRIVATE")
+                    || first_err.contains("USER_DEACTIVATED")
+                    || first_err.contains("AUTH_KEY_UNREGISTERED")
+                    || first_err.contains("PEER_FLOOD");
+                if is_non_retryable {
+                    return Err(std::io::Error::other(first_err));
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                st.state
+                    .stream_engine
+                    .fetch_page(&st.state.pool, &st.meta, page_offset as i64, false)
+                    .await
+                    .map_err(std::io::Error::other)?
+            }
+        };
 
         if page_bytes.is_empty() {
             return Err(std::io::Error::new(

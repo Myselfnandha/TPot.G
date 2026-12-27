@@ -387,17 +387,23 @@ fun TvPlayerScreen(
         val requestHeaders = StreamAuthHeaders.buildHeaderMap(request.streamUrl, authToken)
         val httpFactory = OkHttpDataSource.Factory(playerOkHttpClient)
             .setDefaultRequestProperties(requestHeaders)
+        val isCbrFriendlyContainer = run {
+            val m = request.mimeType?.lowercase(Locale.ROOT).orEmpty()
+            val t = request.title.lowercase(Locale.ROOT)
+            m.contains("mp2t") || m.contains("mpeg") || m.contains("aac") || m.contains("flv") ||
+                t.endsWith(".ts") || t.endsWith(".m2ts") || t.endsWith(".mp3") || t.endsWith(".aac") || t.endsWith(".flv")
+        }
         val extractorsFactory = DefaultExtractorsFactory()
-            .setConstantBitrateSeekingEnabled(true)
-            .setConstantBitrateSeekingAlwaysEnabled(true)
+            .setConstantBitrateSeekingEnabled(isCbrFriendlyContainer)
+            .setConstantBitrateSeekingAlwaysEnabled(false)
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 15_000,
-                /* maxBufferMs = */ 30_000,
+                /* minBufferMs = */ 20_000,
+                /* maxBufferMs = */ 60_000,
                 /* bufferForPlaybackMs = */ 2_500,
-                /* bufferForPlaybackAfterRebufferMs = */ 4_000,
+                /* bufferForPlaybackAfterRebufferMs = */ 6_000,
             )
-            .setTargetBufferBytes(24 * 1024 * 1024)
+            .setTargetBufferBytes(48 * 1024 * 1024)
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
         val savedAudioCodes = audioTrackPrefs.getPreferredLanguageCodes(mediaKey)
@@ -2472,8 +2478,25 @@ private fun formatPlaybackError(error: PlaybackException): String {
                 height = format?.height ?: 0,
             )
         }
-        else -> error.localizedMessage?.takeIf { it.isNotBlank() }
-            ?: "Playback failed (${error.errorCodeName})"
+        else -> {
+            val cause = error.cause
+            val causeDetail = if (cause != null) {
+                val typeName = cause.javaClass.simpleName.ifBlank { "Error" }
+                val msg = cause.message?.trim()?.take(180)?.takeIf { it.isNotBlank() }
+                if (msg != null) "$typeName: $msg" else typeName
+            } else {
+                null
+            }
+            val base = error.localizedMessage?.takeIf { it.isNotBlank() }
+                ?: "Playback failed (${error.errorCodeName})"
+            val isUnexpected = error.errorCode == PlaybackException.ERROR_CODE_UNSPECIFIED ||
+                (error as? ExoPlaybackException)?.type == ExoPlaybackException.TYPE_UNEXPECTED
+            when {
+                isUnexpected && causeDetail != null -> "$base — $causeDetail"
+                causeDetail != null && !base.contains(causeDetail, ignoreCase = true) -> "$base ($causeDetail)"
+                else -> base
+            }
+        }
     }
 }
 

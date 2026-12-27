@@ -131,7 +131,7 @@ fn compute_adaptive_express_timeout_secs(state: Option<DcRttState>) -> u64 {
 }
 
 const MAX_FETCH_ATTEMPTS: usize = 3;
-const LOOKAHEAD_PAGES: usize = 4;
+const LOOKAHEAD_PAGES: usize = 6;
 const MAX_CANCELLED_WAIT_RETRIES: usize = 3;
 const FILE_MIGRATE_ERROR_CODE: i32 = 303;
 const MAX_FILE_MIGRATE_REDIRECTS: usize = 2;
@@ -1105,6 +1105,7 @@ impl StreamEngine {
             let mut stale_disconnect_tried = false;
             let mut reauth_tried = false;
             let mut file_ref_refreshed = false;
+            let mut runner_drop_retried = false;
             let mut stop_all_attempts = false;
 
             loop {
@@ -1314,16 +1315,28 @@ impl StreamEngine {
                         } else if is_runner_dropped_error(&err_str) {
                             self.telemetry
                                 .record_runner_drop(current_meta.dc_id, &err_str);
-                            if !slot_entry.is_lane_alive(is_express, lane_idx) {
-                                let recovered =
-                                    slot_entry.recover_dead_lanes_for(is_express, lane_idx, false);
-                                if recovered > 0 {
-                                    self.telemetry.record_runner_recovery(
-                                        current_meta.dc_id,
-                                        &format!(
-                                            "slot={slot} express={is_express} lanes={recovered}"
-                                        ),
-                                    );
+                            let recovered = if !slot_entry.is_lane_alive(is_express, lane_idx) {
+                                slot_entry.recover_dead_lanes_for(is_express, lane_idx, false)
+                            } else {
+                                0
+                            };
+                            if recovered > 0 {
+                                self.telemetry.record_runner_recovery(
+                                    current_meta.dc_id,
+                                    &format!(
+                                        "slot={slot} express={is_express} lanes={recovered}"
+                                    ),
+                                );
+                                if !runner_drop_retried {
+                                    runner_drop_retried = true;
+                                    (lane_idx, client, pool_handle) = if is_express {
+                                        let (c, h) = slot_entry.express_client_and_handle();
+                                        (None, c, h)
+                                    } else {
+                                        let (idx, c, h) = slot_entry.next_bulk_lane();
+                                        (Some(idx), c, h)
+                                    };
+                                    continue;
                                 }
                             }
                             last_err = err_str;
@@ -2030,7 +2043,7 @@ mod tests {
 
     #[test]
     fn test_lookahead_and_page_deadlines_within_exoplayer_budget() {
-        assert_eq!(LOOKAHEAD_PAGES, 4);
+        assert_eq!(LOOKAHEAD_PAGES, 6);
         assert!(EXPRESS_PAGE_DEADLINE < std::time::Duration::from_secs(30));
         assert!(BULK_PAGE_DEADLINE < std::time::Duration::from_secs(30));
         assert!(BULK_MAX_COOLDOWN_SLEEP <= std::time::Duration::from_secs(8));
