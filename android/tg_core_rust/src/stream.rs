@@ -1323,9 +1323,7 @@ impl StreamEngine {
                             if recovered > 0 {
                                 self.telemetry.record_runner_recovery(
                                     current_meta.dc_id,
-                                    &format!(
-                                        "slot={slot} express={is_express} lanes={recovered}"
-                                    ),
+                                    &format!("slot={slot} express={is_express} lanes={recovered}"),
                                 );
                                 if !runner_drop_retried {
                                     runner_drop_retried = true;
