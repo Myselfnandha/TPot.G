@@ -1,5 +1,0 @@
-metric,n,min_ms,median_ms,p95_ms,max_ms,percentile_method
-live_initial_ttfb,3,9.4,13.08,24.08,24.08,nearest-rank
-live_forward_seek_ttfb,3,6.42,6.54,602.11,602.11,nearest-rank
-live_backward_seek_ttfb,3,6.72,7.65,607.39,607.39,nearest-rank
-live_rapid_seek_ttfb,9,7.61,13.08,718.0,718.0,nearest-rank
