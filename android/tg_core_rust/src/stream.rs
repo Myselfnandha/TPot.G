@@ -166,9 +166,20 @@ fn extract_file_migrate_dc(err: &grammers_mtsender::InvocationError) -> Option<i
     }
 }
 
+/// Builds a Telegram `GetFile` request for a byte range. `limit` defaults to
+/// `CHUNK_PAGE_SIZE`; Phase 2 startup reads use a smaller limit so the initial
+/// HTTP response is not held back by a full 512 KB page.
 fn build_get_file_request(
     meta: &MediaStreamMeta,
     page_offset: i64,
+) -> tl::functions::upload::GetFile {
+    build_get_file_request_with_limit(meta, page_offset, CHUNK_PAGE_SIZE as i32)
+}
+
+fn build_get_file_request_with_limit(
+    meta: &MediaStreamMeta,
+    page_offset: i64,
+    limit: i32,
 ) -> tl::functions::upload::GetFile {
     let location = if meta.is_photo {
         tl::enums::InputFileLocation::InputPhotoFileLocation(tl::types::InputPhotoFileLocation {
@@ -192,7 +203,7 @@ fn build_get_file_request(
         cdn_supported: false,
         location,
         offset: page_offset,
-        limit: CHUNK_PAGE_SIZE as i32,
+        limit,
     }
 }
 
@@ -777,6 +788,18 @@ impl StreamEngine {
         .await
     }
 
+    /// Public partial fetch used by startup (Phase 2). Returns the fetched
+    /// bytes and inserts them into the RAM cache as a tracked partial page.
+    pub async fn fetch_partial_page(
+        self: &Arc<Self>,
+        pool: &Arc<MultiAccountPool>,
+        meta: &MediaStreamMeta,
+        page_offset: i64,
+        limit: i32,
+    ) -> Result<Bytes, String> {
+        self.fetch_partial(pool, meta, page_offset, limit).await
+    }
+
     async fn fetch_page_with<F, Fut>(
         &self,
         meta: &MediaStreamMeta,
@@ -900,12 +923,74 @@ impl StreamEngine {
         result
     }
 
+    /// Fetches a partial byte range and stores it in the RAM cache as a
+    /// partially-complete page with valid interval tracking (Phase 2).
+    /// Used for startup reads so the initial HTTP response is not held back
+    /// by a full 512 KB page. Does NOT write to the disk cache because a
+    /// partial page is not a durable complete object.
+    async fn fetch_partial(
+        &self,
+        pool: &Arc<MultiAccountPool>,
+        meta: &MediaStreamMeta,
+        page_offset: i64,
+        limit: i32,
+    ) -> Result<Bytes, String> {
+        let key = PageKey {
+            dc_id: meta.dc_id,
+            doc_id: meta.doc_id,
+            offset: page_offset,
+        };
+
+        // Fast path: an existing complete page already covers this range.
+        if let Some(bytes) = self.ram_cache.get(&key) {
+            self.telemetry.record_ram_hit();
+            self.pacer.record_delivered_bytes(bytes.len());
+            return Ok(bytes);
+        }
+        if let Some(bytes) = self
+            .disk_cache
+            .get_chunk_async(meta.dc_id, meta.doc_id, page_offset)
+            .await
+        {
+            self.telemetry.record_disk_hit();
+            self.ram_cache.insert(key, bytes.clone());
+            self.pacer.record_delivered_bytes(bytes.len());
+            return Ok(bytes);
+        }
+
+        // Fetch from Telegram with the requested (smaller) limit.
+        let bytes = self
+            .fetch_page_with(meta, page_offset, || async move {
+                self.fetch_page_from_telegram_with_limit(pool, meta, page_offset, true, limit)
+                    .await
+            })
+            .await?;
+
+        // Insert as a partial page so startup intervals remain trackable.
+        let data_len = bytes.len();
+        self.ram_cache.insert_partial(key, bytes.clone(), page_offset as usize);
+        self.pacer.record_delivered_bytes(data_len);
+        Ok(bytes)
+    }
+
     async fn fetch_page_from_telegram(
         &self,
         pool: &Arc<MultiAccountPool>,
         meta: &MediaStreamMeta,
         page_offset: i64,
         is_express: bool,
+    ) -> Result<Bytes, String> {
+        self.fetch_page_from_telegram_with_limit(pool, meta, page_offset, is_express, CHUNK_PAGE_SIZE as i32)
+            .await
+    }
+
+    async fn fetch_page_from_telegram_with_limit(
+        &self,
+        pool: &Arc<MultiAccountPool>,
+        meta: &MediaStreamMeta,
+        page_offset: i64,
+        is_express: bool,
+        limit: i32,
     ) -> Result<Bytes, String> {
         let authorized = pool.authorized_slot_indices().await;
         if authorized.is_empty() {
@@ -1100,7 +1185,7 @@ impl StreamEngine {
                 }
             }
 
-            let mut req = build_get_file_request(&current_meta, page_offset);
+            let mut req = build_get_file_request_with_limit(&current_meta, page_offset, limit);
             let mut migrate_redirects = 0usize;
             let mut stale_disconnect_tried = false;
             let mut reauth_tried = false;
@@ -2456,6 +2541,39 @@ mod tests {
             rem.is_some_and(|s| s >= 29),
             "expected active cooldown >= 29s before DC auth, got {rem:?}"
         );
+    }
+
+    #[test]
+    fn test_partial_page_interval_tracking() {
+        // Verify that a partial page can be tracked and merged without corruption.
+        let cache = std::sync::Arc::new(RamRingCache::new(8 * 1024 * 1024));
+        let key = PageKey {
+            dc_id: 1,
+            doc_id: 42,
+            offset: 0,
+        };
+
+        // Simulate a startup read of 128 KB (partial page).
+        let partial = bytes::Bytes::from(vec![0xABu8; 128 * 1024]);
+        cache.insert_partial(key, partial.clone(), 0);
+        let intervals = cache.get_partial_intervals(&key).expect("intervals recorded");
+        assert_eq!(intervals.len(), 1);
+        assert_eq!(intervals[0], (0, 128 * 1024));
+
+        // Simulate a second partial read at offset 128 KB.
+        let partial2 = bytes::Bytes::from(vec![0xCDu8; 128 * 1024]);
+        cache.insert_partial(key, partial2, 128 * 1024);
+        let intervals = cache.get_partial_intervals(&key).expect("intervals recorded");
+        assert_eq!(intervals.len(), 2);
+        assert_eq!(intervals[1], (128 * 1024, 128 * 1024));
+
+        // Merge the complete 512 KB page.
+        let full = bytes::Bytes::from(vec![0xFFu8; CHUNK_PAGE_SIZE]);
+        cache.merge_page(key, full.clone());
+        // Intervals must be cleared once the full page is present.
+        assert!(cache.get_partial_intervals(&key).is_none());
+        // And the complete page must be retrievable.
+        assert_eq!(cache.get(&key), Some(full));
     }
 
     #[tokio::test]
