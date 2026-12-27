@@ -116,3 +116,13 @@ Thumbs.db
 *~
 *.orig
 *.rej
+
+# Audit & Implementation Artifacts (local working files)
+audit/
+implementation/
+docs/audit/
+scripts/bench_*.py
+scripts/run_ab_live_benchmarks.py
+scripts/run_interleaved_ab_v2.py
+scripts/run_prewarm_ab_v3.py
+scripts/run_stability_soak_v3.py
