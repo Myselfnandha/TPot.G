@@ -95,7 +95,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
-import androidx.compose.ui.semantics.mergeAllDescendants
 import androidx.compose.ui.semantics.semantics
 import com.tgpowersuite.app.tv.ui.components.LocalTvLastFocus
 import com.tgpowersuite.app.tv.ui.components.TvBadge
@@ -405,7 +404,7 @@ fun TvSettingsContent(
                             .background(if (selected) p.bgSurfaceAlt else Color.Transparent, categoryShape)
                             .clickable(interactionSource = interaction, indication = null) { category = cat }
                             .padding(horizontal = 14.dp, vertical = 9.dp)
-                            .semantics { mergeAllDescendants = true }
+                            .semantics(mergeDescendants = true) {},
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -896,7 +895,7 @@ fun TvSettingsContent(
                                                             )
                                                             .clickable(interactionSource = interaction, indication = null) { onSelectTheme(mode) }
                                                             .padding(16.dp)
-                                                            .semantics { mergeAllDescendants = true }
+                                                            .semantics(mergeDescendants = true) {},
                                                         verticalArrangement = Arrangement.spacedBy(10.dp),
                                                     ) {
                                                         Row(

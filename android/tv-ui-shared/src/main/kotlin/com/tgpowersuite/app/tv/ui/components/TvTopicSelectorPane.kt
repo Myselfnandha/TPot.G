@@ -250,9 +250,7 @@ fun TvTopicSelectorPane(
                 } else {
                     items(topics, key = { it.id }) { topic ->
                         val resolvedColor = remember(topic.iconColor, p.accent) {
-                            topic.iconColor?.let { raw ->
-                                p.accent
-                            } ?: p.accent
+                            p.accent
                         }
                         val meta = buildString {
                             if (topic.unreadCount > 0) {

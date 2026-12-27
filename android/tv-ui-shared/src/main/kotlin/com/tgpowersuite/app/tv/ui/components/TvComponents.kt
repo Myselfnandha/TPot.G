@@ -88,7 +88,6 @@ import androidx.compose.ui.zIndex
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.mergeAllDescendants
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.geometry.CornerRadius
@@ -414,7 +413,7 @@ private fun TvGlassInteractiveButton(
                     onClick()
                 },
             )
-            .semantics { mergeAllDescendants = true },
+            .semantics(mergeDescendants = true) {},
         shape = shape,
         color = bg,
         shadowElevation = 0.dp,
@@ -1255,15 +1254,16 @@ fun TvDurationPill(
     text: String,
     modifier: Modifier = Modifier,
 ) {
+    val p = LocalTPotPalette.current
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(6.dp))
-            .background(p.bgSurface)
+            .background(p.bgSurface.copy(alpha = 0.85f))
             .padding(horizontal = 6.dp, vertical = 2.dp),
     ) {
         Text(
             text = text,
-            color = Color.White,
+            color = p.textPrimary,
             fontSize = 10.sp,
             fontWeight = FontWeight.SemiBold,
             fontFamily = FontFamily.Monospace,

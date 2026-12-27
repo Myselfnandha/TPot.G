@@ -939,7 +939,7 @@ fun TvCinemaContent(
                                         val avatarLabel = remember(dlg.title) {
                                             dlg.title.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "#"
                                         }
-                                        val badgeColor = remember(dlg.chatId) {
+                                        val badgeColor = remember(dlg.chatId, p) {
                                             val palette = listOf(
                                                 p.accent, p.accentBlue, p.accentAmber, p.danger,
                                                 p.ambientGlow, p.ambientGlowSecondary, p.accentBright, p.accentDim,
