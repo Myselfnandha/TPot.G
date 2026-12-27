@@ -855,9 +855,11 @@ fun TvCinemaContent(
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .focusRequester(rowFocus)
-                                                    .then(if (attachFocus) Modifier.focusRequester(selectedChatFocus) else Modifier)
-                                                    .then(if (attachFirstVisible) Modifier.focusRequester(firstVisibleChatFocus) else Modifier)
+                                                    .focusRequester(
+                                                        if (attachFocus) selectedChatFocus
+                                                        else if (attachFirstVisible) firstVisibleChatFocus
+                                                        else rowFocus
+                                                    )
                                                     .onFocusChanged {
                                                         if (it.isFocused) {
                                                             saveDockAnchor(resolvedSavedChatId)
@@ -939,8 +941,8 @@ fun TvCinemaContent(
                                         }
                                         val badgeColor = remember(dlg.chatId) {
                                             val palette = listOf(
-                                                Color(0xFF0EA5E9), Color(0xFF10B981), Color(0xFF8B5CF6), Color(0xFFF59E0B),
-                                                Color(0xFFEF4444), Color(0xFF06B6D4), Color(0xFFEC4899), Color(0xFF14B8A6),
+                                                p.accent, p.accentBlue, p.accentAmber, p.danger,
+                                                p.ambientGlow, p.ambientGlowSecondary, p.accentBright, p.accentDim,
                                             )
                                             palette[((dlg.chatId % palette.size) + palette.size).toInt() % palette.size]
                                         }
@@ -951,9 +953,11 @@ fun TvCinemaContent(
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .focusRequester(rowFocus)
-                                                .then(if (attachFocus) Modifier.focusRequester(selectedChatFocus) else Modifier)
-                                                .then(if (attachFirstVisible) Modifier.focusRequester(firstVisibleChatFocus) else Modifier)
+                                                .focusRequester(
+                                                    if (attachFocus) selectedChatFocus
+                                                    else if (attachFirstVisible) firstVisibleChatFocus
+                                                    else rowFocus
+                                                )
                                                 .onFocusChanged {
                                                     if (it.isFocused) {
                                                         saveDockAnchor(dlg.chatId)

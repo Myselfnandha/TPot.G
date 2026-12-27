@@ -1,6 +1,7 @@
 package com.tgpowersuite.app.tv.ui
 
 import android.app.Activity
+import android.content.res.Configuration
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.KeyEvent
@@ -31,6 +32,7 @@ class TvMainActivity : ComponentActivity() {
     private var lastVlcLaunchElapsedMs = 0L
     private var dpadFocusRecoveryHandler: (() -> Boolean)? = null
     private var backDownIntercepted = false
+    private var dpadRecoveryStartMs = 0L
 
     private val vlcLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -125,13 +127,34 @@ class TvMainActivity : ComponentActivity() {
                 KeyEvent.KEYCODE_DPAD_LEFT,
                 KeyEvent.KEYCODE_DPAD_RIGHT,
                 -> {
-                    if (dpadFocusRecoveryHandler?.invoke() == true) {
-                        return true
+                    val handler = dpadFocusRecoveryHandler
+                    if (handler != null) {
+                        val now = SystemClock.elapsedRealtime()
+                        if (dpadRecoveryStartMs == 0L) {
+                            dpadRecoveryStartMs = now
+                        }
+                        if (now - dpadRecoveryStartMs > DPAD_FOCUS_RECOVERY_TIMEOUT_MS) {
+                            // Recovery stalled: stop trapping and dispatch normally so D-pad
+                            // is never blocked indefinitely.
+                            dpadFocusRecoveryHandler = null
+                            dpadRecoveryStartMs = 0L
+                        } else if (handler.invoke()) {
+                            dpadRecoveryStartMs = 0L
+                            return true
+                        }
                     }
                 }
             }
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // Config change (and process death, which recreates the activity) must not leave
+        // a stale intercepted BACK state or a stuck D-pad recovery timer behind.
+        backDownIntercepted = false
+        dpadRecoveryStartMs = 0L
     }
 
     private fun launchExternalVlc(msg: CoreMessage, streamUrl: String, resumePositionMs: Long) {
@@ -157,7 +180,7 @@ class TvMainActivity : ComponentActivity() {
             ?.let { pkg -> installedPlayers.firstOrNull { it.packageName == pkg }?.packageName }
             ?: installedPlayers.firstOrNull()?.packageName
         val isLocalCore = StreamAuthHeaders.isLocalCoreUrl(streamUrl)
-        val authToken = if (isLocalCore) RustCoreBridge.authToken else null
+        val authToken = if (isLocalCore) RustCoreBridge.authToken else TgPowerApp.instance.credentialStore.backendAuthToken
         val headers = StreamAuthHeaders.buildHeaderMap(streamUrl, authToken)
         val streamToken = if (isLocalCore) {
             RustCoreBridge.mintStreamToken(msg.chatId, msg.messageId)
@@ -213,5 +236,6 @@ class TvMainActivity : ComponentActivity() {
         private const val KEY_VLC_TITLE = "pending_vlc_title"
         private const val KEY_VLC_FILENAME = "pending_vlc_filename"
         private const val KEY_VLC_DURATION_MS = "pending_vlc_duration_ms"
+        private const val DPAD_FOCUS_RECOVERY_TIMEOUT_MS = 500L
     }
 }

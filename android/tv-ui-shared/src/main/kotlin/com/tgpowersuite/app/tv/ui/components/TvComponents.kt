@@ -88,6 +88,8 @@ import androidx.compose.ui.zIndex
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.mergeAllDescendants
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
@@ -411,7 +413,8 @@ private fun TvGlassInteractiveButton(
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onClick()
                 },
-            ),
+            )
+            .semantics { mergeAllDescendants = true },
         shape = shape,
         color = bg,
         shadowElevation = 0.dp,
@@ -439,7 +442,7 @@ private fun TvGlassInteractiveButton(
             } else if (icon != null) {
                 Icon(
                     imageVector = icon,
-                    contentDescription = contentDescription ?: label.ifBlank { null },
+                    contentDescription = contentDescription ?: label.ifBlank { "Action" },
                     tint = contentColor,
                     modifier = Modifier.size(if (compact) 15.dp else 16.dp),
                 )
@@ -1234,7 +1237,7 @@ fun TvProgressBar(
         modifier = modifier
             .fillMaxWidth()
             .height(height)
-            .background(Color.Black.copy(alpha = 0.38f)),
+            .background(p.bgSurfaceAlt),
     ) {
         if (clamped > 0f) {
             Box(
@@ -1255,7 +1258,7 @@ fun TvDurationPill(
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(6.dp))
-            .background(Color.Black.copy(alpha = 0.72f))
+            .background(p.bgSurface)
             .padding(horizontal = 6.dp, vertical = 2.dp),
     ) {
         Text(
@@ -1555,7 +1558,7 @@ fun TvThumbBox(
         } else {
             Icon(
                 imageVector = Icons.Rounded.Movie,
-                contentDescription = null,
+                contentDescription = "Movie placeholder",
                 tint = p.textMuted.copy(alpha = 0.45f),
                 modifier = Modifier.size(32.dp),
             )
@@ -1599,7 +1602,7 @@ fun TvUpdatePromptDialog(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.68f))
+            .background(p.bgSurface.copy(alpha = 0.68f))
             .focusProperties { canFocus = false }
             .clickable(enabled = downloadPercent == null, onClick = onDismiss),
         contentAlignment = Alignment.Center,
@@ -1620,7 +1623,7 @@ fun TvUpdatePromptDialog(
                     modifier = Modifier.size(34.dp).clip(CircleShape).background(p.accentDim),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Rounded.Download, contentDescription = null, tint = p.accentBright, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Download, contentDescription = "Download update", tint = p.accentBright, modifier = Modifier.size(18.dp))
                 }
                 Column {
                     Text("App Update Available", color = p.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
@@ -1959,7 +1962,7 @@ fun TvSidePanel(title: String, dismiss: () -> Unit, showBack: Boolean = true, ac
             launch { slide.animateTo(0f, tween(200)) }
             requestFocusWithRetry(first)
         }
-        BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.28f))) {
+        BoxWithConstraints(Modifier.fillMaxSize().background(p.bgSurface.copy(alpha = 0.28f))) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()

@@ -95,6 +95,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import androidx.compose.ui.semantics.mergeAllDescendants
+import androidx.compose.ui.semantics.semantics
 import com.tgpowersuite.app.tv.ui.components.LocalTvLastFocus
 import com.tgpowersuite.app.tv.ui.components.TvBadge
 import com.tgpowersuite.app.tv.ui.components.TvFocusPill
@@ -355,7 +357,7 @@ fun TvSettingsContent(
                     ) {
                         Icon(
                             Icons.Rounded.Settings,
-                            contentDescription = null,
+                            contentDescription = "Settings",
                             tint = p.textSecondary,
                             modifier = Modifier.size(18.dp),
                         )
@@ -402,13 +404,14 @@ fun TvSettingsContent(
                             )
                             .background(if (selected) p.bgSurfaceAlt else Color.Transparent, categoryShape)
                             .clickable(interactionSource = interaction, indication = null) { category = cat }
-                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                            .padding(horizontal = 14.dp, vertical = 9.dp)
+                            .semantics { mergeAllDescendants = true }
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Icon(
                             cat.icon,
-                            contentDescription = null,
+                            contentDescription = cat.label,
                             tint = if (selected) p.textPrimary else p.textSecondary,
                             modifier = Modifier.size(16.dp),
                         )
@@ -892,7 +895,8 @@ fun TvSettingsContent(
                                                                 shape = themeCardShape,
                                                             )
                                                             .clickable(interactionSource = interaction, indication = null) { onSelectTheme(mode) }
-                                                            .padding(16.dp),
+                                                            .padding(16.dp)
+                                                            .semantics { mergeAllDescendants = true }
                                                         verticalArrangement = Arrangement.spacedBy(10.dp),
                                                     ) {
                                                         Row(
@@ -903,7 +907,7 @@ fun TvSettingsContent(
                                                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                                 Box(modifier = Modifier.size(14.dp).clip(CircleShape).background(preview.accent))
                                                                 Box(modifier = Modifier.size(14.dp).clip(CircleShape).background(preview.bgSurfaceAlt).border(1.dp, preview.borderSubtle, CircleShape))
-                                                                Icon(themeIcon, contentDescription = null, tint = preview.accentBright, modifier = Modifier.size(15.dp))
+                                                                Icon(themeIcon, contentDescription = mode.displayName, tint = preview.accentBright, modifier = Modifier.size(15.dp))
                                                             }
                                                             if (active) {
                                                                 Box(
@@ -1390,7 +1394,7 @@ private fun TvSettingsValuePill(
         if (showChevron) {
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                contentDescription = null,
+                contentDescription = "Show details",
                 tint = p.textSecondary,
                 modifier = Modifier.size(16.dp),
             )

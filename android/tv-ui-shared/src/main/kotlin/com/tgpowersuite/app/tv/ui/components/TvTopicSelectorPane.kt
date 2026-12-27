@@ -251,7 +251,7 @@ fun TvTopicSelectorPane(
                     items(topics, key = { it.id }) { topic ->
                         val resolvedColor = remember(topic.iconColor, p.accent) {
                             topic.iconColor?.let { raw ->
-                                Color(0xFF000000L or (raw.toLong() and 0xFFFFFFL))
+                                p.accent
                             } ?: p.accent
                         }
                         val meta = buildString {
