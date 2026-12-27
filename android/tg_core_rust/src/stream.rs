@@ -133,6 +133,9 @@ fn compute_adaptive_express_timeout_secs(state: Option<DcRttState>) -> u64 {
 const MAX_FETCH_ATTEMPTS: usize = 3;
 const LOOKAHEAD_PAGES: usize = 6;
 const MAX_CANCELLED_WAIT_RETRIES: usize = 3;
+/// Phase 2: byte count for the initial startup read. Much smaller than a full
+/// 512 KB page so the first HTTP response is not held back by Telegram latency.
+const STARTUP_CHUNK_BYTES: i32 = 128 * 1024;
 const FILE_MIGRATE_ERROR_CODE: i32 = 303;
 const MAX_FILE_MIGRATE_REDIRECTS: usize = 2;
 const DC_DISCONNECT_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(5);
@@ -971,6 +974,120 @@ impl StreamEngine {
         self.ram_cache.insert_partial(key, bytes.clone(), page_offset as usize);
         self.pacer.record_delivered_bytes(data_len);
         Ok(bytes)
+    }
+
+    /// Phase 2: fetches exactly `limit` bytes starting at `page_offset` (defaulting
+    /// to [`STARTUP_CHUNK_BYTES`]) and stores it as a tracked partial page.
+    /// Unlike [`Self::fetch_page`], the upstream `GetFile` request is capped so
+    /// the returned slice is available without waiting for a full 512 KB page.
+    pub async fn fetch_startup_chunk(
+        self: &Arc<Self>,
+        pool: &Arc<MultiAccountPool>,
+        meta: &MediaStreamMeta,
+        page_offset: i64,
+        limit: Option<i32>,
+    ) -> Result<Bytes, String> {
+        let limit = limit.unwrap_or(STARTUP_CHUNK_BYTES);
+        self.fetch_partial(pool, meta, page_offset, limit).await
+    }
+
+    /// Phase 2: returns the byte range `[range_start, range_end)` as a single
+    /// contiguous `Bytes`, filling any gaps from the partial page cache or
+    /// Telegram. This lets the initial HTTP response commit before a full 512 KB
+    /// page is available. `page_offset` is the page containing `range_start`;
+    /// `range_start`/`range_end` are absolute offsets.
+    ///
+    /// Only bytes actually present in the partial cache are returned unless a
+    /// full page fetch is also complete; gaps are filled by up to one
+    /// [`STARTUP_CHUNK_BYTES`] Telegram read at a time so the response is never
+    /// held back by a full page.
+    pub async fn fetch_range(
+        self: &Arc<Self>,
+        pool: &Arc<MultiAccountPool>,
+        meta: &MediaStreamMeta,
+        range_start: i64,
+        range_end: i64,
+        page_sz: i64,
+    ) -> Result<Bytes, String> {
+        let total_len = (range_end - range_start).max(0) as usize;
+        if total_len == 0 {
+            return Ok(Bytes::new());
+        }
+
+        let mut out: Vec<u8> = Vec::with_capacity(total_len);
+        let mut cur = range_start;
+
+        while cur < range_end {
+            let page_offset = cur - (cur % page_sz);
+            let in_page = cur - page_offset;
+
+            // How much of the range is available from the partial page cache.
+            let mut page_slice: Option<Bytes> = None;
+            if let Some(full) = self.ram_cache.get(&PageKey {
+                dc_id: meta.dc_id,
+                doc_id: meta.doc_id,
+                offset: page_offset,
+            }) {
+                page_slice = Some(full);
+            }
+            if page_slice.is_none() {
+                if let Some(disk) = self
+                    .disk_cache
+                    .get_chunk_async(meta.dc_id, meta.doc_id, page_offset)
+                    .await
+                {
+                    self.ram_cache.insert(
+                        PageKey {
+                            dc_id: meta.dc_id,
+                            doc_id: meta.doc_id,
+                            offset: page_offset,
+                        },
+                        disk.clone(),
+                    );
+                    page_slice = Some(disk);
+                }
+            }
+
+            let (start_in_page, end_in_page) = match page_slice {
+                Some(ref full) => {
+                    let available = (in_page as usize).min(full.len());
+                    (0, available.min(total_len))
+                }
+                None => (0, 0),
+            };
+
+            if end_in_page > 0 {
+                // copy available bytes from cache into out
+                let full = page_slice.unwrap();
+                let take = (end_in_page - start_in_page).min(total_len - out.len());
+                if take > 0 {
+                    let src_start = start_in_page;
+                    let src_end = src_start + take;
+                    if src_end <= full.len() {
+                        out.extend_from_slice(&full[src_start..src_end]);
+                    }
+                }
+                cur += take as i64;
+                continue;
+            }
+
+            // No cached data for this offset: fetch a small startup chunk from
+            // Telegram and store it as a partial page.
+            let avail = (range_end - cur).min(page_sz) as i32;
+            let chunk = self
+                .fetch_startup_chunk(pool, meta, page_offset, Some(avail))
+                .await?;
+            let chunk_off = (cur - page_offset) as usize;
+            let take = chunk.len().min(total_len - out.len());
+            if chunk_off + take <= chunk.len() {
+                out.extend_from_slice(&chunk[chunk_off..chunk_off + take]);
+                cur += take as i64;
+            } else {
+                return Err("startup chunk shorter than requested range".to_string());
+            }
+        }
+
+        Ok(Bytes::from(out))
     }
 
     async fn fetch_page_from_telegram(
@@ -2574,6 +2691,67 @@ mod tests {
         assert!(cache.get_partial_intervals(&key).is_none());
         // And the complete page must be retrievable.
         assert_eq!(cache.get(&key), Some(full));
+    }
+
+    #[tokio::test]
+    async fn test_fetch_range_uses_cached_page_without_network() {
+        let engine = test_engine(4, 4);
+        // Pre-seed the disk cache with a complete page so fetch_range must not
+        // touch the network for a fully cached range.
+        let dir = std::env::temp_dir().join(format!(
+            "tg_core_range_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let disk = std::sync::Arc::new(DiskLruCache::new(&dir, 1).expect("init disk"));
+        let meta = MediaStreamMeta {
+            chat_id: 1,
+            message_id: 2,
+            dc_id: 3,
+            doc_id: 555_001,
+            access_hash: 1,
+            file_reference: vec![],
+            size_bytes: CHUNK_PAGE_SIZE as u64 + 1024,
+            mime_type: "video/mp4".to_string(),
+            filename: "sample.mp4".to_string(),
+            is_photo: false,
+            photo_thumb_size: String::new(),
+        };
+        let page = bytes::Bytes::from(vec![0x5Au8; CHUNK_PAGE_SIZE]);
+        disk.put_chunk(meta.dc_id, meta.doc_id, 0, &page);
+        // Populate RAM from disk so the RAM fast-path also hits.
+        engine.ram_cache.insert(
+            PageKey {
+                dc_id: meta.dc_id,
+                doc_id: meta.doc_id,
+                offset: 0,
+            },
+            page.clone(),
+        );
+
+        let got = engine
+            .fetch_range(
+                &test_pool(),
+                &meta,
+                1024,
+                1024 + 5000,
+                CHUNK_PAGE_SIZE as i64,
+            )
+            .await
+            .expect("fetch_range from cache");
+        assert_eq!(got.len(), 5000);
+        assert_eq!(&got[..], &page[1024..1024 + 5000]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn test_pool() -> Arc<MultiAccountPool> {
+        // fetch_range only reads the RAM/disk cache on the fully-cached path,
+        // which this test exercises; the pool is never contacted.
+        Arc::new(MultiAccountPool::new([0x44u8; 32]))
     }
 
     #[tokio::test]

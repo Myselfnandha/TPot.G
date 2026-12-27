@@ -58,6 +58,10 @@ const FILENAME_ENCODE_SET: &AsciiSet = &CONTROLS
 const EPHEMERAL_STREAM_TOKEN_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 const MAX_EPHEMERAL_STREAM_TOKENS: usize = 256;
 
+/// Phase 2: initial Telegram read for startup. Small enough to return the first
+/// slice promptly, while a full 512 KB page is still prefetched behind it.
+const CHUNK_STARTUP_CHUNK_BYTES: usize = 128 * 1024;
+
 #[derive(Clone, Debug)]
 pub struct EphemeralStreamToken {
     pub chat_id: i64,
@@ -2959,15 +2963,37 @@ async fn stream_proxy_handler(
     let page_sz = CHUNK_PAGE_SIZE as u64;
     let is_small_probe = content_length <= page_sz * 2;
     let first_page_offset = start - (start % page_sz);
-    // Fetch the initial page before committing 200/206 headers so upstream failures
-    // return proper 429/502 responses instead of truncated 0-byte bodies.
-    let first_page_bytes = match state
-        .stream_engine
-        .fetch_page(&state.pool, &meta, first_page_offset as i64, true)
-        .await
-    {
-        Ok(b) => b,
-        Err(err_str) => return build_stream_error_response(&err_str),
+    // Phase 2: for large media, fetch only a small startup chunk so the first
+    // HTTP slice is not held back by a full 512 KB Telegram page. Gaps are
+    // filled from the partial-page cache or Telegram in small chunks. Small
+    // probes (<2 pages) keep the full-page fast path.
+    let first_page_bytes = if is_small_probe {
+        match state
+            .stream_engine
+            .fetch_page(&state.pool, &meta, first_page_offset as i64, true)
+            .await
+        {
+            Ok(b) => b,
+            Err(err_str) => return build_stream_error_response(&err_str),
+        }
+    } else {
+        let startup_slice_end = (start + CHUNK_STARTUP_CHUNK_BYTES as u64 - 1).min(end);
+        match state
+            .stream_engine
+            .fetch_range(
+                &state.pool,
+                &meta,
+                start.try_into().expect("range start fits i64"),
+                (startup_slice_end + 1)
+                    .try_into()
+                    .expect("range end fits i64"),
+                page_sz as i64,
+            )
+            .await
+        {
+            Ok(b) => b,
+            Err(err_str) => return build_stream_error_response(&err_str),
+        }
     };
     if first_page_bytes.is_empty() {
         return build_stream_error_response(&format!(
@@ -3026,12 +3052,25 @@ async fn stream_proxy_handler(
             return Ok::<Option<(Bytes, StreamCursor)>, std::io::Error>(None);
         }
         let page_offset = st.cur - (st.cur % st.page_sz);
-        let page_bytes = match st
-            .state
-            .stream_engine
-            .fetch_page(&st.state.pool, &st.meta, page_offset as i64, false)
-            .await
-        {
+        let page_end_abs = st.end.min(page_offset + st.page_sz - 1);
+        let page_start_i64 = page_offset.try_into().expect("page offset fits i64");
+        let page_end_i64 = (page_end_abs + 1).try_into().expect("page end fits i64");
+        // Phase 2: read a page-sized range via the gap-filling fetch so a
+        // partially-cached startup page still yields the next slice without
+        // requiring a complete 512 KB page.
+        let fetch_page_bytes = || async {
+            st.state
+                .stream_engine
+                .fetch_range(
+                    &st.state.pool,
+                    &st.meta,
+                    page_start_i64,
+                    page_end_i64,
+                    st.page_sz as i64,
+                )
+                .await
+        };
+        let page_bytes = match fetch_page_bytes().await {
             Ok(bytes) => bytes,
             Err(first_err) => {
                 let is_non_retryable = first_err.contains("FLOOD_WAIT_")
@@ -3044,11 +3083,7 @@ async fn stream_proxy_handler(
                     return Err(std::io::Error::other(first_err));
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                st.state
-                    .stream_engine
-                    .fetch_page(&st.state.pool, &st.meta, page_offset as i64, false)
-                    .await
-                    .map_err(std::io::Error::other)?
+                fetch_page_bytes().await.map_err(std::io::Error::other)?
             }
         };
 

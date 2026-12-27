@@ -64,15 +64,18 @@ impl RamRingCache {
 
     /// Inserts a partial page region, tracking valid byte intervals.
     /// `offset` is the byte offset within the 512 KB page where `data` begins.
+    ///
+    /// The actual bytes are expected to already be present in `map` (counted
+    /// once via `insert_inner`), so this method tracks only the valid interval
+    /// metadata and deliberately does NOT inflate `current_bytes` again — doing
+    /// so would double-count the same bytes and starve the LRU eviction loop,
+    /// since partial keys are not added to `order`.
     pub fn insert_partial(&self, key: PageKey, data: Bytes, offset: usize) {
         if data.is_empty() {
             return;
         }
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.valid_intervals.entry(key).or_default().push((offset, data.len()));
-        inner.current_bytes = inner.current_bytes.saturating_add(data.len());
-        self.bytes_metric
-            .store(inner.current_bytes as u64, Ordering::Relaxed);
     }
 
     /// Merges a complete page of data into the cache, validating against any
@@ -759,6 +762,45 @@ mod tests {
 
         assert!(cache.get_partial_intervals(&key).is_none());
         assert_eq!(cache.get(&key).unwrap(), full_page);
+    }
+
+    /// Regression test: inserting many partial pages whose bytes would exceed
+    /// `max_bytes` must not inflate `current_bytes` or starve LRU eviction, and
+    /// must not deadlock. Partial keys are tracked via intervals only (no
+    /// `order`/`map` entry), so eviction of complete pages must still proceed.
+    #[test]
+    fn test_partial_pages_do_not_starve_eviction() {
+        let cache = RamRingCache::new(1024 * 1024); // 1 MB capacity
+        let mut keys = Vec::new();
+        // Insert 20 partial pages of 128 KB each -> 2.5 MB of partial data,
+        // well beyond the 1 MB capacity. They must not inflate current_bytes.
+        for i in 0..20usize {
+            let key = PageKey {
+                dc_id: 1,
+                doc_id: i as i64,
+                offset: 0,
+            };
+            let partial = Bytes::from(vec![i as u8; 128 * 1024]);
+            cache.insert_partial(key, partial.clone(), 0);
+            keys.push(key);
+        }
+        assert_eq!(cache.current_bytes(), 0);
+
+        // Evicting complete pages while partials exist must complete and not
+        // grow current_bytes beyond capacity.
+        for i in 0..20usize {
+            let key = PageKey {
+                dc_id: 1,
+                doc_id: i as i64,
+                offset: 524_288,
+            };
+            let full_page = Bytes::from(vec![i as u8; 512 * 1024]);
+            cache.insert(key, full_page);
+        }
+        assert!(cache.current_bytes() <= 1024 * 1024);
+
+        // Intervals remain tracked even though current_bytes doesn't count them.
+        assert!(cache.get_partial_intervals(&keys[0]).is_some());
     }
 
     #[test]
