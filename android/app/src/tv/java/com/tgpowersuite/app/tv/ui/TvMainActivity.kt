@@ -92,14 +92,19 @@ class TvMainActivity : ComponentActivity() {
         if (event.keyCode == KeyEvent.KEYCODE_BACK) {
             // compose 1.7 focusGroup can swallow the first BACK press to clear leaf focus
             if (event.action == KeyEvent.ACTION_DOWN) {
-                if (event.repeatCount == 0 && onBackPressedDispatcher.hasEnabledCallbacks()) {
+                if (event.repeatCount > 0) {
+                    if (backDownIntercepted) {
+                        return true
+                    }
+                } else if (onBackPressedDispatcher.hasEnabledCallbacks()) {
                     backDownIntercepted = true
                     if (com.tgpowersuite.app.BuildConfig.DEBUG) {
                         android.util.Log.d("TvFocusTrace", "act_back_intercepted down")
                     }
                     return true
+                } else {
+                    backDownIntercepted = false
                 }
-                backDownIntercepted = false
             } else if (event.action == KeyEvent.ACTION_UP && backDownIntercepted) {
                 backDownIntercepted = false
                 if (!event.isCanceled && onBackPressedDispatcher.hasEnabledCallbacks()) {

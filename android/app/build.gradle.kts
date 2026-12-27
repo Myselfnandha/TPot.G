@@ -45,17 +45,21 @@ android {
         }
     }
 
+    val abiSplitsEnabled = project.findProperty("TPOT_ABI_SPLITS")
+        ?.toString()
+        ?.toBooleanStrictOrNull()
+        ?: false
     val injectedAbis = project.findProperty("TPOT_ABI")
         ?.toString()
         ?.split(',')
         ?.map { it.trim() }
         ?.filter { it.isNotEmpty() }
         ?.takeIf { it.isNotEmpty() }
-        ?: listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
-    val abiSplitsEnabled = project.findProperty("TPOT_ABI_SPLITS")
-        ?.toString()
-        ?.toBooleanStrictOrNull()
-        ?: false
+        ?: if (abiSplitsEnabled) {
+            listOf("arm64-v8a", "armeabi-v7a")
+        } else {
+            listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+        }
 
     defaultConfig {
         applicationId = "com.tgpowersuite.app"
@@ -100,7 +104,7 @@ android {
             isEnable = abiSplitsEnabled
             reset()
             include(*injectedAbis.toTypedArray())
-            isUniversalApk = true
+            isUniversalApk = false
         }
     }
 
@@ -199,6 +203,7 @@ dependencies {
     implementation("androidx.media3:media3-ui:1.5.1")
     implementation("androidx.media3:media3-session:1.5.1")
     implementation("androidx.media3:media3-datasource-okhttp:1.5.1")
+    implementation(files("libs/media3-decoder-ffmpeg-1.5.1.aar"))
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

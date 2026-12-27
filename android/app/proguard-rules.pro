@@ -15,6 +15,17 @@
 -keep class com.tgpowersuite.app.TgPowerApp
 -keep class com.tgpowersuite.app.service.StreamingForegroundService
 
+# Keep Media3 audio-only FFmpeg extension loaded reflectively by DefaultRenderersFactory
+-keep class androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer {
+    public <init>(android.os.Handler, androidx.media3.exoplayer.audio.AudioRendererEventListener, androidx.media3.exoplayer.audio.AudioSink);
+}
+-keep class androidx.media3.decoder.ffmpeg.FfmpegLibrary {
+    *;
+}
+-keepclassmembers class androidx.media3.decoder.ffmpeg.FfmpegAudioDecoder {
+    native <methods>;
+}
+
 # Tink / security-crypto references optional JSR-305 annotations at compile time only
 -dontwarn javax.annotation.Nullable
 -dontwarn javax.annotation.concurrent.GuardedBy

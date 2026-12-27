@@ -87,6 +87,7 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
@@ -236,6 +237,7 @@ private data class TrackOption(
 )
 
 @OptIn(UnstableApi::class)
+@kotlin.OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun TvPlayerScreen(
     request: TvPlayerRequest,
@@ -315,7 +317,7 @@ fun TvPlayerScreen(
                     setEnableDecoderFallback(true)
                 }
                 else -> {
-                    setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
+                    setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
                     setEnableDecoderFallback(true)
                 }
             }
@@ -424,6 +426,7 @@ fun TvPlayerScreen(
     val speedFocus = remember { FocusRequester() }
     val qualityFocus = remember { FocusRequester() }
     val retryFocus = remember { FocusRequester() }
+    val errorVlcFocus = remember { FocusRequester() }
     var pendingDialogReturnTarget by remember { mutableStateOf<FocusRequester?>(null) }
 
     fun effectiveDurationMs(): Long {
@@ -659,6 +662,11 @@ fun TvPlayerScreen(
                         decoderMode = decoderMode,
                     ),
                 )
+                showAudioDialog = false
+                showSubtitleDialog = false
+                showSpeed = false
+                showQuality = false
+                pendingDialogReturnTarget = null
                 playbackError = formatPlaybackError(error)
                 hudVisible = true
             }
@@ -792,6 +800,9 @@ fun TvPlayerScreen(
             .fillMaxSize()
             .background(Color.Black)
             .focusGroup()
+            .focusProperties {
+                exit = { FocusRequester.Cancel }
+            }
             .focusRequester(rootFocus)
             .focusProperties {
                 canFocus = !hudVisible && !showAudioDialog && !showSubtitleDialog && !showSpeed && !showQuality
@@ -851,6 +862,7 @@ fun TvPlayerScreen(
                         } else false
                     }
                     KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                        if (playbackError != null) return@onPreviewKeyEvent true
                         if (ev.nativeKeyEvent.repeatCount > 0) seekRepeatSeen = true
                         val step = if (ev.nativeKeyEvent.repeatCount > 0) -30_000L else -10_000L
                         queueDebouncedSeek(step)
@@ -858,15 +870,23 @@ fun TvPlayerScreen(
                         true
                     }
                     KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                        if (playbackError != null) return@onPreviewKeyEvent true
                         if (ev.nativeKeyEvent.repeatCount > 0) seekRepeatSeen = true
                         val step = if (ev.nativeKeyEvent.repeatCount > 0) 30_000L else 10_000L
                         queueDebouncedSeek(step)
                         hudVisible = true
                         true
                     }
-                    KeyEvent.KEYCODE_MEDIA_PLAY -> { flushDebouncedSeek(); player.play(); true }
-                    KeyEvent.KEYCODE_MEDIA_PAUSE -> { flushDebouncedSeek(); player.pause(); hudVisible = true; true }
+                    KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                        if (playbackError != null) return@onPreviewKeyEvent true
+                        flushDebouncedSeek(); player.play(); true
+                    }
+                    KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                        if (playbackError != null) return@onPreviewKeyEvent true
+                        flushDebouncedSeek(); player.pause(); hudVisible = true; true
+                    }
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_SPACE -> {
+                        if (playbackError != null) return@onPreviewKeyEvent true
                         if (ev.nativeKeyEvent.repeatCount > 0) return@onPreviewKeyEvent true
                         togglePlayPause()
                         hudVisible = true
@@ -959,11 +979,21 @@ fun TvPlayerScreen(
                     fontWeight = FontWeight.Medium,
                     textAlign = TextAlign.Center,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.focusGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
                     TvPrimaryButton(
                         label = "Retry",
                         onClick = { retryPlayback() },
-                        modifier = Modifier.focusRequester(retryFocus),
+                        modifier = Modifier
+                            .focusRequester(retryFocus)
+                            .focusProperties {
+                                up = retryFocus
+                                down = retryFocus
+                                left = retryFocus
+                                right = errorVlcFocus
+                            },
                     )
                     TvSecondaryButton(
                         label = "Open in VLC",
@@ -974,6 +1004,14 @@ fun TvPlayerScreen(
                             player.pause()
                             onOpenExternalVlc(posMs)
                         },
+                        modifier = Modifier
+                            .focusRequester(errorVlcFocus)
+                            .focusProperties {
+                                up = errorVlcFocus
+                                down = errorVlcFocus
+                                left = retryFocus
+                                right = errorVlcFocus
+                            },
                         compact = true,
                     )
                 }
@@ -981,8 +1019,9 @@ fun TvPlayerScreen(
         }
 
         CompositionLocalProvider(LocalTPotPalette provides playerPalette) {
+            val hudInteractive = hudVisible && playbackError == null
             AnimatedVisibility(
-                visible = hudVisible && playbackError == null,
+                visible = hudInteractive,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize(),
@@ -990,7 +1029,7 @@ fun TvPlayerScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .focusProperties { canFocus = hudVisible && playbackError == null }
+                    .focusProperties { canFocus = hudInteractive }
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
@@ -1021,6 +1060,7 @@ fun TvPlayerScreen(
                             .focusRequester(backFocus)
                             .onFocusChanged { if (it.isFocused) hudInteractionTick++ }
                             .focusProperties {
+                                canFocus = hudInteractive
                                 up = backFocus
                                 left = backFocus
                                 right = vlcFocus
@@ -1067,6 +1107,7 @@ fun TvPlayerScreen(
                             .focusRequester(vlcFocus)
                             .onFocusChanged { if (it.isFocused) hudInteractionTick++ }
                             .focusProperties {
+                                canFocus = hudInteractive
                                 up = vlcFocus
                                 left = backFocus
                                 right = vlcFocus
@@ -1081,18 +1122,20 @@ fun TvPlayerScreen(
                     modifier = Modifier.fillMaxWidth().align(Alignment.BottomStart),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    val safeDurationMs = effectiveDurationMs().coerceAtLeast(1L)
+                    val rawDurationMs = effectiveDurationMs()
+                    val safeDurationMs = rawDurationMs.coerceAtLeast(1L)
                     val displayPosMs = if (isScrubbing) scrubTargetMs else currentPosMs
                     YouTubeTimelineSeekBar(
                         currentPosMs = displayPosMs,
                         bufferedPosMs = bufferedPosMs,
-                        durationMs = safeDurationMs,
+                        durationMs = rawDurationMs,
                         isScrubbing = isScrubbing,
                         baselinePosMs = currentPosMs,
                         accentColor = playerPalette.accentBright,
                         focusRequester = seekbarFocus,
                         upFocus = backFocus,
                         downFocus = playPauseFocus,
+                        canFocus = hudInteractive,
                         onTogglePlayPause = {
                             togglePlayPause()
                         },
@@ -1158,6 +1201,7 @@ fun TvPlayerScreen(
                                 .focusRequester(rewFocus)
                                 .onFocusChanged { if (it.isFocused) hudInteractionTick++ }
                                 .focusProperties {
+                                    canFocus = hudInteractive
                                     up = seekbarFocus
                                     down = rewFocus
                                     left = rewFocus
@@ -1175,6 +1219,7 @@ fun TvPlayerScreen(
                                 .focusRequester(playPauseFocus)
                                 .onFocusChanged { if (it.isFocused) hudInteractionTick++ }
                                 .focusProperties {
+                                    canFocus = hudInteractive
                                     up = seekbarFocus
                                     down = playPauseFocus
                                     left = rewFocus
@@ -1192,6 +1237,7 @@ fun TvPlayerScreen(
                                 .focusRequester(fwdFocus)
                                 .onFocusChanged { if (it.isFocused) hudInteractionTick++ }
                                 .focusProperties {
+                                    canFocus = hudInteractive
                                     up = seekbarFocus
                                     down = fwdFocus
                                     left = playPauseFocus
@@ -1212,6 +1258,7 @@ fun TvPlayerScreen(
                                 .focusRequester(audioFocus)
                                 .onFocusChanged { if (it.isFocused) hudInteractionTick++ }
                                 .focusProperties {
+                                    canFocus = hudInteractive
                                     up = seekbarFocus
                                     down = audioFocus
                                     left = fwdFocus
@@ -1231,6 +1278,7 @@ fun TvPlayerScreen(
                                 .focusRequester(subtitlesFocus)
                                 .onFocusChanged { if (it.isFocused) hudInteractionTick++ }
                                 .focusProperties {
+                                    canFocus = hudInteractive
                                     up = seekbarFocus
                                     down = subtitlesFocus
                                     left = audioFocus
@@ -1251,6 +1299,7 @@ fun TvPlayerScreen(
                                 .focusRequester(speedFocus)
                                 .onFocusChanged { if (it.isFocused) hudInteractionTick++ }
                                 .focusProperties {
+                                    canFocus = hudInteractive
                                     up = seekbarFocus
                                     down = speedFocus
                                     left = subtitlesFocus
@@ -1270,6 +1319,7 @@ fun TvPlayerScreen(
                                     .focusRequester(qualityFocus)
                                     .onFocusChanged { if (it.isFocused) hudInteractionTick++ }
                                     .focusProperties {
+                                        canFocus = hudInteractive
                                         up = seekbarFocus
                                         down = qualityFocus
                                         left = speedFocus
@@ -1841,8 +1891,8 @@ private fun SubtitlePickerDialog(
         val first = remember { FocusRequester() }
         val slide = remember { Animatable(1f) }
         LaunchedEffect(Unit) {
+            launch { slide.animateTo(0f, tween(200)) }
             requestFocusWithRetry(first)
-            slide.animateTo(0f, tween(200))
         }
         BoxWithConstraints(
             modifier = Modifier
@@ -2034,8 +2084,8 @@ private fun TrackPickerDialog(
         val first = remember { FocusRequester() }
         val slide = remember { Animatable(1f) }
         LaunchedEffect(Unit) {
+            launch { slide.animateTo(0f, tween(200)) }
             requestFocusWithRetry(first)
-            slide.animateTo(0f, tween(200))
         }
         BoxWithConstraints(
             modifier = Modifier
@@ -2230,6 +2280,7 @@ private fun YouTubeTimelineSeekBar(
     focusRequester: FocusRequester,
     upFocus: FocusRequester,
     downFocus: FocusRequester,
+    canFocus: Boolean = true,
     onTogglePlayPause: () -> Unit,
     onScrubStart: (Long) -> Unit,
     onScrubMove: (Long) -> Unit,
@@ -2306,6 +2357,7 @@ private fun YouTubeTimelineSeekBar(
                 .padding(horizontal = 10.dp)
                 .focusRequester(focusRequester)
                 .focusProperties {
+                    this.canFocus = canFocus
                     up = upFocus
                     down = downFocus
                     left = focusRequester
@@ -2351,12 +2403,18 @@ private fun YouTubeTimelineSeekBar(
                     if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     val stepMs = if (ev.nativeKeyEvent.repeatCount > 2) 30_000L else 10_000L
                     when (ev.nativeKeyEvent.keyCode) {
+                        KeyEvent.KEYCODE_DPAD_UP,
+                        KeyEvent.KEYCODE_DPAD_DOWN -> {
+                            isScrubbing
+                        }
                         KeyEvent.KEYCODE_DPAD_LEFT -> {
+                            if (durationMs <= 0L) return@onPreviewKeyEvent true
                             val next = (currentPosMs - stepMs).coerceAtLeast(0L)
                             onScrubMove(next)
                             true
                         }
                         KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                            if (durationMs <= 0L) return@onPreviewKeyEvent true
                             val next = (currentPosMs + stepMs).coerceAtMost(safeDuration)
                             onScrubMove(next)
                             true
@@ -2364,6 +2422,7 @@ private fun YouTubeTimelineSeekBar(
                         KeyEvent.KEYCODE_DPAD_CENTER,
                         KeyEvent.KEYCODE_ENTER,
                         KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                            if (ev.nativeKeyEvent.repeatCount > 0) return@onPreviewKeyEvent true
                             if (isScrubbing) {
                                 onScrubCommit(currentPosMs)
                                 true

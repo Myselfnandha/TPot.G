@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.tgpowersuite.app.BuildConfig
 import com.tgpowersuite.app.core.CoreAccount
 import org.json.JSONObject
 import java.io.File
@@ -48,9 +49,25 @@ class CredentialStore(context: Context) {
         }
 
     var diskCacheCapMb: Int
-        get() = prefs.getInt(KEY_CACHE_CAP_MB, DEFAULT_CACHE_CAP_MB).coerceIn(32, 8192)
+        get() {
+            val defaultCap = if (BuildConfig.FLAVOR == "tv") DEFAULT_TV_CACHE_CAP_MB else DEFAULT_CACHE_CAP_MB
+            if (!prefs.contains(KEY_CACHE_CAP_MB)) return defaultCap
+            val stored = prefs.getInt(KEY_CACHE_CAP_MB, defaultCap).coerceIn(32, 8192)
+            if (
+                BuildConfig.FLAVOR == "tv" &&
+                !prefs.getBoolean(KEY_CACHE_CAP_USER_SET, false) &&
+                stored == LEGACY_DEFAULT_CACHE_CAP_MB
+            ) {
+                prefs.edit().putInt(KEY_CACHE_CAP_MB, DEFAULT_TV_CACHE_CAP_MB).apply()
+                return DEFAULT_TV_CACHE_CAP_MB
+            }
+            return stored
+        }
         set(value) {
-            prefs.edit().putInt(KEY_CACHE_CAP_MB, value.coerceIn(32, 8192)).apply()
+            prefs.edit()
+                .putInt(KEY_CACHE_CAP_MB, value.coerceIn(32, 8192))
+                .putBoolean(KEY_CACHE_CAP_USER_SET, true)
+                .apply()
         }
 
     var snifferPollingEnabled: Boolean
@@ -277,6 +294,8 @@ class CredentialStore(context: Context) {
     companion object {
         const val MAX_SLOT = 3
         const val DEFAULT_CACHE_CAP_MB = 512
+        const val DEFAULT_TV_CACHE_CAP_MB = 128
+        const val LEGACY_DEFAULT_CACHE_CAP_MB = 512
         const val DEFAULT_SNIFFER_INTERVAL_MINS = 30
         const val SESSION_KEY_BYTES = 32
         const val SESSION_KEY_HEX_LEN = SESSION_KEY_BYTES * 2
@@ -307,6 +326,7 @@ class CredentialStore(context: Context) {
         private const val KEY_API_HASH = "tg_api_hash"
         private const val KEY_ACTIVE_SLOT = "active_slot"
         private const val KEY_CACHE_CAP_MB = "disk_cache_cap_mb"
+        private const val KEY_CACHE_CAP_USER_SET = "disk_cache_cap_user_set"
         private const val KEY_SNIFFER_ENABLED = "sniffer_polling_enabled"
         private const val KEY_SNIFFER_INTERVAL_MINS = "sniffer_interval_mins"
         private const val KEY_PREFERRED_PLAYER = "preferred_player_package"

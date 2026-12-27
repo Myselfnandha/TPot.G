@@ -262,6 +262,17 @@ fun TvCinemaContent(
 
     var detailVideo by remember(selectedChatId, selectedTopic?.id) { mutableStateOf<TvMediaItem?>(null) }
     var wasDetailOpen by remember { mutableStateOf(false) }
+    var playLaunchPending by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isVisible) {
+        if (!isVisible) playLaunchPending = false
+    }
+    LaunchedEffect(playLaunchPending) {
+        if (playLaunchPending) {
+            kotlinx.coroutines.delay(3000L)
+            playLaunchPending = false
+        }
+    }
 
     val dockListState = rememberLazyListState()
     val selectedDialog = remember(dialogs, selectedChatId) {
@@ -352,6 +363,8 @@ fun TvCinemaContent(
     LaunchedEffect(dockResumeRestoreNonce) {
         if (dockResumeRestoreNonce == 0) return@LaunchedEffect
         if (!isVisible || !showChatDock || showingTopicsInDock) return@LaunchedEffect
+        // Wait for parent shell canFocus=true recomposition before requesting focus
+        withFrameNanos { }
         withFrameNanos { }
         if (dockListState.firstVisibleItemIndex != savedDockIndex ||
             dockListState.firstVisibleItemScrollOffset != savedDockOffset
@@ -369,8 +382,11 @@ fun TvCinemaContent(
     LaunchedEffect(isVisible) {
         val becameVisible = !wasVisible && isVisible
         wasVisible = isVisible
-        if (becameVisible && (hasPlayedSinceVisible || anchorMediaKey != null) && !showChatDock && detailVideo == null) {
-            resumeRestoreNonce++
+        if (becameVisible) {
+            when {
+                showChatDock && !showingTopicsInDock -> dockResumeRestoreNonce++
+                (hasPlayedSinceVisible || anchorMediaKey != null) && !showChatDock && detailVideo == null -> resumeRestoreNonce++
+            }
         }
     }
 
@@ -394,6 +410,8 @@ fun TvCinemaContent(
         if (resumeRestoreNonce == 0) return@LaunchedEffect
         if (!isVisible || showChatDock || detailVideo != null) return@LaunchedEffect
         if (sortedFilteredVideos.isEmpty()) return@LaunchedEffect
+        // Wait for parent shell canFocus=true recomposition before requesting focus
+        withFrameNanos { }
         withFrameNanos { }
         if (hasPlayedSinceVisible &&
             (gridState.firstVisibleItemIndex != savedGridIndex ||
@@ -1419,16 +1437,22 @@ fun TvCinemaContent(
                 thumbProvider = thumbProvider,
                 onDismiss = { detailVideo = null },
                 onPlay = { ms ->
+                    if (playLaunchPending) return@CinemaDetailHeroOverlay
+                    playLaunchPending = true
                     savePlaybackAnchor(activeDetail)
                     detailVideo = null
                     onPlay(activeDetail, ms)
                 },
                 onPlayExternal = {
+                    if (playLaunchPending) return@CinemaDetailHeroOverlay
+                    playLaunchPending = true
                     savePlaybackAnchor(activeDetail)
                     detailVideo = null
                     onPlayVlc(activeDetail, resumeMs)
                 },
                 onPlayNext = { next ->
+                    if (playLaunchPending) return@CinemaDetailHeroOverlay
+                    playLaunchPending = true
                     savePlaybackAnchor(next)
                     detailVideo = null
                     onPlay(next, 0L)
@@ -1653,6 +1677,7 @@ private fun CinemaDetailHeroOverlay(
                                 scaleFactor = TvTokens.FocusScale,
                                 baseBorderWidth = 1.5.dp,
                                 baseBorderColor = p.accentBright.copy(alpha = 0.7f),
+                                focusedBorderColor = if (p.isDark) Color.White else p.textPrimary,
                             )
                             .clip(RoundedCornerShape(10.dp))
                             .background(p.accent)

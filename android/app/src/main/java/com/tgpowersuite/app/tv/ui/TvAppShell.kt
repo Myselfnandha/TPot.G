@@ -53,7 +53,9 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
@@ -388,6 +390,7 @@ class TvAppUpdateController(
  * Shared Compose shell hosting auth gate, adaptive theming, top navigation,
  * Cinema/Settings screens, OTA update prompt, and built-in TV player overlay.
  */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun TvAppShell(
     sessionVm: MainSessionViewModel,
@@ -583,7 +586,7 @@ fun TvAppShell(
                         modifier = Modifier.fillMaxSize().onFocusChanged {
                             shellHasFocus = it.hasFocus
                             if (BuildConfig.DEBUG) {
-                                Log.d("TvFocusTrace", "shell_focus hasFocus=${it.hasFocus} tab=$activeTab")
+                                Log.d("TvFocusTrace", "shell_focus hasFocus=${it.hasFocus} tab=$activeTab player=${activePlayer != null}")
                             }
                         },
                     ) {
@@ -721,7 +724,12 @@ fun TvAppShell(
                                                 false
                                             }
                                         }
-                                        .focusProperties { canFocus = activePlayer == null && !updateController.showPrompt },
+                                        .focusGroup()
+                                        .focusProperties {
+                                            val shellCanFocus = activePlayer == null && !updateController.showPrompt
+                                            canFocus = shellCanFocus
+                                            enter = { if (shellCanFocus) FocusRequester.Default else FocusRequester.Cancel }
+                                        },
                                 ) {
                                     TvTopHeader(
                                         activeTab = activeTab,
@@ -766,7 +774,12 @@ fun TvAppShell(
                                                 .fillMaxSize()
                                                 .zIndex(if (isCinemaActive) 1f else 0f)
                                                 .alpha(if (isCinemaActive) 1f else 0f)
-                                                .focusProperties { canFocus = isCinemaActive && activePlayer == null && !updateController.showPrompt },
+                                                .focusGroup()
+                                                .focusProperties {
+                                                    val cinemaCanFocus = isCinemaActive && activePlayer == null && !updateController.showPrompt
+                                                    canFocus = cinemaCanFocus
+                                                    enter = { if (cinemaCanFocus) FocusRequester.Default else FocusRequester.Cancel }
+                                                },
                                         ) {
                                             TvCinemaScreen(
                                                 isVisible = isCinemaActive && activePlayer == null && !updateController.showPrompt,
@@ -856,6 +869,7 @@ fun TvAppShell(
 
                         val startupRel = updateController.availableRelease
                         val isReady = updateController.isReadyToInstall
+                        val toastCanFocus = activePlayer == null && !updateController.showPrompt
                         AnimatedVisibility(
                             visible = gateState is GateState.Ready &&
                                 updateController.showStartupPill &&
@@ -868,7 +882,8 @@ fun TvAppShell(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
                                 .padding(18.dp)
-                                .zIndex(15f),
+                                .zIndex(15f)
+                                .focusProperties { canFocus = toastCanFocus },
                         ) {
                             Surface(
                                 shape = RoundedCornerShape(24.dp),
@@ -885,6 +900,7 @@ fun TvAppShell(
                                         version = startupRel?.tagName,
                                         isReady = isReady,
                                         compact = false,
+                                        modifier = Modifier.focusProperties { canFocus = toastCanFocus },
                                         onClick = {
                                             updateController.openPromptOrInstall()
                                         },
@@ -893,6 +909,7 @@ fun TvAppShell(
                                         icon = Icons.Rounded.Close,
                                         contentDescription = "Dismiss update prompt",
                                         compact = true,
+                                        modifier = Modifier.focusProperties { canFocus = toastCanFocus },
                                         onClick = { updateController.dismissStartupPill() },
                                     )
                                 }
@@ -933,7 +950,7 @@ fun TvAppShell(
                 renderContent()
             }
 
-            BackHandler(enabled = updateController.showPrompt) {
+            BackHandler(enabled = activePlayer == null && updateController.showPrompt) {
                 updateController.dismissPrompt()
             }
 
