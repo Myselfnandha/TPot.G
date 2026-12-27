@@ -2,6 +2,7 @@ package com.tgpowersuite.app.tv.ui
 
 import android.app.Activity
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -27,6 +28,7 @@ class TvMainActivity : ComponentActivity() {
 
     private val sessionVm: MainSessionViewModel by viewModels()
     private var pendingVlcContext: PlaybackContext? = null
+    private var lastVlcLaunchElapsedMs = 0L
     private var dpadFocusRecoveryHandler: (() -> Boolean)? = null
     private var backDownIntercepted = false
 
@@ -133,6 +135,11 @@ class TvMainActivity : ComponentActivity() {
     }
 
     private fun launchExternalVlc(msg: CoreMessage, streamUrl: String, resumePositionMs: Long) {
+        val nowMs = SystemClock.elapsedRealtime()
+        if (pendingVlcContext != null && (nowMs - lastVlcLaunchElapsedMs) < 1_500L) {
+            return
+        }
+        lastVlcLaunchElapsedMs = nowMs
         val title = msg.media?.filename?.takeIf { it.isNotBlank() }
             ?: msg.text.ifBlank { "Video #${msg.messageId}" }
         val pbCtx = PlaybackContext(
@@ -172,7 +179,7 @@ class TvMainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        if (isFinishing) {
+        if (isFinishing && !StreamingForegroundService.state.value.isRunning && pendingVlcContext == null) {
             val appCacheDir = applicationContext.cacheDir
             Thread({
                 runCatching {

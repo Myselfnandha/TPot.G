@@ -84,6 +84,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.tgpowersuite.app.TgPowerApp
 import com.tgpowersuite.app.core.AppUpdater
+import com.tgpowersuite.app.core.CoreApiException
 import com.tgpowersuite.app.core.CoreMedia
 import com.tgpowersuite.app.core.CoreMessage
 import com.tgpowersuite.app.core.TelemetryClient
@@ -960,18 +961,41 @@ fun TvAppShell(
             LaunchedEffect(gateState, needsStreamRefresh, activePlayer?.chatId, activePlayer?.messageId) {
                 if (gateState is GateState.Ready && needsStreamRefresh && activePlayer != null) {
                     val req = activePlayer
-                    val refreshedUrl = withContext(Dispatchers.IO) {
+                    val refreshResult = withContext(Dispatchers.IO) {
                         runCatching {
-                            val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = true).getOrNull()
-                            api?.getStreamUrl(
+                            val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = true).getOrThrow()
+                            api.getStreamUrl(
                                 chatId = req.chatId,
                                 messageId = req.messageId,
                                 filename = req.title,
-                            )?.url
-                        }.getOrNull()
+                            ).url
+                        }
                     }
-                    if (!refreshedUrl.isNullOrBlank() && refreshedUrl != req.streamUrl) {
-                        playerRequest = req.copy(streamUrl = refreshedUrl)
+                    refreshResult.onSuccess { refreshedUrl ->
+                        if (refreshedUrl.isNotBlank() && refreshedUrl != req.streamUrl) {
+                            playerRequest = req.copy(streamUrl = refreshedUrl)
+                        } else if (refreshedUrl.isBlank()) {
+                            Toast.makeText(context, "Could not restore video stream. Please retry from library.", Toast.LENGTH_LONG).show()
+                            playerRequest = null
+                        }
+                    }.onFailure { err ->
+                        if (err is kotlinx.coroutines.CancellationException) throw err
+                        when {
+                            err is CoreApiException && err.isAuthRevoked -> {
+                                Toast.makeText(context, "Session expired. Please sign in again.", Toast.LENGTH_LONG).show()
+                                playerRequest = null
+                                sessionVm.evaluateStartupGate()
+                            }
+                            err is CoreApiException && err.isFloodWait -> {
+                                val waitSec = (err.retryAfterSeconds ?: 30L).coerceAtLeast(1L)
+                                Toast.makeText(context, "Rate limited by Telegram. Wait ${waitSec}s before retrying.", Toast.LENGTH_LONG).show()
+                                playerRequest = null
+                            }
+                            else -> {
+                                Toast.makeText(context, "Could not restore video stream. Please retry from library.", Toast.LENGTH_LONG).show()
+                                playerRequest = null
+                            }
+                        }
                     }
                     needsStreamRefresh = false
                 }

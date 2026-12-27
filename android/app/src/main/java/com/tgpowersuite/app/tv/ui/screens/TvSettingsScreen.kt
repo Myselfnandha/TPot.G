@@ -79,6 +79,8 @@ fun TvSettingsScreen(
                     "Chunks served" to "${telemetry.chunksServed} (${"%.1f".format(telemetry.bytesDeliveredMb)} MB)",
                     "Avg latency" to "${"%.1f".format(telemetry.avgLatencyMs)} ms (last ${telemetry.lastLatencyMs} ms)",
                     "Timeouts / Retries" to "${telemetry.timeouts} / ${telemetry.retries}",
+                    "Flood waits / Errors" to "${telemetry.floodWaits} / ${telemetry.errors}",
+                    "DC disconnects" to "${telemetry.dcDisconnects}",
                     "Cache hits (RAM / Disk)" to "$totalCacheHits (${telemetry.ramCacheHits} / ${telemetry.diskCacheHits})",
                     "Active streams / Runner drops" to "${telemetry.activeStreams} / ${telemetry.runnerDrops}",
                 )
@@ -99,10 +101,15 @@ fun TvSettingsScreen(
     val pendingRelease = updateController.availableRelease
     val downloadPct = updateController.downloadPercent
 
+    val secondarySlots = (1..CredentialStore.MAX_SLOT).filter { slot ->
+        creds.getAccountMetadata(slot)?.authorized == true
+    }
+
     TvSettingsContent(
         currentTheme = currentTheme,
         useExternalPlayer = useExternalPlayer,
         accountSummary = accountSummary,
+        secondaryAccountCount = secondarySlots.size,
         diagStatus = diagStatus,
         onSelectTheme = onSelectTheme,
         onToggleExternalPlayer = { enabled ->
@@ -114,38 +121,34 @@ fun TvSettingsScreen(
             }
         },
         onLogout = {
-            val secondaryLoggedIn = (1..CredentialStore.MAX_SLOT).any { slot ->
-                creds.getAccountMetadata(slot)?.authorized == true
-            }
-            if (secondaryLoggedIn) {
-                Toast.makeText(
-                    context,
-                    "Slot 0 is the primary account. Sign out slots 1–3 before logging out slot 0.",
-                    Toast.LENGTH_LONG,
-                ).show()
-            } else {
-                scope.launch {
-                    withContext(Dispatchers.IO) {
-                        runCatching {
-                            TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrNull()?.logout(0)
+            scope.launch {
+                withContext(Dispatchers.IO) {
+                    val api = runCatching {
+                        TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrNull()
+                    }.getOrNull()
+                    for (slot in CredentialStore.MAX_SLOT downTo 0) {
+                        if (slot == 0 || creds.getAccountMetadata(slot)?.authorized == true) {
+                            runCatching { api?.logout(slot) }
+                            creds.clearAccountMetadata(slot)
                         }
-                        creds.clearAccountMetadata(0)
                     }
-                    sessionVm.evaluateStartupGate()
                 }
+                sessionVm.evaluateStartupGate()
             }
         },
         onClearCache = {
             scope.launch {
-                val cleared = TvTempCacheCleaner.clearTemporaryCache(
+                val result = TvTempCacheCleaner.clearTemporaryCacheDetailed(
                     context = context,
                     ensureCore = true,
                 )
-                Toast.makeText(
-                    context,
-                    if (cleared) "Stream cache cleared" else "Core unavailable; cache not cleared",
-                    Toast.LENGTH_SHORT,
-                ).show()
+                val msg = when {
+                    result.coreCleared && result.dirsCleared -> "Stream & temporary cache cleared"
+                    result.coreCleared -> "Stream cache cleared"
+                    result.dirsCleared -> "Local temp cache cleared (core unreachable)"
+                    else -> "Core unavailable; cache not cleared"
+                }
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
             }
         },
         onRunHealthCheck = { refreshDiagnostics() },

@@ -1,6 +1,6 @@
 use axum::body::Body;
 use axum::extract::{Path as AxumPath, Query, Request, State};
-use axum::http::{header, Method, StatusCode};
+use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -85,6 +85,7 @@ pub struct AppState {
     pub telemetry: Arc<TelemetryStore>,
     pub stream_engine: Arc<StreamEngine>,
     pub upload_engine: Arc<UploadEngine>,
+    pub meta_rpc_semaphore: Arc<tokio::sync::Semaphore>,
 }
 
 impl AppState {
@@ -146,16 +147,53 @@ impl AppState {
     }
 }
 
-pub type ApiError = (StatusCode, Json<serde_json::Value>);
+pub type ApiError = (StatusCode, HeaderMap, Json<serde_json::Value>);
 
 fn api_err(status: StatusCode, code: &str, message: impl Into<String>) -> ApiError {
     (
         status,
+        HeaderMap::new(),
         Json(serde_json::json!({
             "error": code,
             "message": message.into(),
         })),
     )
+}
+
+fn api_flood_wait_err(secs: u64, message: impl Into<String>) -> ApiError {
+    let wait_secs = secs.max(1);
+    let mut headers = HeaderMap::new();
+    if let Ok(v) = header::HeaderValue::from_str(&wait_secs.to_string()) {
+        headers.insert(header::RETRY_AFTER, v);
+    }
+    (
+        StatusCode::TOO_MANY_REQUESTS,
+        headers,
+        Json(serde_json::json!({
+            "error": "FLOOD_WAIT",
+            "retry_after_secs": wait_secs,
+            "message": message.into(),
+        })),
+    )
+}
+
+async fn check_slot_cooldown_for_http(state: &AppState, slot: usize) -> Result<(), ApiError> {
+    if let Some(rem) = state.pacer.cooldown_remaining_secs(slot).await {
+        return Err(api_flood_wait_err(
+            rem,
+            format!("FLOOD_WAIT_{rem}: slot {slot} cooling down"),
+        ));
+    }
+    Ok(())
+}
+
+async fn map_mtproto_err(state: &AppState, slot: usize, code: &str, err_str: String) -> ApiError {
+    if let Some(secs) = extract_flood_wait_secs(&err_str) {
+        state.pacer.report_flood_wait(slot, secs).await;
+        state.telemetry.record_flood_wait(0, secs);
+        return api_flood_wait_err(secs, format!("FLOOD_WAIT_{secs}: {err_str}"));
+    }
+    api_err(StatusCode::BAD_GATEWAY, code, err_str)
 }
 
 pub fn constant_time_token_match(expected: &str, provided: &str) -> bool {
@@ -240,6 +278,7 @@ pub fn build_app_state(
         telemetry,
         stream_engine,
         upload_engine,
+        meta_rpc_semaphore: Arc::new(tokio::sync::Semaphore::new(4)),
     }))
 }
 
@@ -570,9 +609,8 @@ async fn send_code_handler(
             join.abort();
             let err_str = format!("{e:?}");
             if let Some(secs) = extract_flood_wait_secs(&err_str) {
-                return Err(api_err(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "FLOOD_WAIT",
+                return Err(api_flood_wait_err(
+                    secs,
                     format!("Please wait {secs} seconds before requesting code"),
                 ));
             }
@@ -1073,9 +1111,8 @@ async fn process_qr_login_outcome(
                 .restore_pending_login(login_token_id, pending)
                 .await;
             if let Some(secs) = extract_flood_wait_secs(&err_str) {
-                return Err(api_err(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "FLOOD_WAIT",
+                return Err(api_flood_wait_err(
+                    secs,
                     format!("Please wait {secs} seconds before retrying QR login"),
                 ));
             }
@@ -1278,6 +1315,7 @@ async fn dialogs_handler(
         .filter(|s| !s.is_empty())
         .map(|s| s.to_lowercase());
 
+    check_slot_cooldown_for_http(&state, 0).await?;
     let mut iter = if filter_q.is_some() {
         client.iter_dialogs()
     } else {
@@ -1286,17 +1324,19 @@ async fn dialogs_handler(
     let mut dialogs = Vec::new();
     let dialogs_deadline = tokio::time::Instant::now() + MTPROTO_STREAM_TIMEOUT;
 
-    while let Some(dialog) = tokio::time::timeout_at(dialogs_deadline, iter.next())
-        .await
-        .map_err(|_| {
-            api_err(
+    while let Some(dialog) = match tokio::time::timeout_at(dialogs_deadline, iter.next()).await {
+        Ok(Ok(d)) => d,
+        Ok(Err(e)) => {
+            return Err(map_mtproto_err(&state, 0, "DIALOGS_FAILED", e.to_string()).await);
+        }
+        Err(_) => {
+            return Err(api_err(
                 StatusCode::GATEWAY_TIMEOUT,
                 "DIALOGS_TIMEOUT",
                 "Timed out fetching dialogs",
-            )
-        })?
-        .map_err(|e| api_err(StatusCode::BAD_GATEWAY, "DIALOGS_FAILED", e.to_string()))?
-    {
+            ));
+        }
+    } {
         let Some(chat_id) = dialog.peer_id().bot_api_dialog_id() else {
             continue;
         };
@@ -1439,29 +1479,41 @@ async fn forum_topics_handler(
         offset_topic: 0,
         limit,
     };
+    check_slot_cooldown_for_http(&state, 0).await?;
     let (express_client, _) = slot0.express_client_and_handle();
-    let res = tokio::time::timeout(MTPROTO_RPC_TIMEOUT, express_client.invoke(&req))
-        .await
-        .map_err(|_| {
-            api_err(
-                StatusCode::GATEWAY_TIMEOUT,
-                "TOPICS_TIMEOUT",
-                "Timed out fetching forum topics",
-            )
-        })?
-        .map_err(|e| match &e {
+    let res = match tokio::time::timeout(MTPROTO_RPC_TIMEOUT, express_client.invoke(&req)).await {
+        Ok(Ok(r)) => r,
+        Ok(Err(e)) => match &e {
             grammers_mtsender::InvocationError::Rpc(rpc) if rpc.is("CHANNEL_FORUM_MISSING") => {
-                api_err(StatusCode::BAD_REQUEST, "NOT_A_FORUM", e.to_string())
+                return Err(api_err(
+                    StatusCode::BAD_REQUEST,
+                    "NOT_A_FORUM",
+                    e.to_string(),
+                ));
             }
             grammers_mtsender::InvocationError::Rpc(rpc)
                 if rpc.is("CHAT_ID_INVALID")
                     || rpc.is("CHANNEL_INVALID")
                     || rpc.is("PEER_ID_INVALID") =>
             {
-                api_err(StatusCode::BAD_REQUEST, "INVALID_PEER", e.to_string())
+                return Err(api_err(
+                    StatusCode::BAD_REQUEST,
+                    "INVALID_PEER",
+                    e.to_string(),
+                ));
             }
-            _ => api_err(StatusCode::BAD_GATEWAY, "TOPICS_FAILED", e.to_string()),
-        })?;
+            _ => {
+                return Err(map_mtproto_err(&state, 0, "TOPICS_FAILED", e.to_string()).await);
+            }
+        },
+        Err(_) => {
+            return Err(api_err(
+                StatusCode::GATEWAY_TIMEOUT,
+                "TOPICS_TIMEOUT",
+                "Timed out fetching forum topics",
+            ));
+        }
+    };
 
     let tl::enums::messages::ForumTopics::Topics(ft) = res;
     let mut msg_dates: HashMap<i32, i64> = HashMap::new();
@@ -2016,7 +2068,9 @@ fn serialize_raw_message(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn fetch_topic_search(
+    state: &AppState,
     client: &Client,
     peer_ref: PeerRef,
     topic_id: i32,
@@ -2032,6 +2086,7 @@ async fn fetch_topic_search(
     ),
     ApiError,
 > {
+    check_slot_cooldown_for_http(state, 0).await?;
     let req = tl::functions::messages::Search {
         peer: peer_ref.into(),
         q: query_str.to_string(),
@@ -2049,10 +2104,12 @@ async fn fetch_topic_search(
         min_id: 0,
         hash: 0,
     };
-    let res = client
-        .invoke(&req)
-        .await
-        .map_err(|e| api_err(StatusCode::BAD_GATEWAY, "MESSAGES_FAILED", e.to_string()))?;
+    let res = match client.invoke(&req).await {
+        Ok(r) => r,
+        Err(e) => {
+            return Err(map_mtproto_err(state, 0, "MESSAGES_FAILED", e.to_string()).await);
+        }
+    };
     let (messages, users, chats) = unpack_raw_messages(res);
     let (user_names, chat_names) = build_name_maps(users, chats);
     Ok((messages, user_names, chat_names))
@@ -2064,6 +2121,7 @@ async fn messages_handler(
     Query(q): Query<MessagesQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let (slot0, peer_ref) = resolve_peer_ref(&state, chat_id).await?;
+    check_slot_cooldown_for_http(&state, 0).await?;
     let (client, _) = slot0.express_client_and_handle();
     let limit = q.limit.unwrap_or(40).clamp(1, 100);
     let offset_id = q.offset_id.unwrap_or(0);
@@ -2082,6 +2140,7 @@ async fn messages_handler(
     if let Some(tid) = topic_id {
         if filter_str == "video" {
             let (v_msgs, v_users, v_chats) = fetch_topic_search(
+                &state,
                 &client,
                 peer_ref,
                 tid,
@@ -2099,6 +2158,7 @@ async fn messages_handler(
                 }
             }
             let (d_msgs, d_users, d_chats) = fetch_topic_search(
+                &state,
                 &client,
                 peer_ref,
                 tid,
@@ -2125,6 +2185,7 @@ async fn messages_handler(
             collected.truncate(limit);
         } else if filter_str == "media" {
             let (m_msgs, m_users, m_chats) = fetch_topic_search(
+                &state,
                 &client,
                 peer_ref,
                 tid,
@@ -2142,6 +2203,7 @@ async fn messages_handler(
                 }
             }
             let (d_msgs, d_users, d_chats) = fetch_topic_search(
+                &state,
                 &client,
                 peer_ref,
                 tid,
@@ -2162,6 +2224,7 @@ async fn messages_handler(
             collected.truncate(limit);
         } else if !query_str.is_empty() || tid == 1 {
             let (s_msgs, s_users, s_chats) = fetch_topic_search(
+                &state,
                 &client,
                 peer_ref,
                 tid,
@@ -2190,10 +2253,12 @@ async fn messages_handler(
                 min_id: 0,
                 hash: 0,
             };
-            let res = client
-                .invoke(&req)
-                .await
-                .map_err(|e| api_err(StatusCode::BAD_GATEWAY, "MESSAGES_FAILED", e.to_string()))?;
+            let res = match client.invoke(&req).await {
+                Ok(r) => r,
+                Err(e) => {
+                    return Err(map_mtproto_err(&state, 0, "MESSAGES_FAILED", e.to_string()).await);
+                }
+            };
             let (r_msgs, r_users, r_chats) = unpack_raw_messages(res);
             let (user_names, chat_names) = build_name_maps(r_users, r_chats);
             for m in &r_msgs {
@@ -2320,11 +2385,12 @@ async fn messages_handler(
             .iter_messages(peer_ref)
             .offset_id(offset_id)
             .limit(limit);
-        while let Some(m) = m_iter
-            .next()
-            .await
-            .map_err(|e| api_err(StatusCode::BAD_GATEWAY, "MESSAGES_FAILED", e.to_string()))?
-        {
+        while let Some(m) = match m_iter.next().await {
+            Ok(v) => v,
+            Err(e) => {
+                return Err(map_mtproto_err(&state, 0, "MESSAGES_FAILED", e.to_string()).await);
+            }
+        } {
             if seen_ids.insert(m.id()) {
                 collected.push(serialize_message(chat_id, &m));
             }
@@ -2353,24 +2419,30 @@ async fn send_message_handler(
         ));
     }
     let (slot0, peer_ref) = resolve_peer_ref(&state, chat_id).await?;
+    check_slot_cooldown_for_http(&state, 0).await?;
     let mut input = InputMessage::new().text(req.text);
     if let Some(reply_id) = req.reply_to {
         input = input.reply_to(Some(reply_id));
     }
     let (express_client, _) = slot0.express_client_and_handle();
-    let sent = tokio::time::timeout(
+    let sent = match tokio::time::timeout(
         MTPROTO_RPC_TIMEOUT,
         express_client.send_message(peer_ref, input),
     )
     .await
-    .map_err(|_| {
-        api_err(
-            StatusCode::GATEWAY_TIMEOUT,
-            "SEND_TIMEOUT",
-            "Timed out sending message",
-        )
-    })?
-    .map_err(|e| api_err(StatusCode::BAD_GATEWAY, "SEND_FAILED", e.to_string()))?;
+    {
+        Ok(Ok(s)) => s,
+        Ok(Err(e)) => {
+            return Err(map_mtproto_err(&state, 0, "SEND_FAILED", e.to_string()).await);
+        }
+        Err(_) => {
+            return Err(api_err(
+                StatusCode::GATEWAY_TIMEOUT,
+                "SEND_TIMEOUT",
+                "Timed out sending message",
+            ));
+        }
+    };
 
     Ok(Json(serde_json::json!({
         "success": true,
@@ -2438,22 +2510,33 @@ async fn thumb_handler(
             .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, "RESP_ERR", e.to_string()));
     }
 
+    let _meta_permit = state
+        .meta_rpc_semaphore
+        .acquire()
+        .await
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, "SEM_ERR", e.to_string()))?;
     let (slot0, peer_ref) = resolve_peer_ref(&state, chat_id).await?;
+    check_slot_cooldown_for_http(&state, 0).await?;
     let (express_client, _) = slot0.express_client_and_handle();
     let peer_ref = crate::session::normalize_peer_ref_for_messages(chat_id, peer_ref);
-    let msgs = tokio::time::timeout(
+    let msgs = match tokio::time::timeout(
         MTPROTO_RPC_TIMEOUT,
         express_client.get_messages_by_id(peer_ref, &[message_id]),
     )
     .await
-    .map_err(|_| {
-        api_err(
-            StatusCode::GATEWAY_TIMEOUT,
-            "THUMB_FETCH_TIMEOUT",
-            "Timed out fetching message for thumbnail",
-        )
-    })?
-    .map_err(|e| api_err(StatusCode::BAD_GATEWAY, "THUMB_FETCH_FAILED", e.to_string()))?;
+    {
+        Ok(Ok(m)) => m,
+        Ok(Err(e)) => {
+            return Err(map_mtproto_err(&state, 0, "THUMB_FETCH_FAILED", e.to_string()).await);
+        }
+        Err(_) => {
+            return Err(api_err(
+                StatusCode::GATEWAY_TIMEOUT,
+                "THUMB_FETCH_TIMEOUT",
+                "Timed out fetching message for thumbnail",
+            ));
+        }
+    };
     let msg = msgs.into_iter().flatten().next().ok_or_else(|| {
         api_err(
             StatusCode::NOT_FOUND,
@@ -2516,6 +2599,11 @@ async fn thumb_handler(
             }
             Ok(None) => {}
             Err(e) => {
+                if let Some(secs) = extract_flood_wait_secs(&e) {
+                    state.pacer.report_flood_wait(0, secs).await;
+                    state.telemetry.record_flood_wait(0, secs);
+                    return Err(api_flood_wait_err(secs, format!("FLOOD_WAIT_{secs}: {e}")));
+                }
                 last_dl_err = Some(e);
             }
         }
@@ -2564,63 +2652,70 @@ async fn chat_photo_handler(
             .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, "RESP_ERR", e.to_string()));
     }
 
-    let (slot0, peer_ref) = resolve_peer_ref(&state, chat_id).await?;
-    let (express_client, _) = slot0.express_client_and_handle();
-    let peer = tokio::time::timeout(MTPROTO_RPC_TIMEOUT, express_client.resolve_peer(peer_ref))
+    let _meta_permit = state
+        .meta_rpc_semaphore
+        .acquire()
         .await
-        .map_err(|_| {
-            api_err(
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, "SEM_ERR", e.to_string()))?;
+    let (slot0, peer_ref) = resolve_peer_ref(&state, chat_id).await?;
+    check_slot_cooldown_for_http(&state, 0).await?;
+    let (express_client, _) = slot0.express_client_and_handle();
+    let peer = match tokio::time::timeout(
+        MTPROTO_RPC_TIMEOUT,
+        express_client.resolve_peer(peer_ref),
+    )
+    .await
+    {
+        Ok(Ok(p)) => p,
+        Ok(Err(e)) => {
+            return Err(map_mtproto_err(&state, 0, "PEER_RESOLVE_FAILED", e.to_string()).await);
+        }
+        Err(_) => {
+            return Err(api_err(
                 StatusCode::GATEWAY_TIMEOUT,
                 "PEER_RESOLVE_TIMEOUT",
                 "Timed out resolving peer",
-            )
-        })?
-        .map_err(|e| {
-            api_err(
-                StatusCode::BAD_GATEWAY,
-                "PEER_RESOLVE_FAILED",
-                e.to_string(),
-            )
-        })?;
+            ));
+        }
+    };
 
-    let chat_photo = tokio::time::timeout(MTPROTO_RPC_TIMEOUT, peer.photo(false))
-        .await
-        .map_err(|_| {
-            api_err(
-                StatusCode::GATEWAY_TIMEOUT,
-                "PHOTO_META_TIMEOUT",
-                "Timed out fetching chat photo metadata",
-            )
-        })?
-        .map_err(|e| api_err(StatusCode::BAD_GATEWAY, "PHOTO_META_FAILED", e.to_string()))?
-        .ok_or_else(|| {
-            api_err(
+    let chat_photo = match tokio::time::timeout(MTPROTO_RPC_TIMEOUT, peer.photo(false)).await {
+        Ok(Ok(Some(p))) => p,
+        Ok(Ok(None)) => {
+            return Err(api_err(
                 StatusCode::NOT_FOUND,
                 "NO_CHAT_PHOTO",
                 "Chat has no profile photo",
-            )
-        })?;
+            ));
+        }
+        Ok(Err(e)) => {
+            return Err(map_mtproto_err(&state, 0, "PHOTO_META_FAILED", e.to_string()).await);
+        }
+        Err(_) => {
+            return Err(api_err(
+                StatusCode::GATEWAY_TIMEOUT,
+                "PHOTO_META_TIMEOUT",
+                "Timed out fetching chat photo metadata",
+            ));
+        }
+    };
 
     let mut dl = express_client.iter_download(&chat_photo);
     let mut bytes = Vec::new();
     let deadline = tokio::time::Instant::now() + MTPROTO_STREAM_TIMEOUT;
-    while let Some(chunk) = tokio::time::timeout_at(deadline, dl.next())
-        .await
-        .map_err(|_| {
-            api_err(
+    while let Some(chunk) = match tokio::time::timeout_at(deadline, dl.next()).await {
+        Ok(Ok(c)) => c,
+        Ok(Err(e)) => {
+            return Err(map_mtproto_err(&state, 0, "PHOTO_DOWNLOAD_FAILED", e.to_string()).await);
+        }
+        Err(_) => {
+            return Err(api_err(
                 StatusCode::GATEWAY_TIMEOUT,
                 "PHOTO_DOWNLOAD_TIMEOUT",
                 "Timed out downloading chat photo",
-            )
-        })?
-        .map_err(|e| {
-            api_err(
-                StatusCode::BAD_GATEWAY,
-                "PHOTO_DOWNLOAD_FAILED",
-                e.to_string(),
-            )
-        })?
-    {
+            ));
+        }
+    } {
         bytes.extend_from_slice(&chunk);
         if bytes.len() > 2 * 1024 * 1024 {
             break;
@@ -2671,29 +2766,33 @@ async fn ensure_media_meta(
         return Ok(existing);
     }
 
+    let _meta_permit = state
+        .meta_rpc_semaphore
+        .acquire()
+        .await
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, "SEM_ERR", e.to_string()))?;
     let (slot0, peer_ref) = resolve_peer_ref(state, chat_id).await?;
+    check_slot_cooldown_for_http(state, 0).await?;
     let peer_ref = crate::session::normalize_peer_ref_for_messages(chat_id, peer_ref);
-    let msgs = tokio::time::timeout(
+    let (express_client, _) = slot0.express_client_and_handle();
+    let msgs = match tokio::time::timeout(
         MTPROTO_RPC_TIMEOUT,
-        slot0
-            .express_client
-            .get_messages_by_id(peer_ref, &[message_id]),
+        express_client.get_messages_by_id(peer_ref, &[message_id]),
     )
     .await
-    .map_err(|_| {
-        api_err(
-            StatusCode::GATEWAY_TIMEOUT,
-            "MESSAGE_FETCH_TIMEOUT",
-            "Timed out fetching message metadata",
-        )
-    })?
-    .map_err(|e| {
-        api_err(
-            StatusCode::BAD_GATEWAY,
-            "MESSAGE_FETCH_FAILED",
-            e.to_string(),
-        )
-    })?;
+    {
+        Ok(Ok(m)) => m,
+        Ok(Err(e)) => {
+            return Err(map_mtproto_err(state, 0, "MESSAGE_FETCH_FAILED", e.to_string()).await);
+        }
+        Err(_) => {
+            return Err(api_err(
+                StatusCode::GATEWAY_TIMEOUT,
+                "MESSAGE_FETCH_TIMEOUT",
+                "Timed out fetching message metadata",
+            ));
+        }
+    };
     let msg = msgs.into_iter().flatten().next().ok_or_else(|| {
         api_err(
             StatusCode::NOT_FOUND,
@@ -2800,7 +2899,7 @@ async fn stream_proxy_handler(
 
     let meta = match ensure_media_meta(&state, chat_id, message_id, None).await {
         Ok(m) => m,
-        Err((status, _body)) => return status.into_response(),
+        Err(err) => return err.into_response(),
     };
 
     if meta.size_bytes == 0 {
@@ -3589,6 +3688,109 @@ mod tests {
         );
 
         srv.abort();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_api_flood_wait_err_sets_retry_after_header() {
+        let (status, headers, Json(body)) = api_flood_wait_err(17, "wait 17s");
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            headers
+                .get(header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+            Some("17")
+        );
+        assert_eq!(body["error"], "FLOOD_WAIT");
+        assert_eq!(body["retry_after_secs"], 17);
+
+        let (status0, headers0, Json(body0)) = api_flood_wait_err(0, "zero clamped");
+        assert_eq!(status0, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            headers0
+                .get(header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+            Some("1")
+        );
+        assert_eq!(body0["retry_after_secs"], 1);
+    }
+
+    #[tokio::test]
+    async fn test_check_slot_cooldown_for_http_fails_fast() {
+        let base = std::env::temp_dir().join(format!(
+            "tg_core_cooldown_http_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let state = build_app_state(
+            base.join("files"),
+            base.join("cache"),
+            16,
+            "test_cooldown_token".to_string(),
+            [0x55u8; 32],
+        )
+        .unwrap();
+        assert!(check_slot_cooldown_for_http(&state, 0).await.is_ok());
+
+        state.pacer.report_flood_wait(0, 15).await;
+        let (status, headers, Json(body)) = check_slot_cooldown_for_http(&state, 0)
+            .await
+            .expect_err("cooling slot must fail fast with 429");
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        let ra: u64 = headers
+            .get(header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse().ok())
+            .expect("expected numeric Retry-After header");
+        assert!(ra >= 15, "expected Retry-After >= 15, got {ra}");
+        assert_eq!(body["error"], "FLOOD_WAIT");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn test_map_mtproto_err_records_flood_wait_and_returns_429() {
+        let base = std::env::temp_dir().join(format!(
+            "tg_core_map_flood_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let state = build_app_state(
+            base.join("files"),
+            base.join("cache"),
+            16,
+            "test_map_flood_token".to_string(),
+            [0x66u8; 32],
+        )
+        .unwrap();
+
+        let (status, headers, Json(body)) = map_mtproto_err(
+            &state,
+            0,
+            "DIALOGS_FAILED",
+            "RpcError { name: \"FLOOD_WAIT\", value: Some(9) }".to_string(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            headers
+                .get(header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+            Some("9")
+        );
+        assert_eq!(body["error"], "FLOOD_WAIT");
+        assert!(state.pacer.is_cooling(0).await);
+
+        let (non_flood_status, _, _) =
+            map_mtproto_err(&state, 0, "DIALOGS_FAILED", "TIMEOUT".to_string()).await;
+        assert_eq!(non_flood_status, StatusCode::BAD_GATEWAY);
+
         let _ = std::fs::remove_dir_all(&base);
     }
 }

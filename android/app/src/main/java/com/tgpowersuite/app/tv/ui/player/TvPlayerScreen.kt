@@ -132,6 +132,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
@@ -322,6 +323,15 @@ fun TvPlayerScreen(
     }
 
     var playbackError by remember { mutableStateOf<String?>(null) }
+    var errorSuppressVlc by remember { mutableStateOf(false) }
+    var errorCooldownSeconds by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(errorCooldownSeconds) {
+        if (errorCooldownSeconds > 0) {
+            delay(1_000L)
+            errorCooldownSeconds--
+        }
+    }
 
     val tvPrefs = remember { context.getSharedPreferences("tv_ui_prefs", android.content.Context.MODE_PRIVATE) }
     val credentialStore = remember { TgPowerApp.instance.credentialStore }
@@ -579,7 +589,9 @@ fun TvPlayerScreen(
     }
 
     fun retryPlayback() {
+        if (errorCooldownSeconds > 0) return
         playbackError = null
+        errorSuppressVlc = false
         isBuffering = true
         seekHoldFromHidden = false
         seekRepeatSeen = false
@@ -729,6 +741,20 @@ fun TvPlayerScreen(
                 seekHoldFromHidden = false
                 seekRepeatSeen = false
                 playbackError = formatPlaybackError(error)
+                val httpCode = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+                errorSuppressVlc = httpCode == 429 || httpCode == 401 || httpCode == 403
+                errorCooldownSeconds = if (httpCode == 429) {
+                    val retryAfter = (error.cause as? HttpDataSource.InvalidResponseCodeException)
+                        ?.headerFields
+                        ?.entries
+                        ?.firstOrNull { it.key.equals("Retry-After", ignoreCase = true) }
+                        ?.value
+                        ?.firstOrNull()
+                        ?.toLongOrNull()
+                    (retryAfter ?: 30L).toInt().coerceAtLeast(1)
+                } else {
+                    0
+                }
                 hudVisible = true
             }
         }
@@ -1106,36 +1132,39 @@ fun TvPlayerScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     TvPrimaryButton(
-                        label = "Retry",
+                        label = if (errorCooldownSeconds > 0) "Wait ${errorCooldownSeconds}s..." else "Retry",
                         onClick = { retryPlayback() },
+                        enabled = errorCooldownSeconds <= 0,
                         modifier = Modifier
                             .focusRequester(retryFocus)
                             .focusProperties {
                                 up = retryFocus
                                 down = retryFocus
                                 left = retryFocus
-                                right = errorVlcFocus
+                                right = if (errorSuppressVlc) retryFocus else errorVlcFocus
                             },
                     )
-                    TvSecondaryButton(
-                        label = "Open in VLC",
-                        icon = Icons.AutoMirrored.Rounded.OpenInNew,
-                        onClick = {
-                            saveProgressNow()
-                            val posMs = player.currentPosition.coerceAtLeast(0L)
-                            player.pause()
-                            onOpenExternalVlc(posMs)
-                        },
-                        modifier = Modifier
-                            .focusRequester(errorVlcFocus)
-                            .focusProperties {
-                                up = errorVlcFocus
-                                down = errorVlcFocus
-                                left = retryFocus
-                                right = errorVlcFocus
+                    if (!errorSuppressVlc) {
+                        TvSecondaryButton(
+                            label = "Open in VLC",
+                            icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                            onClick = {
+                                saveProgressNow()
+                                val posMs = player.currentPosition.coerceAtLeast(0L)
+                                player.pause()
+                                onOpenExternalVlc(posMs)
                             },
-                        compact = true,
-                    )
+                            modifier = Modifier
+                                .focusRequester(errorVlcFocus)
+                                .focusProperties {
+                                    up = errorVlcFocus
+                                    down = errorVlcFocus
+                                    left = retryFocus
+                                    right = errorVlcFocus
+                                },
+                            compact = true,
+                        )
+                    }
                 }
             }
         }
@@ -1321,7 +1350,7 @@ fun TvPlayerScreen(
                             icon = Icons.Rounded.FastRewind,
                             onClick = {
                                 hudInteractionTick++
-                                seekBySafe(-10_000L)
+                                queueDebouncedSeek(-10_000L)
                             },
                             modifier = Modifier
                                 .focusRequester(rewFocus)
@@ -1367,7 +1396,7 @@ fun TvPlayerScreen(
                             icon = Icons.Rounded.FastForward,
                             onClick = {
                                 hudInteractionTick++
-                                seekBySafe(10_000L)
+                                queueDebouncedSeek(10_000L)
                             },
                             modifier = Modifier
                                 .focusRequester(fwdFocus)
@@ -2408,8 +2437,25 @@ private fun formatPlaybackError(error: PlaybackException): String {
         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
             "Network error while loading the video. Check your connection and try again."
-        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
-            "The stream server returned an error. Try retrying or opening in VLC."
+        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> {
+            val httpEx = error.cause as? HttpDataSource.InvalidResponseCodeException
+            when (val code = httpEx?.responseCode) {
+                429 -> {
+                    val retryAfter = httpEx.headerFields.entries
+                        .firstOrNull { it.key.equals("Retry-After", ignoreCase = true) }
+                        ?.value
+                        ?.firstOrNull()
+                        ?.toLongOrNull()
+                    "Telegram rate limit (429). Playback paused — wait ${retryAfter ?: 30}s before retrying."
+                }
+                401, 403 ->
+                    "Session expired or unauthorized ($code). Please sign in again."
+                503 ->
+                    "Stream temporarily unavailable (503). Wait a moment before retrying."
+                else ->
+                    "The stream server returned an error. Try retrying or opening in VLC."
+            }
+        }
         PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ->
             "Video stream not found."
         PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE ->

@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.content.Context
 import android.os.Build
 import com.tgpowersuite.app.core.CoreApiClient
+import com.tgpowersuite.app.core.CoreApiException
 import com.tgpowersuite.app.core.RustCoreBridge
 import com.tgpowersuite.app.core.TelemetryClient
 import com.tgpowersuite.app.data.CredentialStore
@@ -89,15 +90,20 @@ class TgPowerApp : Application() {
                         }
                     }
                     if (restoreSavedSlots && !sessionsRestored) {
+                        var allRestoredCleanly = true
                         val savedSlots = credentialStore.getSavedAuthorizedSlots().toMutableSet()
                         runCatching { client.getAccounts() }
-                            .onFailure { if (it is CancellationException) throw it }
+                            .onFailure {
+                                if (it is CancellationException) throw it
+                                allRestoredCleanly = false
+                            }
                             .getOrNull()?.forEach { acc ->
                                 if (acc.hasSavedSession && !acc.authorized) {
                                     savedSlots += acc.slot
                                 }
                             }
                         for (slot in savedSlots.sorted()) {
+                            var floodLimited = false
                             runCatching {
                                 val restored = client.restoreAccount(slot)
                                 if (restored.authorized) {
@@ -115,9 +121,14 @@ class TgPowerApp : Application() {
                                 }
                             }.onFailure { err ->
                                 if (err is CancellationException) throw err
+                                allRestoredCleanly = false
+                                if (err is CoreApiException && err.isFloodWait) {
+                                    floodLimited = true
+                                }
                             }
+                            if (floodLimited) break
                         }
-                        sessionsRestored = true
+                        sessionsRestored = allRestoredCleanly
                     }
                 }
 

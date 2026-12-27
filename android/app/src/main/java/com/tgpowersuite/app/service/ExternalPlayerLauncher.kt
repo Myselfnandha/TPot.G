@@ -131,6 +131,16 @@ object ExternalPlayerLauncher {
         return EXTENSION_MIME_MAP[ext] ?: "video/*"
     }
 
+    internal fun isLocalCoreUrl(streamUrl: String): Boolean {
+        val parsed = runCatching { java.net.URI(streamUrl) }.getOrNull() ?: return false
+        val scheme = parsed.scheme?.lowercase(Locale.ROOT)
+        val host = parsed.host?.lowercase(Locale.ROOT)
+        return (scheme == "http" || scheme == "https") && (host == "127.0.0.1" || host == "localhost")
+    }
+
+    internal fun stripMasterTokenHeader(headers: Map<String, String>): Map<String, String> =
+        headers.filterKeys { !it.equals("X-Core-Token", ignoreCase = true) }
+
     /**
      * Appends a short-lived single-stream query token (`?st=<token>`) to a local core stream URL,
      * replacing any process-wide path stream token with `st` so neither the master `X-Core-Token`
@@ -139,12 +149,10 @@ object ExternalPlayerLauncher {
     fun appendStreamToken(streamUrl: String, streamToken: String?): String {
         val token = streamToken?.trim().orEmpty()
         if (token.isEmpty()) return streamUrl
-        val uri = Uri.parse(streamUrl)
-        val scheme = uri.scheme?.lowercase(Locale.ROOT)
-        val host = uri.host?.lowercase(Locale.ROOT)
-        if ((scheme != "http" && scheme != "https") || (host != "127.0.0.1" && host != "localhost")) {
+        if (!isLocalCoreUrl(streamUrl)) {
             return streamUrl
         }
+        val uri = Uri.parse(streamUrl)
         val segments = uri.pathSegments
         val builder = uri.buildUpon()
         if (segments.size >= 5 && segments[0] == "stream") {
@@ -178,16 +186,8 @@ object ExternalPlayerLauncher {
         val effectivePkg = targetPackage?.takeIf {
             it.isNotBlank() && isPackageInstalled(context.packageManager, it)
         }
-        val allowedPackages = setOf(
-            PKG_MPV_NOVA, PKG_MPV_JDTECH, PKG_MPV, PKG_JUST_PLAYER,
-            PKG_VLC, PKG_MX_FREE, PKG_MX_PRO,
-        )
-        // don't leak local core auth token to arbitrary chooser apps
-        val effectiveHeaders = if (effectivePkg != null && effectivePkg in allowedPackages) {
-            headers
-        } else {
-            headers.filterKeys { !it.equals("X-Core-Token", ignoreCase = true) }
-        }
+        // Never leak master X-Core-Token to external apps; rely strictly on short-lived ?st= token.
+        val effectiveHeaders = stripMasterTokenHeader(headers)
         val effectiveStreamUrl = appendStreamToken(streamUrl, streamToken)
 
         val resolvedMime = resolveMimeType(filename, mimeType)
@@ -281,6 +281,12 @@ object ExternalPlayerLauncher {
         headers: Map<String, String> = emptyMap(),
         streamToken: String? = null,
     ): Result<Unit> {
+        if (isLocalCoreUrl(streamUrl) && streamToken.isNullOrBlank()) {
+            return Result.failure(
+                IllegalStateException("Scoped stream token unavailable for local stream")
+            )
+        }
+
         StreamingForegroundService.startStreamingSession(
             context = context,
             title = playback.title,

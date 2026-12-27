@@ -45,6 +45,7 @@ object TelemetryClient {
     private const val KEY_INSTALL_ID = "install_id"
     private const val CONNECT_TIMEOUT_MS = 4_000
     private const val READ_TIMEOUT_MS = 4_000
+    private const val MIN_LOG_FLUSH_INTERVAL_MS = 10_000L
 
     private val VALID_LOG_LEVELS = setOf("info", "warn", "error", "crash")
 
@@ -105,6 +106,16 @@ object TelemetryClient {
     private val pendingLogsBuffer = ArrayDeque<LogEntry>()
     private val crashHandlerInstalled = AtomicBoolean(false)
     private val handlingCrash = AtomicBoolean(false)
+
+    @Volatile
+    private var lastLogFlushMs: Long = 0L
+
+    internal fun resetFlushThrottleForTest() {
+        lastLogFlushMs = 0L
+    }
+
+    internal fun canFlushLogsNow(nowMs: Long = System.currentTimeMillis(), force: Boolean = false): Boolean =
+        force || lastLogFlushMs == 0L || (nowMs - lastLogFlushMs) >= MIN_LOG_FLUSH_INTERVAL_MS
 
     fun isEnabled(context: Context): Boolean {
         return context.applicationContext
@@ -226,12 +237,16 @@ object TelemetryClient {
      * Drains pending warn/error/crash logs and posts them with the latest redacted
      * INFO context ring buffer to [TELEMETRY_LOGS_ENDPOINT].
      */
-    fun flushLogs(context: Context) {
+    fun flushLogs(context: Context, force: Boolean = false) {
         val appContext = context.applicationContext
         if (!isEnabled(appContext)) return
 
+        val now = System.currentTimeMillis()
+        if (!canFlushLogsNow(now, force)) return
+
         val (logs, contextInfo) = drainForFlush()
         if (logs.isEmpty()) return
+        lastLogFlushMs = now
 
         scope.launch {
             runCatching {
@@ -475,7 +490,7 @@ object TelemetryClient {
             if (!errorCode.isNullOrBlank()) put("error_code", errorCode.trim())
         }
 
-        val metaJson = sanitizeMeta(meta, scrubStrings = false)
+        val metaJson = sanitizeMeta(meta, scrubStrings = true)
         if (metaJson != null) {
             root.put("meta", metaJson)
         }

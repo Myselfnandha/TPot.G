@@ -149,6 +149,7 @@ object RustCoreBridge {
             isRunning = false
             boundPort = 0
             authToken = ""
+            runCatching { PrewarmHelper.clearCache() }
             runCatching { TgPowerApp.instance.markApiCredentialsUpdated() }
         }
     }

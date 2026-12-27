@@ -30,11 +30,16 @@ object TvTempCacheCleaner {
      * @return true if the core cache clear call succeeded (when [ensureCore] is true),
      *   or if either core cache or temp cache directories were cleared (when false).
      */
-    suspend fun clearTemporaryCache(
+    data class ClearCacheResult(
+        val coreCleared: Boolean,
+        val dirsCleared: Boolean,
+    )
+
+    suspend fun clearTemporaryCacheDetailed(
         context: Context,
         ensureCore: Boolean = false,
         sweepAllStaging: Boolean = false,
-    ): Boolean = withContext(Dispatchers.IO) {
+    ): ClearCacheResult = withContext(Dispatchers.IO) {
         val coreCleared = if (ensureCore) {
             runCatching {
                 val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrNull()
@@ -60,7 +65,20 @@ object TvTempCacheCleaner {
             cacheDir = context.applicationContext.cacheDir,
             sweepAllStaging = sweepAllStaging,
         )
-        if (ensureCore) coreCleared else (coreCleared || dirsCleared)
+        ClearCacheResult(coreCleared = coreCleared, dirsCleared = dirsCleared)
+    }
+
+    suspend fun clearTemporaryCache(
+        context: Context,
+        ensureCore: Boolean = false,
+        sweepAllStaging: Boolean = false,
+    ): Boolean {
+        val result = clearTemporaryCacheDetailed(
+            context = context,
+            ensureCore = ensureCore,
+            sweepAllStaging = sweepAllStaging,
+        )
+        return result.coreCleared || result.dirsCleared
     }
 
     /**

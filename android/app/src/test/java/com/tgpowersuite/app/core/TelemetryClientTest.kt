@@ -287,6 +287,48 @@ class TelemetryClientTest {
         assertTrue(TelemetryClient.snapshotPendingLogs().isEmpty())
     }
 
+    @Test
+    fun buildPayloadScrubsPiiStringsInEventMeta() {
+        val payload = TelemetryClient.buildPayload(
+            installId = "11111111-2222-3333-4444-555555555555",
+            event = "playback_error",
+            player = "exo",
+            durationMs = null,
+            errorCode = "HTTP_429",
+            meta = mapOf(
+                "detail" to "call +15551234567 with Bearer supersecret123",
+                "endpoint" to "http://127.0.0.1:8080/stream/st/1/2/a.mp4?st=secret",
+            ),
+        )
+        val meta = payload.getJSONObject("meta")
+        assertFalse(meta.getString("detail").contains("+15551234567"))
+        assertFalse(meta.getString("detail").contains("supersecret123"))
+        assertTrue(meta.getString("detail").contains("<PHONE>"))
+        assertTrue(meta.getString("detail").contains("Bearer <TOKEN>"))
+        assertFalse(meta.getString("endpoint").contains("secret"))
+    }
+
+    @Test
+    fun flushLogsThrottleSuppressesRapidBackToBackFlushes() {
+        TelemetryClient.resetFlushThrottleForTest()
+        assertTrue(TelemetryClient.canFlushLogsNow(nowMs = 1_000L))
+        // After simulating a flush via clear + force state, check throttle predicate directly
+        TelemetryClient.clearLogBuffers()
+        val context = FakePrefsContext()
+        TelemetryClient.logError(
+            context = context,
+            component = "player",
+            level = "error",
+            errorCode = "E1",
+            message = "first error",
+        )
+        assertFalse(TelemetryClient.canFlushLogsNow(nowMs = System.currentTimeMillis() + 500L))
+        assertTrue(TelemetryClient.canFlushLogsNow(nowMs = System.currentTimeMillis() + 11_000L))
+        assertTrue(TelemetryClient.canFlushLogsNow(nowMs = System.currentTimeMillis() + 500L, force = true))
+        TelemetryClient.clearLogBuffers()
+        TelemetryClient.resetFlushThrottleForTest()
+    }
+
     private class FakePrefsContext(
         private val prefs: InMemorySharedPreferences = InMemorySharedPreferences(),
     ) : ContextWrapper(null) {

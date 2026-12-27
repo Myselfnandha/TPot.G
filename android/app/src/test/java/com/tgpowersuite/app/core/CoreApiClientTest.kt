@@ -220,4 +220,64 @@ class CoreApiClientTest {
             CoreApiClient.buildChatPhotoPath(-100123L, photoId = "abc 1", refresh = true),
         )
     }
+
+    @Test
+    fun parseRetryAfterSecondsHandlesHeaderAndFloodWaitMessages() {
+        assertEquals(42L, CoreApiClient.parseRetryAfterSeconds("42", null, null))
+        assertEquals(15L, CoreApiClient.parseRetryAfterSeconds(" 15 ", "FLOOD_WAIT_99", null))
+        assertEquals(30L, CoreApiClient.parseRetryAfterSeconds(null, "FLOOD_WAIT_30", null))
+        assertEquals(120L, CoreApiClient.parseRetryAfterSeconds(null, null, "FLOOD_PREMIUM_WAIT_120"))
+        assertEquals(7L, CoreApiClient.parseRetryAfterSeconds(null, null, "FLOOD_WAIT: please wait 7 seconds"))
+        assertNull(CoreApiClient.parseRetryAfterSeconds("0", null, "normal error"))
+        assertNull(CoreApiClient.parseRetryAfterSeconds("invalid", "AUTH_REQUIRED", "no wait here"))
+    }
+
+    @Test
+    fun extractErrorTripleReadsRetryAfterFields() {
+        val (code1, msg1, retry1) = client.extractErrorTriple(
+            """{"error":"FLOOD_WAIT_42","message":"Too many requests","retry_after_secs":42}"""
+        )
+        assertEquals("FLOOD_WAIT_42", code1)
+        assertEquals("Too many requests", msg1)
+        assertEquals(42L, retry1)
+
+        val (_, _, retry2) = client.extractErrorTriple(
+            """{"error":"RATE_LIMIT","detail":"Slow down","retry_after":18}"""
+        )
+        assertEquals(18L, retry2)
+    }
+
+    @Test
+    fun coreApiExceptionClassifiesFloodWaitAndAuthRevoked() {
+        val floodByStatus = CoreApiException(429, "Too many requests", retryAfterSeconds = 20L)
+        assertTrue(floodByStatus.isFloodWait)
+        assertFalse(floodByStatus.isAuthRevoked)
+        assertEquals(20L, floodByStatus.retryAfterSeconds)
+
+        val floodByCode = CoreApiException(400, "Wait", errorCode = "FLOOD_WAIT_12", retryAfterSeconds = 12L)
+        assertTrue(floodByCode.isFloodWait)
+
+        val revokedByStatus = CoreApiException(401, "Unauthorized")
+        assertTrue(revokedByStatus.isAuthRevoked)
+        assertFalse(revokedByStatus.isFloodWait)
+
+        val revokedByCode = CoreApiException(403, "Banned", errorCode = "USER_DEACTIVATED_BAN")
+        assertTrue(revokedByCode.isAuthRevoked)
+    }
+
+    @Test
+    fun cooldownGateTracksRemainingSecondsAndClears() {
+        val local = CoreApiClient(port = 8080, authToken = "tok")
+        assertEquals(0L, local.remainingCooldownSeconds(nowMs = 1_000L))
+
+        local.recordCooldown(retryAfterSeconds = 15L, nowMs = 1_000L)
+        assertEquals(15L, local.remainingCooldownSeconds(nowMs = 1_000L))
+        assertEquals(10L, local.remainingCooldownSeconds(nowMs = 6_000L))
+        assertEquals(0L, local.remainingCooldownSeconds(nowMs = 16_000L))
+
+        local.recordCooldown(retryAfterSeconds = 60L, nowMs = 1_000L)
+        assertEquals(60L, local.remainingCooldownSeconds(nowMs = 1_000L))
+        local.clearCooldown()
+        assertEquals(0L, local.remainingCooldownSeconds(nowMs = 1_000L))
+    }
 }

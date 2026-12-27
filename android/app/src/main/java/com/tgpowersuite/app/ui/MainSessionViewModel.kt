@@ -7,8 +7,12 @@ import com.tgpowersuite.app.TgPowerApp
 import com.tgpowersuite.app.core.CoreAccount
 import com.tgpowersuite.app.core.CoreDialog
 import com.tgpowersuite.app.core.CoreHealth
+import com.tgpowersuite.app.core.PrewarmHelper
+import com.tgpowersuite.app.core.RustCoreBridge
 import com.tgpowersuite.app.data.AccountMetadata
+import com.tgpowersuite.app.data.CredentialStore
 import com.tgpowersuite.app.service.PlaybackResult
+import com.tgpowersuite.app.service.StreamingForegroundService
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -95,11 +99,25 @@ class MainSessionViewModel(application: Application) : AndroidViewModel(applicat
         evaluateStartupGate()
     }
 
-    fun onApiCredentialsCleared() {
+    fun onApiCredentialsCleared(wipeLocalCache: Boolean = false) {
+        PrewarmHelper.clearCache()
+        StreamingForegroundService.stopService(app)
+        RustCoreBridge.stop()
+        if (wipeLocalCache) {
+            val accountIds = (0..CredentialStore.MAX_SLOT)
+                .mapNotNull { app.credentialStore.getAccountMetadata(it)?.userId?.takeIf { id -> id > 0L }?.toString() }
+            for (accountId in accountIds) {
+                runCatching { app.localDb.clearAccountData(accountId) }
+            }
+        }
         app.credentialStore.clearApiCredentials()
+        for (slot in 0..CredentialStore.MAX_SLOT) {
+            app.credentialStore.clearAccountMetadata(slot)
+        }
         app.markApiCredentialsUpdated()
         _dialogs.value = emptyList()
         _accounts.value = emptyList()
+        _health.value = null
         _gateState.value = GateState.NeedsApiCreds
     }
 

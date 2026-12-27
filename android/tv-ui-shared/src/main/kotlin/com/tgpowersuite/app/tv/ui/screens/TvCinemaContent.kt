@@ -233,6 +233,7 @@ fun TvCinemaContent(
     onRegisterDownFromHeader: ((() -> Boolean)?) -> Unit = {},
     loadingMore: Boolean = false,
     hasMore: Boolean = false,
+    loadMoreCooldownActive: Boolean = false,
     onLoadMore: () -> Unit = {},
 ) {
     val p = LocalTPotPalette.current
@@ -1399,6 +1400,7 @@ fun TvCinemaContent(
                                     },
                                     loadingMore = loadingMore,
                                     hasMore = hasMore && !loading,
+                                    loadMoreCooldownActive = loadMoreCooldownActive,
                                     onLoadMore = onLoadMore,
                                 )
                                 }
@@ -1817,6 +1819,7 @@ private fun CinemaCardsArea(
     onQuickPlay: (TvMediaItem, Long) -> Unit,
     loadingMore: Boolean = false,
     hasMore: Boolean = false,
+    loadMoreCooldownActive: Boolean = false,
     onLoadMore: () -> Unit = {},
 ) {
     val p = LocalTPotPalette.current
@@ -1860,8 +1863,8 @@ private fun CinemaCardsArea(
             total > 0 && lastVisible >= (total - columns * 2).coerceAtLeast(0)
         }
     }
-    LaunchedEffect(nearBottom, hasMore, loadingMore, videos.size) {
-        if (visible && nearBottom && hasMore && !loadingMore) {
+    LaunchedEffect(nearBottom, hasMore, loadingMore, videos.size, loadMoreCooldownActive) {
+        if (visible && nearBottom && hasMore && !loadingMore && !loadMoreCooldownActive) {
             onLoadMore()
         }
     }

@@ -38,7 +38,10 @@ enum class PrewarmMode {
 object PrewarmHelper {
     private const val DEFAULT_DEBOUNCE_MS = 250L
     private const val DEFAULT_TTL_MS = 30_000L
+    private const val DEFAULT_FAILURE_TTL_MS = 10_000L
+    private const val DEFAULT_FLOOD_FAILURE_TTL_MS = 60_000L
     private const val MAX_CACHE_ENTRIES = 128
+    private const val MAX_FAILURE_ENTRIES = 128
 
     @Volatile
     var mode: PrewarmMode = PrewarmMode.AUTOMATIC
@@ -59,6 +62,10 @@ object PrewarmHelper {
     private val recentSuccess = object : LinkedHashMap<String, CacheEntry>(MAX_CACHE_ENTRIES, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CacheEntry>?): Boolean =
             size > MAX_CACHE_ENTRIES
+    }
+    private val recentFailures = object : LinkedHashMap<String, Long>(MAX_FAILURE_ENTRIES, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean =
+            size > MAX_FAILURE_ENTRIES
     }
 
     private var activeJob: Job? = null
@@ -85,6 +92,14 @@ object PrewarmHelper {
             activeKey = null
             activeConfidence = null
             recentSuccess.clear()
+            recentFailures.clear()
+        }
+    }
+
+    internal fun recordFailure(key: String, retryAfterMs: Long, nowMs: Long) {
+        synchronized(lock) {
+            val safeBackoff = retryAfterMs.coerceAtLeast(1L)
+            recentFailures[key] = nowMs + safeBackoff
         }
     }
 
@@ -120,6 +135,10 @@ object PrewarmHelper {
             return false
         }
         if (!force && activeKey == key && activeJob?.isActive == true && (activeConfidence?.rank ?: -1) >= eff.rank) {
+            return false
+        }
+        val retryNotBefore = recentFailures[key]
+        if (!force && retryNotBefore != null && nowMs < retryNotBefore) {
             return false
         }
         val existing = recentSuccess[key]
@@ -168,8 +187,14 @@ object PrewarmHelper {
                     }
                 } catch (ce: CancellationException) {
                     throw ce
-                } catch (_: Throwable) {
-                    // Best-effort preparation; do NOT cache failures so retries are never suppressed.
+                } catch (t: Throwable) {
+                    val backoffMs = if (t is CoreApiException && t.isFloodWait) {
+                        ((t.retryAfterSeconds ?: (DEFAULT_FLOOD_FAILURE_TTL_MS / 1_000L)) * 1_000L)
+                            .coerceAtLeast(DEFAULT_FAILURE_TTL_MS)
+                    } else {
+                        DEFAULT_FAILURE_TTL_MS
+                    }
+                    recordFailure(key, backoffMs, clockMs())
                 } finally {
                     synchronized(lock) {
                         if (activeKey == key && activeConfidence == eff) {

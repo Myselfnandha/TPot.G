@@ -1,6 +1,8 @@
 package com.tgpowersuite.app.core
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -14,7 +16,26 @@ class CoreApiException(
     val statusCode: Int,
     override val message: String,
     val errorCode: String? = null,
-) : IOException("Core API error ($statusCode): $message")
+    val retryAfterSeconds: Long? = null,
+) : IOException("Core API error ($statusCode): $message") {
+    val isFloodWait: Boolean
+        get() = statusCode == 429 ||
+            errorCode?.contains("FLOOD_WAIT", ignoreCase = true) == true ||
+            message.contains("FLOOD_WAIT", ignoreCase = true)
+
+    val isAuthRevoked: Boolean
+        get() = statusCode == 401 ||
+            errorCode?.uppercase() in AUTH_REVOKED_CODES
+
+    private companion object {
+        val AUTH_REVOKED_CODES = setOf(
+            "SESSION_REVOKED",
+            "AUTH_KEY_UNREGISTERED",
+            "USER_DEACTIVATED",
+            "USER_DEACTIVATED_BAN",
+        )
+    }
+}
 
 data class CoreHealth(
     val status: String,
@@ -256,6 +277,53 @@ class CoreApiClient(
     val authToken: String,
 ) {
     private val baseUrl = "http://127.0.0.1:$port"
+    private val mediaFetchSemaphore = Semaphore(MAX_CONCURRENT_MEDIA_FETCHES)
+
+    @Volatile
+    private var cooldownUntilMs: Long = 0L
+
+    fun remainingCooldownSeconds(nowMs: Long = System.currentTimeMillis()): Long {
+        val remainingMs = cooldownUntilMs - nowMs
+        if (remainingMs <= 0L) return 0L
+        return (remainingMs + 999L) / 1_000L
+    }
+
+    internal fun recordCooldown(
+        retryAfterSeconds: Long?,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        val secs = (retryAfterSeconds ?: DEFAULT_FLOOD_FALLBACK_SECS).coerceAtLeast(1L)
+        val candidateUntil = nowMs + secs * 1_000L
+        if (candidateUntil > cooldownUntilMs) {
+            cooldownUntilMs = candidateUntil
+        }
+    }
+
+    internal fun clearCooldown() {
+        cooldownUntilMs = 0L
+    }
+
+    private fun checkCooldown(path: String, nowMs: Long = System.currentTimeMillis()) {
+        if (isCooldownExemptPath(path)) return
+        val remaining = remainingCooldownSeconds(nowMs)
+        if (remaining > 0L) {
+            throw CoreApiException(
+                statusCode = 429,
+                message = "Rate limited; retry in ${remaining}s",
+                errorCode = "FLOOD_WAIT",
+                retryAfterSeconds = remaining,
+            )
+        }
+    }
+
+    private fun isCooldownExemptPath(path: String): Boolean {
+        val clean = path.substringBefore('?')
+        return clean == "/v1/health" ||
+            clean == "/v1/telemetry" ||
+            clean == "/v1/accounts" ||
+            clean == "/v1/auth/logout" ||
+            clean == "/v1/cache/clear"
+    }
 
     suspend fun getHealth(): CoreHealth = withContext(Dispatchers.IO) {
         val json = requestJson("GET", "/v1/health")
@@ -467,17 +535,29 @@ class CoreApiClient(
     /** Returns thumbnail JPEG bytes or null if the message has no thumbnail (404). */
     suspend fun fetchThumbnailBytes(chatId: Long, messageId: Long): ByteArray? =
         withContext(Dispatchers.IO) {
-            val conn = openConnection("GET", "/v1/thumb/$chatId/$messageId", readTimeoutMs = 15_000, acceptHeader = "image/*")
-            try {
-                val code = conn.responseCode
-                if (code == HttpURLConnection.HTTP_NOT_FOUND) return@withContext null
-                if (code !in 200..299) {
-                    val (errCode, errMsg) = readErrorPair(conn)
-                    throw CoreApiException(code, errMsg, errCode)
+            val path = "/v1/thumb/$chatId/$messageId"
+            checkCooldown(path)
+            mediaFetchSemaphore.withPermit {
+                checkCooldown(path)
+                val conn = openConnection("GET", path, readTimeoutMs = 15_000, acceptHeader = "image/*")
+                try {
+                    val code = conn.responseCode
+                    if (code == HttpURLConnection.HTTP_NOT_FOUND) return@withPermit null
+                    if (code !in 200..299) {
+                        val (errCode, errMsg, jsonRetryAfter) = readErrorTriple(conn)
+                        val retryAfter = parseRetryAfterSeconds(
+                            conn.getHeaderField("Retry-After"),
+                            errCode,
+                            errMsg,
+                        ) ?: jsonRetryAfter
+                        val ex = CoreApiException(code, errMsg, errCode, retryAfter)
+                        if (ex.isFloodWait) recordCooldown(retryAfter)
+                        throw ex
+                    }
+                    conn.inputStream.use { it.readBytes() }
+                } finally {
+                    conn.disconnect()
                 }
-                conn.inputStream.use { it.readBytes() }
-            } finally {
-                conn.disconnect()
             }
         }
 
@@ -489,17 +569,28 @@ class CoreApiClient(
     ): ByteArray? =
         withContext(Dispatchers.IO) {
             val path = buildChatPhotoPath(chatId = chatId, photoId = photoId, refresh = refresh)
-            val conn = openConnection("GET", path, readTimeoutMs = 15_000, acceptHeader = "image/*")
-            try {
-                val code = conn.responseCode
-                if (code == HttpURLConnection.HTTP_NOT_FOUND) return@withContext null
-                if (code !in 200..299) {
-                    val (errCode, errMsg) = readErrorPair(conn)
-                    throw CoreApiException(code, errMsg, errCode)
+            checkCooldown(path)
+            mediaFetchSemaphore.withPermit {
+                checkCooldown(path)
+                val conn = openConnection("GET", path, readTimeoutMs = 15_000, acceptHeader = "image/*")
+                try {
+                    val code = conn.responseCode
+                    if (code == HttpURLConnection.HTTP_NOT_FOUND) return@withPermit null
+                    if (code !in 200..299) {
+                        val (errCode, errMsg, jsonRetryAfter) = readErrorTriple(conn)
+                        val retryAfter = parseRetryAfterSeconds(
+                            conn.getHeaderField("Retry-After"),
+                            errCode,
+                            errMsg,
+                        ) ?: jsonRetryAfter
+                        val ex = CoreApiException(code, errMsg, errCode, retryAfter)
+                        if (ex.isFloodWait) recordCooldown(retryAfter)
+                        throw ex
+                    }
+                    conn.inputStream.use { it.readBytes() }
+                } finally {
+                    conn.disconnect()
                 }
-                conn.inputStream.use { it.readBytes() }
-            } finally {
-                conn.disconnect()
             }
         }
 
@@ -588,6 +679,7 @@ class CoreApiClient(
         body: JSONObject? = null,
         readTimeoutMs: Int = 30_000,
     ): JSONObject {
+        checkCooldown(path)
         val conn = openConnection(method, path, readTimeoutMs)
         try {
             if (body != null) {
@@ -600,8 +692,15 @@ class CoreApiClient(
             val code = conn.responseCode
             val raw = readResponseText(conn, code in 200..299)
             if (code !in 200..299) {
-                val (errCode, errMsg) = extractErrorPair(raw)
-                throw CoreApiException(code, errMsg, errCode)
+                val (errCode, errMsg, jsonRetryAfter) = extractErrorTriple(raw)
+                val retryAfter = parseRetryAfterSeconds(
+                    conn.getHeaderField("Retry-After"),
+                    errCode,
+                    errMsg,
+                ) ?: jsonRetryAfter
+                val ex = CoreApiException(code, errMsg, errCode, retryAfter)
+                if (ex.isFloodWait) recordCooldown(retryAfter)
+                throw ex
             }
             return if (raw.isBlank()) JSONObject() else JSONObject(raw)
         } finally {
@@ -631,12 +730,22 @@ class CoreApiClient(
     }
 
     private fun readErrorPair(conn: HttpURLConnection): Pair<String?, String> {
+        val (errCode, errMsg, _) = readErrorTriple(conn)
+        return errCode to errMsg
+    }
+
+    private fun readErrorTriple(conn: HttpURLConnection): Triple<String?, String, Long?> {
         val raw = runCatching { readResponseText(conn, isSuccess = false) }.getOrDefault("")
-        return extractErrorPair(raw)
+        return extractErrorTriple(raw)
     }
 
     internal fun extractErrorPair(raw: String): Pair<String?, String> {
-        if (raw.isBlank()) return null to "Empty error response"
+        val (errCode, errMsg, _) = extractErrorTriple(raw)
+        return errCode to errMsg
+    }
+
+    internal fun extractErrorTriple(raw: String): Triple<String?, String, Long?> {
+        if (raw.isBlank()) return Triple(null, "Empty error response", null)
         return runCatching {
             val obj = JSONObject(raw)
             val errCode = obj.optNullableString("error")
@@ -644,8 +753,15 @@ class CoreApiClient(
                 ?: obj.optNullableString("detail")
                 ?: errCode
                 ?: raw
-            errCode to message
-        }.getOrDefault(null to raw)
+            val retryAfter = when {
+                obj.has("retry_after_secs") && !obj.isNull("retry_after_secs") ->
+                    obj.optLong("retry_after_secs", 0L).takeIf { it > 0L }
+                obj.has("retry_after") && !obj.isNull("retry_after") ->
+                    obj.optLong("retry_after", 0L).takeIf { it > 0L }
+                else -> null
+            }
+            Triple(errCode, message, retryAfter)
+        }.getOrDefault(Triple(null, raw, null))
     }
 
     internal fun parseAccount(obj: JSONObject): CoreAccount = CoreAccount(
@@ -747,6 +863,25 @@ class CoreApiClient(
         if (!has(key) || isNull(key)) fallback else optDouble(key, fallback)
 
     companion object {
+        private const val MAX_CONCURRENT_MEDIA_FETCHES = 3
+        private const val DEFAULT_FLOOD_FALLBACK_SECS = 30L
+        private val FLOOD_WAIT_REGEX = Regex("""FLOOD_(?:PREMIUM_)?WAIT(?:_(\d+)|.*?(\d+))""", RegexOption.IGNORE_CASE)
+
+        internal fun parseRetryAfterSeconds(
+            header: String?,
+            errorCode: String?,
+            message: String?,
+        ): Long? {
+            header?.trim()?.toLongOrNull()?.takeIf { it > 0L }?.let { return it }
+            for (candidate in listOf(errorCode, message)) {
+                if (candidate.isNullOrBlank()) continue
+                val match = FLOOD_WAIT_REGEX.find(candidate) ?: continue
+                val raw = match.groupValues[1].ifEmpty { match.groupValues[2] }
+                raw.toLongOrNull()?.takeIf { it > 0L }?.let { return it }
+            }
+            return null
+        }
+
         internal fun buildChatPhotoPath(
             chatId: Long,
             photoId: String? = null,
@@ -888,11 +1023,25 @@ class CoreApiClient(
                 val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
                 val raw = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }.orEmpty()
                 if (code !in 200..299) {
-                    val errMsg = runCatching {
+                    val (errCode, errMsg, jsonRetryAfter) = runCatching {
                         val obj = JSONObject(raw)
-                        obj.optString("detail").ifBlank { obj.optString("message").ifBlank { raw } }
-                    }.getOrDefault(raw.ifBlank { "HTTP $code" })
-                    throw CoreApiException(code, errMsg)
+                        val eCode = obj.optNullableString("error")
+                        val msg = obj.optString("detail").ifBlank { obj.optString("message").ifBlank { raw } }
+                        val ra = when {
+                            obj.has("retry_after_secs") && !obj.isNull("retry_after_secs") ->
+                                obj.optLong("retry_after_secs", 0L).takeIf { it > 0L }
+                            obj.has("retry_after") && !obj.isNull("retry_after") ->
+                                obj.optLong("retry_after", 0L).takeIf { it > 0L }
+                            else -> null
+                        }
+                        Triple(eCode, msg, ra)
+                    }.getOrDefault(Triple(null, raw.ifBlank { "HTTP $code" }, null))
+                    val retryAfter = parseRetryAfterSeconds(
+                        conn.getHeaderField("Retry-After"),
+                        errCode,
+                        errMsg,
+                    ) ?: jsonRetryAfter
+                    throw CoreApiException(code, errMsg, errCode, retryAfter)
                 }
 
                 val root = if (raw.isBlank()) JSONObject() else JSONObject(raw)

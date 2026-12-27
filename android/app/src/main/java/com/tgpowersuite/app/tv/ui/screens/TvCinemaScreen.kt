@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import com.tgpowersuite.app.TgPowerApp
+import com.tgpowersuite.app.core.CoreApiException
 import com.tgpowersuite.app.core.CoreMessage
 import com.tgpowersuite.app.core.TelemetryClient
 import com.tgpowersuite.app.data.CredentialStore
@@ -41,12 +42,26 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 private val tvThumbSemaphore = Semaphore(4)
+private val tvChatPhotoSemaphore = Semaphore(2)
 
 private object AndroidTvThumbCache {
     private val cache = object : LruCache<String, ImageBitmap>(256) {}
+    private val failedUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     fun get(key: String): ImageBitmap? = cache.get(key)
     fun put(key: String, bmp: ImageBitmap) {
+        failedUntilMs.remove(key)
         cache.put(key, bmp)
+    }
+    fun isNegativeCached(key: String, nowMs: Long = SystemClock.elapsedRealtime()): Boolean {
+        val until = failedUntilMs[key] ?: return false
+        if (nowMs >= until) {
+            failedUntilMs.remove(key)
+            return false
+        }
+        return true
+    }
+    fun markFailed(key: String, ttlMs: Long = 30_000L, nowMs: Long = SystemClock.elapsedRealtime()) {
+        failedUntilMs[key] = nowMs + ttlMs
     }
 }
 
@@ -54,6 +69,7 @@ private object AndroidTvChatPhotoCache {
     private data class Entry(val photoId: String?, val bitmap: ImageBitmap)
 
     private val cache = object : LruCache<Long, Entry>(128) {}
+    private val failedUntilMs = java.util.concurrent.ConcurrentHashMap<Long, Long>()
     private val pendingRefresh = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
 
     fun get(chatId: Long, photoId: String?): ImageBitmap? {
@@ -66,13 +82,28 @@ private object AndroidTvChatPhotoCache {
     }
 
     fun put(chatId: Long, photoId: String?, bmp: ImageBitmap) {
+        failedUntilMs.remove(chatId)
         cache.put(chatId, Entry(photoId, bmp))
+    }
+
+    fun isNegativeCached(chatId: Long, nowMs: Long = SystemClock.elapsedRealtime()): Boolean {
+        val until = failedUntilMs[chatId] ?: return false
+        if (nowMs >= until) {
+            failedUntilMs.remove(chatId)
+            return false
+        }
+        return true
+    }
+
+    fun markFailed(chatId: Long, ttlMs: Long = 30_000L, nowMs: Long = SystemClock.elapsedRealtime()) {
+        failedUntilMs[chatId] = nowMs + ttlMs
     }
 
     fun consumeRefreshFlag(chatId: Long): Boolean = pendingRefresh.remove(chatId)
 
     fun invalidateAllForRefresh(chatIds: Collection<Long>) {
         cache.evictAll()
+        failedUntilMs.clear()
         pendingRefresh.addAll(chatIds)
     }
 
@@ -80,6 +111,7 @@ private object AndroidTvChatPhotoCache {
         for ((chatId, newId) in newPhotoIds) {
             if (!newId.isNullOrBlank() && oldPhotoIds[chatId] != newId) {
                 cache.remove(chatId)
+                failedUntilMs.remove(chatId)
             }
         }
     }
@@ -164,6 +196,7 @@ fun TvCinemaScreen(
     var hasMoreOlder by remember { mutableStateOf(false) }
     var loadingMore by remember { mutableStateOf(false) }
     var loadMoreJob by remember { mutableStateOf<Job?>(null) }
+    var loadMoreBlockedUntilMs by remember { mutableStateOf(0L) }
 
     var loadNotice by remember { mutableStateOf<String?>(null) }
     var streamJob by remember { mutableStateOf<Job?>(null) }
@@ -174,6 +207,7 @@ fun TvCinemaScreen(
         loadingMore = false
         oldestLoadedMsgId = null
         hasMoreOlder = false
+        loadMoreBlockedUntilMs = 0L
     }
 
     fun loadTopics(chatId: Long) {
@@ -185,29 +219,46 @@ fun TvCinemaScreen(
         topicsJob = scope.launch {
             try {
                 val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrNull()
-                val fetchedTopics = if (api != null) {
+                val topicsResult = if (api != null) {
                     withContext(Dispatchers.IO) {
                         runCatching { api.getForumTopics(chatId = chatId, limit = 100) }
-                            .getOrDefault(emptyList())
-                            .map {
-                                TvForumTopicItem(
-                                    id = it.id,
-                                    title = it.title,
-                                    iconColor = it.iconColor,
-                                    unreadCount = it.unreadCount,
-                                    lastDateSec = it.lastDateSec,
-                                    closed = it.closed,
-                                    pinned = it.pinned,
-                                )
-                            }
                     }
                 } else {
-                    emptyList()
+                    Result.success(emptyList())
                 }
                 if (!isActive || selectedChatId != chatId) return@launch
-                topics = fetchedTopics
-                if (fetchedTopics.isEmpty()) {
-                    showTopicPicker = false
+                topicsResult.onSuccess { rawTopics ->
+                    val fetchedTopics = rawTopics.map {
+                        TvForumTopicItem(
+                            id = it.id,
+                            title = it.title,
+                            iconColor = it.iconColor,
+                            unreadCount = it.unreadCount,
+                            lastDateSec = it.lastDateSec,
+                            closed = it.closed,
+                            pinned = it.pinned,
+                        )
+                    }
+                    topics = fetchedTopics
+                    if (fetchedTopics.isEmpty()) {
+                        showTopicPicker = false
+                    }
+                }.onFailure { err ->
+                    if (err is kotlinx.coroutines.CancellationException) throw err
+                    when {
+                        err is CoreApiException && err.isAuthRevoked -> {
+                            loadNotice = "Session expired. Please sign in again."
+                            sessionVm?.evaluateStartupGate()
+                        }
+                        err is CoreApiException && err.isFloodWait -> {
+                            val waitSec = (err.retryAfterSeconds ?: 30L).coerceAtLeast(1L)
+                            loadNotice = "Rate limited by Telegram · Waiting ${waitSec}s"
+                        }
+                        else -> {
+                            topics = emptyList()
+                            showTopicPicker = false
+                        }
+                    }
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
@@ -312,13 +363,25 @@ fun TvCinemaScreen(
                         oldestLoadedMsgId = minId
                         hasMoreOlder = minId != null && minId > 1L
                     } else {
+                        val err = fetchedResult.exceptionOrNull()
+                        if (err is CoreApiException && err.isAuthRevoked) {
+                            loadNotice = "Session expired. Please sign in again."
+                            sessionVm?.evaluateStartupGate()
+                            return@launch
+                        }
                         if (rawMessages.isEmpty()) {
                             rawMessages = cached(targetId)
                             oldestLoadedMsgId = null
                             hasMoreOlder = false
                         }
-                        loadNotice = if (rawMessages.isEmpty()) "Could not load videos. Try Refresh."
-                            else "Refresh failed · Showing saved results"
+                        loadNotice = when {
+                            err is CoreApiException && err.isFloodWait -> {
+                                val waitSec = (err.retryAfterSeconds ?: 30L).coerceAtLeast(1L)
+                                "Rate limited by Telegram · Waiting ${waitSec}s"
+                            }
+                            rawMessages.isEmpty() -> "Could not load videos. Try Refresh."
+                            else -> "Refresh failed · Showing saved results"
+                        }
                     }
                 } else if (targetId != null) {
                     if (rawMessages.isEmpty()) {
@@ -346,6 +409,7 @@ fun TvCinemaScreen(
     fun loadMoreOlderVideos() {
         val targetId = selectedChatId?.takeIf { it != 0L } ?: return
         if (loading || loadingMore || !hasMoreOlder) return
+        if (SystemClock.elapsedRealtime() < loadMoreBlockedUntilMs) return
         val cursor = oldestLoadedMsgId?.takeIf { it > 1L } ?: return
         val activeTopicId = selectedTopic?.id
         loadMoreJob?.cancel()
@@ -354,6 +418,7 @@ fun TvCinemaScreen(
             try {
                 val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrNull()
                 if (api == null) {
+                    loadMoreBlockedUntilMs = SystemClock.elapsedRealtime() + 5_000L
                     loadNotice = "Offline · Cannot load older videos"
                     return@launch
                 }
@@ -371,7 +436,22 @@ fun TvCinemaScreen(
                 if (!isActive || targetId != selectedChatId || activeTopicId != selectedTopic?.id) return@launch
                 val page = fetchedResult.getOrNull()
                 if (page == null) {
-                    loadNotice = "Could not load older videos. Try again."
+                    val err = fetchedResult.exceptionOrNull()
+                    when {
+                        err is CoreApiException && err.isAuthRevoked -> {
+                            loadNotice = "Session expired. Please sign in again."
+                            sessionVm?.evaluateStartupGate()
+                        }
+                        err is CoreApiException && err.isFloodWait -> {
+                            val waitSec = (err.retryAfterSeconds ?: 30L).coerceAtLeast(1L)
+                            loadMoreBlockedUntilMs = SystemClock.elapsedRealtime() + waitSec * 1_000L
+                            loadNotice = "Rate limited by Telegram · Waiting ${waitSec}s"
+                        }
+                        else -> {
+                            loadMoreBlockedUntilMs = SystemClock.elapsedRealtime() + 5_000L
+                            loadNotice = "Could not load older videos. Try again."
+                        }
+                    }
                     return@launch
                 }
                 val olderPage = page.filter { it.messageId < cursor }
@@ -473,9 +553,6 @@ fun TvCinemaScreen(
                 val streamResult = withContext(Dispatchers.IO) {
                     runCatching {
                         api.getStreamUrl(chatId = effectiveChatId, messageId = msg.messageId, filename = fileName)
-                    }.recoverCatching {
-                        val refreshedApi = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = true).getOrThrow()
-                        refreshedApi.getStreamUrl(chatId = effectiveChatId, messageId = msg.messageId, filename = fileName)
                     }
                 }
                 val resolveElapsedMs = (SystemClock.elapsedRealtime() - resolveStartElapsedMs).coerceAtLeast(0L)
@@ -509,9 +586,20 @@ fun TvCinemaScreen(
                         "getStreamUrl failed for chat=${msg.chatId} msg=${msg.messageId}",
                         err,
                     )
+                    val toastMsg = when {
+                        err is CoreApiException && err.isAuthRevoked -> {
+                            sessionVm?.evaluateStartupGate()
+                            "Session expired. Please sign in again."
+                        }
+                        err is CoreApiException && err.isFloodWait -> {
+                            val waitSec = (err.retryAfterSeconds ?: 30L).coerceAtLeast(1L)
+                            "Rate limited by Telegram. Wait ${waitSec}s before retrying."
+                        }
+                        else -> "Failed to resolve stream URL: ${err.message ?: err::class.java.simpleName}"
+                    }
                     Toast.makeText(
                         context,
-                        "Failed to resolve stream URL: ${err.message ?: err::class.java.simpleName}",
+                        toastMsg,
                         Toast.LENGTH_LONG,
                     ).show()
                     return@launch
@@ -557,6 +645,7 @@ fun TvCinemaScreen(
         loading = loading,
         loadingMore = loadingMore,
         hasMore = hasMoreOlder,
+        loadMoreCooldownActive = SystemClock.elapsedRealtime() < loadMoreBlockedUntilMs,
         onLoadMore = { loadMoreOlderVideos() },
         isVisible = isVisible,
         loadNotice = loadNotice,
@@ -675,8 +764,10 @@ fun TvCinemaScreen(
             var bmp by remember(key) { mutableStateOf(AndroidTvThumbCache.get(key)) }
             LaunchedEffect(key, isVisible) {
                 if (!isVisible || bmp != null || chatId == 0L || messageId == 0L) return@LaunchedEffect
+                if (AndroidTvThumbCache.isNegativeCached(key)) return@LaunchedEffect
                 val loaded = withContext(Dispatchers.IO) {
                     tvThumbSemaphore.withPermit {
+                        if (AndroidTvThumbCache.isNegativeCached(key)) return@withPermit null
                         val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrNull() ?: return@withPermit null
                         var result: ImageBitmap? = null
                         for (attempt in 0..1) {
@@ -684,15 +775,22 @@ fun TvCinemaScreen(
                                 val bytes = api.fetchThumbnailBytes(chatId = chatId, messageId = messageId) ?: return@runCatching null
                                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
                             }
-                            attemptRes.exceptionOrNull()?.let { err ->
-                                if (err is kotlinx.coroutines.CancellationException) throw err
-                            }
+                            val err = attemptRes.exceptionOrNull()
+                            if (err is kotlinx.coroutines.CancellationException) throw err
                             result = attemptRes.getOrNull()
                             if (result != null) break
-                            attemptRes.exceptionOrNull()?.let { err ->
+                            if (err is CoreApiException && (err.isFloodWait || err.isAuthRevoked)) {
+                                val ttlMs = if (err.isFloodWait) (err.retryAfterSeconds ?: 60L).coerceAtLeast(1L) * 1_000L else 60_000L
+                                AndroidTvThumbCache.markFailed(key, ttlMs = ttlMs)
+                                break
+                            }
+                            if (err != null) {
                                 Log.w("TvCinemaScreen", "Thumb fetch failed (attempt ${attempt + 1}) for $key: ${err.message}", err)
                             }
-                            if (attempt == 0) delay(400L)
+                            if (attempt == 0) delay(400L) else AndroidTvThumbCache.markFailed(key, ttlMs = 30_000L)
+                        }
+                        if (result == null && !AndroidTvThumbCache.isNegativeCached(key)) {
+                            AndroidTvThumbCache.markFailed(key, ttlMs = 30_000L)
                         }
                         result
                     }
@@ -711,21 +809,33 @@ fun TvCinemaScreen(
             }
             LaunchedEffect(chatId, photoId, photoRefreshEpoch, isVisible) {
                 if (!isVisible || bmp != null || chatId == 0L) return@LaunchedEffect
+                if (AndroidTvChatPhotoCache.isNegativeCached(chatId)) return@LaunchedEffect
                 val shouldRefresh = AndroidTvChatPhotoCache.consumeRefreshFlag(chatId)
                 val loaded = withContext(Dispatchers.IO) {
-                    val photoRes = runCatching {
-                        val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrNull() ?: return@runCatching null
-                        val bytes = api.fetchChatPhotoBytes(
-                            chatId = chatId,
-                            photoId = photoId,
-                            refresh = shouldRefresh,
-                        ) ?: return@runCatching null
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                    }
-                    photoRes.exceptionOrNull()?.let { err ->
+                    tvChatPhotoSemaphore.withPermit {
+                        if (AndroidTvChatPhotoCache.isNegativeCached(chatId)) return@withPermit null
+                        val photoRes = runCatching {
+                            val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = false).getOrNull() ?: return@runCatching null
+                            val bytes = api.fetchChatPhotoBytes(
+                                chatId = chatId,
+                                photoId = photoId,
+                                refresh = shouldRefresh,
+                            ) ?: return@runCatching null
+                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                        }
+                        val err = photoRes.exceptionOrNull()
                         if (err is kotlinx.coroutines.CancellationException) throw err
+                        val img = photoRes.getOrNull()
+                        if (img == null) {
+                            val ttlMs = if (err is CoreApiException && err.isFloodWait) {
+                                (err.retryAfterSeconds ?: 60L).coerceAtLeast(1L) * 1_000L
+                            } else {
+                                30_000L
+                            }
+                            AndroidTvChatPhotoCache.markFailed(chatId, ttlMs = ttlMs)
+                        }
+                        img
                     }
-                    photoRes.getOrNull()
                 }
                 if (loaded != null) {
                     AndroidTvChatPhotoCache.put(chatId, photoId, loaded)

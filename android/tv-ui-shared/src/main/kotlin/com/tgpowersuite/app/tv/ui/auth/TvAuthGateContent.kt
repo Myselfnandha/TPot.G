@@ -98,6 +98,7 @@ fun TvAuthGateContent(
     onRetry: () -> Unit,
     busy: Boolean,
     errorMsg: String?,
+    cooldownSeconds: Int = 0,
     brandIconAlpha: Float = 1f,
     onBrandIconPositioned: ((Rect) -> Unit)? = null,
 ) {
@@ -227,14 +228,22 @@ fun TvAuthGateContent(
                             Text("Phone Sign In", color = p.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                             Text("Enter your Telegram phone number with country code.", color = p.textMuted, fontSize = 12.sp)
                             TvDpadTextField(value = phoneText, onValueChange = onPhoneChange, label = "Phone Number", placeholder = "+1 555 014 8820", modifier = Modifier.focusRequester(primaryFocus), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone, imeAction = ImeAction.Done))
-                            TvPrimaryButton(label = if (busy) "Sending Code..." else "Send Verification Code", onClick = onSendPhoneCode, enabled = !busy, loading = busy, modifier = Modifier.fillMaxWidth())
+                            TvPrimaryButton(label = when {
+                                busy -> "Sending Code..."
+                                cooldownSeconds > 0 -> "Wait ${cooldownSeconds}s..."
+                                else -> "Send Verification Code"
+                            }, onClick = onSendPhoneCode, enabled = !busy && cooldownSeconds <= 0, loading = busy, modifier = Modifier.fillMaxWidth())
                         }
 
                         TvAuthPhase.OTP -> {
                             Text("Verification Code", color = p.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                             Text("Sent to •••• ${phoneText.takeLast(4)}", color = p.textMuted, fontSize = 12.sp)
                             TvDpadTextField(value = otpText, onValueChange = onOtpChange, label = "OTP Code", visualTransformation = PasswordVisualTransformation(), modifier = Modifier.focusRequester(primaryFocus), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done))
-                            TvPrimaryButton(label = if (busy) "Signing In..." else "Verify & Sign In", onClick = onVerifyOtp, enabled = !busy, loading = busy, modifier = Modifier.fillMaxWidth())
+                            TvPrimaryButton(label = when {
+                                busy -> "Signing In..."
+                                cooldownSeconds > 0 -> "Wait ${cooldownSeconds}s..."
+                                else -> "Verify & Sign In"
+                            }, onClick = onVerifyOtp, enabled = !busy && cooldownSeconds <= 0, loading = busy, modifier = Modifier.fillMaxWidth())
                             TvSecondaryButton(label = "Change Phone", onClick = onChangePhone, enabled = !busy, modifier = Modifier.fillMaxWidth())
                         }
 
@@ -245,7 +254,11 @@ fun TvAuthGateContent(
                                 Text("Hint: $twoFaHint", color = p.accent, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
                             }
                             TvDpadTextField(value = twoFaText, onValueChange = onTwoFaChange, label = "2FA Cloud Password", visualTransformation = PasswordVisualTransformation(), modifier = Modifier.focusRequester(primaryFocus), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done))
-                            TvPrimaryButton(label = if (busy) "Verifying..." else "Verify 2FA Password", onClick = onVerifyTwoFa, enabled = !busy, loading = busy, modifier = Modifier.fillMaxWidth())
+                            TvPrimaryButton(label = when {
+                                busy -> "Verifying..."
+                                cooldownSeconds > 0 -> "Wait ${cooldownSeconds}s..."
+                                else -> "Verify 2FA Password"
+                            }, onClick = onVerifyTwoFa, enabled = !busy && cooldownSeconds <= 0, loading = busy, modifier = Modifier.fillMaxWidth())
                             TvSecondaryButton(label = backToQrLabel, onClick = onBackFromTwoFa, enabled = !busy, modifier = Modifier.fillMaxWidth())
                         }
 

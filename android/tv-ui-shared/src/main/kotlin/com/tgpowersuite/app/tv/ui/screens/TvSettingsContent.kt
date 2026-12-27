@@ -204,6 +204,7 @@ fun TvSettingsContent(
     telemetryMetrics: List<Pair<String, String>> = emptyList(),
     onEnterSystem: () -> Unit = {},
     onRegisterDownFromHeader: ((() -> Boolean)?) -> Unit = {},
+    secondaryAccountCount: Int = 0,
 ) {
     val p = LocalTPotPalette.current
     val lastFocus = LocalTvLastFocus.current
@@ -694,12 +695,16 @@ fun TvSettingsContent(
                                             badgeFg = p.accentBright,
                                         ) {
                                             TvSecondaryButton(
-                                                label = "Log Out",
+                                                label = if (secondaryAccountCount > 0) "Log Out All" else "Log Out",
                                                 icon = Icons.AutoMirrored.Rounded.Logout,
                                                 modifier = Modifier.focusRequester(logoutFocus),
                                                 onClick = {
                                                     activeDrawer = TvSettingsDrawerSpec(
-                                                        title = "Log out of this TV?",
+                                                        title = if (secondaryAccountCount > 0) {
+                                                            "Log out all accounts on this TV?"
+                                                        } else {
+                                                            "Log out of this TV?"
+                                                        },
                                                         returnFocus = logoutFocus,
                                                         options = listOf(
                                                             TvDrawerOption(
@@ -708,7 +713,7 @@ fun TvSettingsContent(
                                                                 onSelect = {},
                                                             ),
                                                             TvDrawerOption(
-                                                                label = "Log Out",
+                                                                label = if (secondaryAccountCount > 0) "Log Out All" else "Log Out",
                                                                 selected = false,
                                                                 onSelect = onLogout,
                                                             ),
@@ -722,12 +727,16 @@ fun TvSettingsContent(
                                         SettingsDivider()
                                         SettingsRow(
                                             title = "Additional accounts",
-                                            description = "Only the primary authorized account is active on this TV. Additional account login is not yet available on Android TV.",
-                                            badgeText = "Primary only",
+                                            description = if (secondaryAccountCount > 0) {
+                                                "$secondaryAccountCount secondary account(s) synced from core. Logging out will sign out all accounts on this TV."
+                                            } else {
+                                                "Only the primary authorized account is active on this TV. Additional account login is not yet available on Android TV."
+                                            },
+                                            badgeText = if (secondaryAccountCount > 0) "$secondaryAccountCount extra" else "Primary only",
                                             badgeBg = p.bgSurfaceAlt,
                                             badgeFg = p.textSecondary,
                                         ) {
-                                            TvSettingsValuePill(value = "1 connected")
+                                            TvSettingsValuePill(value = "${1 + secondaryAccountCount} connected")
                                         }
                                     }
                                 }
@@ -1066,6 +1075,8 @@ fun TvSettingsContent(
                                                 "Chunks served" to "—",
                                                 "Avg latency" to "—",
                                                 "Timeouts / Retries" to "—",
+                                                "Flood waits / Errors" to "—",
+                                                "DC disconnects" to "—",
                                                 "Cache hits (RAM / Disk)" to "—",
                                                 "Active streams / Runner drops" to "—",
                                             )

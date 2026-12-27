@@ -216,6 +216,14 @@ fn is_permanent_file_rpc_error(err_str: &str) -> bool {
         || err_str.contains("PEER_ID_INVALID")
 }
 
+fn is_terminal_account_rpc_error(err_str: &str) -> bool {
+    err_str.contains("SESSION_REVOKED")
+        || err_str.contains("AUTH_KEY_DUPLICATED")
+        || err_str.contains("USER_DEACTIVATED")
+        || err_str.contains("USER_DEACTIVATED_BAN")
+        || err_str.contains("PEER_FLOOD")
+}
+
 pub fn infer_mime_from_filename(filename: &str) -> Option<&'static str> {
     let lower = filename.trim().to_ascii_lowercase();
     let ext = lower.rsplit_once('.')?.1;
@@ -560,6 +568,11 @@ impl StreamEngine {
         pacer: &AntiBanPacer,
     ) -> Result<(), String> {
         for attempt in 0..2 {
+            if let Some(rem) = pacer.cooldown_remaining_secs(slot).await {
+                return Err(format!(
+                    "FLOOD_WAIT_{rem}: slot {slot} cooling before DC auth"
+                ));
+            }
             let exp = tl::functions::auth::ExportAuthorization { dc_id };
             let res =
                 match tokio::time::timeout(std::time::Duration::from_secs(12), client.invoke(&exp))
@@ -1294,7 +1307,7 @@ impl StreamEngine {
                                 .record_flood_wait(current_meta.dc_id, wait_secs);
                             self.pacer.report_flood_wait(slot, wait_secs).await;
                             last_err = format!("FLOOD_WAIT_{wait_secs}: {err_str}");
-                            if wait_secs > 5 && attempt + 1 >= ordered.len() {
+                            if attempt + 1 >= ordered.len() {
                                 stop_all_attempts = true;
                             }
                             break;
@@ -1314,6 +1327,21 @@ impl StreamEngine {
                                 }
                             }
                             last_err = err_str;
+                            break;
+                        } else if is_terminal_account_rpc_error(&err_str) {
+                            self.telemetry.record_error(
+                                current_meta.dc_id,
+                                "terminal_account",
+                                &err_str,
+                            );
+                            if !err_str.contains("PEER_FLOOD") {
+                                slot_entry.authorized.store(false, Ordering::Release);
+                                self.clear_authed_dcs_for_slot(slot).await;
+                            }
+                            last_err = err_str;
+                            if attempt + 1 >= ordered.len() {
+                                stop_all_attempts = true;
+                            }
                             break;
                         } else if is_permanent_file_rpc_error(&err_str) {
                             self.telemetry.record_error(
@@ -1427,14 +1455,26 @@ impl StreamEngine {
         let engine_head = Arc::clone(self);
         let pool_head = Arc::clone(&pool);
         let meta_head = meta.clone();
-        let rx_head = self.prefetch_gen_tx.subscribe();
+        let mut rx_head_cancel = self.prefetch_gen_tx.subscribe();
+        let rx_head = rx_head_cancel.clone();
         tokio::spawn(async move {
+            let permit = tokio::select! {
+                biased;
+                _ = wait_for_prefetch_gen_change(&mut rx_head_cancel, gen) => return,
+                res = engine_head.prefetch_semaphore.acquire() => {
+                    match res {
+                        Ok(p) => p,
+                        Err(_) => return,
+                    }
+                }
+            };
             if *rx_head.borrow() != gen {
                 return;
             }
             let _ = engine_head
-                .fetch_page(&pool_head, &meta_head, 0, true)
+                .fetch_page(&pool_head, &meta_head, 0, false)
                 .await;
+            drop(permit);
         });
 
         let page_sz = CHUNK_PAGE_SIZE as u64;
@@ -1443,14 +1483,26 @@ impl StreamEngine {
             let tail_offset = (raw_tail - (raw_tail % page_sz)) as i64;
             if tail_offset > 0 {
                 let engine_tail = Arc::clone(self);
-                let rx_tail = self.prefetch_gen_tx.subscribe();
+                let mut rx_tail_cancel = self.prefetch_gen_tx.subscribe();
+                let rx_tail = rx_tail_cancel.clone();
                 tokio::spawn(async move {
+                    let permit = tokio::select! {
+                        biased;
+                        _ = wait_for_prefetch_gen_change(&mut rx_tail_cancel, gen) => return,
+                        res = engine_tail.prefetch_semaphore.acquire() => {
+                            match res {
+                                Ok(p) => p,
+                                Err(_) => return,
+                            }
+                        }
+                    };
                     if *rx_tail.borrow() != gen {
                         return;
                     }
                     let _ = engine_tail
-                        .fetch_page(&pool, &meta, tail_offset, true)
+                        .fetch_page(&pool, &meta, tail_offset, false)
                         .await;
+                    drop(permit);
                 });
             }
         }
@@ -2371,5 +2423,58 @@ mod tests {
         assert!(!is_permanent_file_rpc_error("LOCATION_INVALID"));
         assert!(!is_permanent_file_rpc_error("FILE_ID_INVALID"));
         assert!(is_permanent_file_rpc_error("CHANNEL_PRIVATE"));
+    }
+
+    #[test]
+    fn test_is_terminal_account_rpc_error() {
+        assert!(is_terminal_account_rpc_error("SESSION_REVOKED"));
+        assert!(is_terminal_account_rpc_error("AUTH_KEY_DUPLICATED"));
+        assert!(is_terminal_account_rpc_error("USER_DEACTIVATED"));
+        assert!(is_terminal_account_rpc_error("USER_DEACTIVATED_BAN"));
+        assert!(is_terminal_account_rpc_error("PEER_FLOOD"));
+        assert!(!is_terminal_account_rpc_error("FLOOD_WAIT_5"));
+        assert!(!is_terminal_account_rpc_error("FILE_REFERENCE_EXPIRED"));
+    }
+
+    #[tokio::test]
+    async fn test_pacer_cooldown_blocks_dc_auth_preflight() {
+        let pacer = AntiBanPacer::new(10.0, 20.0, 16.0);
+        pacer.report_flood_wait(0, 30).await;
+        let rem = pacer.cooldown_remaining_secs(0).await;
+        assert!(
+            rem.is_some_and(|s| s >= 29),
+            "expected active cooldown >= 29s before DC auth, got {rem:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_spawn_prewarm_cancels_on_gen_advance() {
+        let engine = test_engine(4, 4);
+        let pool = Arc::new(MultiAccountPool::new([0x22u8; 32]));
+        let meta = MediaStreamMeta {
+            chat_id: 1,
+            message_id: 2,
+            dc_id: 2,
+            doc_id: 999_001,
+            access_hash: 1,
+            file_reference: vec![],
+            size_bytes: (CHUNK_PAGE_SIZE as u64) * 4,
+            mime_type: "video/mp4".to_string(),
+            filename: "sample.mp4".to_string(),
+            is_photo: false,
+            photo_thumb_size: String::new(),
+        };
+        let held = engine
+            .prefetch_semaphore
+            .acquire_many(LOOKAHEAD_PAGES as u32)
+            .await
+            .unwrap();
+        engine.spawn_prewarm(pool, meta);
+        let gen_after_prewarm = engine.current_prefetch_gen();
+        let gen_advanced = engine.advance_prefetch_gen();
+        assert_ne!(gen_after_prewarm, gen_advanced);
+        drop(held);
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(engine.in_flight.lock().await.is_empty());
     }
 }

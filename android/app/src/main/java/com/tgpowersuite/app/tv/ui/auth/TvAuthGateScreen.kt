@@ -16,6 +16,7 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.tgpowersuite.app.TgPowerApp
+import com.tgpowersuite.app.core.CoreApiException
 import com.tgpowersuite.app.data.AccountMetadata
 import com.tgpowersuite.app.ui.GateState
 import com.tgpowersuite.app.ui.MainSessionViewModel
@@ -49,10 +50,18 @@ fun TvAuthGateScreen(
     var loginTokenId by remember { mutableStateOf("") }
 
     var busy by remember { mutableStateOf(false) }
+    var cooldownSeconds by remember { mutableIntStateOf(0) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var qrBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
     var qrStatus by remember { mutableStateOf("Generating QR code...") }
     var qrRefreshTrigger by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(cooldownSeconds) {
+        if (cooldownSeconds > 0) {
+            delay(1_000L)
+            cooldownSeconds--
+        }
+    }
 
     LaunchedEffect(gateState, authStep, qrRefreshTrigger) {
         if (gateState !is GateState.NeedsSlot0Login || authStep != TvAuthStep.QR) return@LaunchedEffect
@@ -100,10 +109,39 @@ fun TvAuthGateScreen(
         qrBitmap = withContext(Dispatchers.Default) { generateQr(url, 480).asImageBitmap() }
         qrStatus = "Scan with Telegram → Settings → Devices → Link Desktop Device"
         var lastUrl = url
+        var pollDelayMs = 2_000L
+        var consecutiveErrors = 0
 
         while (isActive && authStep == TvAuthStep.QR) {
-            delay(2_000L)
-            val polled = runCatching { api.pollQrLogin(slot = 0, loginTokenId = loginTokenId) }.getOrNull() ?: continue
+            delay(pollDelayMs)
+            val pollResult = runCatching { api.pollQrLogin(slot = 0, loginTokenId = loginTokenId) }
+            val err = pollResult.exceptionOrNull()
+            if (err != null) {
+                if (err is kotlinx.coroutines.CancellationException) throw err
+                if (err is CoreApiException && err.isFloodWait) {
+                    val waitSec = (err.retryAfterSeconds ?: 15L).coerceAtLeast(1L)
+                    qrStatus = "Rate limited by Telegram. Retrying in ${waitSec}s..."
+                    errorMsg = null
+                    delay(waitSec * 1_000L)
+                    continue
+                }
+                if (err is CoreApiException && err.isAuthRevoked) {
+                    qrStatus = "QR session revoked. Press Refresh QR."
+                    errorMsg = err.message
+                    return@LaunchedEffect
+                }
+                consecutiveErrors++
+                if (consecutiveErrors >= 3) {
+                    qrStatus = "QR polling paused. Press Refresh QR."
+                    errorMsg = err.message ?: "Unable to poll QR login status"
+                    return@LaunchedEffect
+                }
+                pollDelayMs = (pollDelayMs * 2L).coerceAtMost(30_000L)
+                continue
+            }
+            val polled = pollResult.getOrNull() ?: continue
+            consecutiveErrors = 0
+            pollDelayMs = 2_000L
             when {
                 polled.isAuthorized -> {
                     sessionVm.onSlot0Authorized(AccountMetadata(0, polled.userId, polled.name, polled.username, polled.phone, polled.isPremium, true))
@@ -172,7 +210,7 @@ fun TvAuthGateScreen(
         phoneText = phoneText,
         onPhoneChange = { phoneText = it; errorMsg = null },
         onSendPhoneCode = {
-            if (busy) return@TvAuthGateContent
+            if (busy || cooldownSeconds > 0) return@TvAuthGateContent
             val phone = phoneText.trim()
             if (phone.length < 6) {
                 errorMsg = "Enter a valid phone number with country code."
@@ -189,16 +227,23 @@ fun TvAuthGateScreen(
                 res.onSuccess {
                     loginTokenId = it.loginTokenId
                     otpText = ""
+                    cooldownSeconds = 30
                     authStep = TvAuthStep.OTP
-                }.onFailure {
-                    errorMsg = it.message ?: "Failed to send verification code"
+                }.onFailure { err ->
+                    if (err is CoreApiException && err.isFloodWait) {
+                        val waitSec = (err.retryAfterSeconds ?: 30L).toInt().coerceAtLeast(1)
+                        cooldownSeconds = waitSec
+                        errorMsg = "Rate limited by Telegram. Wait ${waitSec}s before trying again."
+                    } else {
+                        errorMsg = err.message ?: "Failed to send verification code"
+                    }
                 }
             }
         },
         otpText = otpText,
-        onOtpChange = { otpText = it },
+        onOtpChange = { otpText = it; errorMsg = null },
         onVerifyOtp = {
-            if (busy) return@TvAuthGateContent
+            if (busy || cooldownSeconds > 0) return@TvAuthGateContent
             val code = otpText.trim()
             if (code.length < 3) {
                 errorMsg = "Enter the verification code sent to Telegram."
@@ -221,21 +266,28 @@ fun TvAuthGateScreen(
                             twoFactorOrigin = TvAuthStep.OTP
                             twoFaHint = resp.hint
                             twoFaText = ""
+                            cooldownSeconds = 0
                             authStep = TvAuthStep.TWO_FACTOR
                         }
                         else -> errorMsg = "Unexpected auth response: ${resp.status}"
                     }
-                }.onFailure {
-                    errorMsg = it.message ?: "Invalid OTP code"
+                }.onFailure { err ->
+                    if (err is CoreApiException && err.isFloodWait) {
+                        val waitSec = (err.retryAfterSeconds ?: 30L).toInt().coerceAtLeast(1)
+                        cooldownSeconds = waitSec
+                        errorMsg = "Rate limited by Telegram. Wait ${waitSec}s before trying again."
+                    } else {
+                        errorMsg = err.message ?: "Invalid OTP code"
+                    }
                 }
             }
         },
         onChangePhone = { errorMsg = null; authStep = TvAuthStep.PHONE },
         twoFaText = twoFaText,
         twoFaHint = twoFaHint,
-        onTwoFaChange = { twoFaText = it },
+        onTwoFaChange = { twoFaText = it; errorMsg = null },
         onVerifyTwoFa = {
-            if (busy || twoFaText.isEmpty()) return@TvAuthGateContent
+            if (busy || cooldownSeconds > 0 || twoFaText.isEmpty()) return@TvAuthGateContent
             busy = true
             errorMsg = null
             scope.launch {
@@ -252,8 +304,14 @@ fun TvAuthGateScreen(
                     } else {
                         errorMsg = "Unexpected 2FA response: ${resp.status}"
                     }
-                }.onFailure {
-                    errorMsg = it.message ?: "Invalid 2FA password"
+                }.onFailure { err ->
+                    if (err is CoreApiException && err.isFloodWait) {
+                        val waitSec = (err.retryAfterSeconds ?: 30L).toInt().coerceAtLeast(1)
+                        cooldownSeconds = waitSec
+                        errorMsg = "Rate limited by Telegram. Wait ${waitSec}s before trying again."
+                    } else {
+                        errorMsg = err.message ?: "Invalid 2FA password"
+                    }
                 }
             }
         },
@@ -264,6 +322,7 @@ fun TvAuthGateScreen(
         onRetry = { sessionVm.evaluateStartupGate() },
         busy = busy,
         errorMsg = if (gateState is GateState.Error) gateState.message else errorMsg,
+        cooldownSeconds = cooldownSeconds,
         brandIconAlpha = brandIconAlpha,
         onBrandIconPositioned = onBrandIconPositioned,
     )
