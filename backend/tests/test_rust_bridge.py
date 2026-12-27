@@ -371,3 +371,22 @@ def test_rust_bridge_on_network_reconnected_clears_state():
     assert bridge._cached_healthy is False
     assert bridge._last_health_time == 0.0
 
+
+@pytest.mark.asyncio
+async def test_rust_bridge_limit_invalid_does_not_trip_dc_circuit():
+    bridge = RustBridge()
+    mock_resp = MagicMock()
+    mock_resp.status_code = 502
+    mock_resp.text = "  limit_invalid: invalid limit parameter  "
+
+    with patch.object(bridge._get_client(), "post", new=AsyncMock(return_value=mock_resp)) as mock_post:
+        for _ in range(5):
+            data = await bridge.stream_chunk(
+                dc_id=1, doc_id=10, access_hash=20, file_reference=b"\x01", offset=0, limit=5000, account_idx=0
+            )
+            assert data is None
+        assert mock_post.call_count == 5
+        assert bridge._dc_failures.get(("default", 0, 1), 0) == 0
+        assert bridge._is_dc_circuit_open(None, 0, 1) is False
+
+

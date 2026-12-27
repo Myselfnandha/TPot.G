@@ -6,6 +6,7 @@ import time
 import asyncio
 import logging
 import os
+import sqlite3
 import struct
 from typing import Optional, Dict, Any, Set, Tuple, Union
 from pathlib import Path
@@ -125,6 +126,66 @@ tlobjects[0xb1b8cc83] = UserLayer228
 
 logger = logging.getLogger("telegram_client")
 logging.getLogger("telethon.network").setLevel(logging.ERROR)
+
+
+class _TelethonKeepaliveNoiseFilter(logging.Filter):
+    """Suppress noisy Telethon keepalive_handle tracebacks caused by link drops or transient SQLite locks."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        msg = record.getMessage() if hasattr(record, "getMessage") else str(record.msg)
+        if "Unhandled exception from keepalive_handle" not in msg:
+            return True
+        exc_info = record.exc_info
+        if exc_info and exc_info[1] is not None:
+            err = exc_info[1]
+            if isinstance(err, (asyncio.TimeoutError, TimeoutError, ConnectionError, OSError, asyncio.CancelledError)):
+                logger.debug(f"Suppressed keepalive_handle link-drop error: {type(err).__name__}: {err}")
+                return False
+            if isinstance(err, sqlite3.OperationalError) and "database is locked" in str(err).lower():
+                logger.debug(f"Suppressed keepalive_handle SQLite lock error: {err}")
+                return False
+        if "database is locked" in msg.lower():
+            logger.debug(f"Suppressed keepalive_handle SQLite lock message: {msg}")
+            return False
+        return True
+
+
+_telethon_base_logger = logging.getLogger("telethon.client.telegrambaseclient")
+if not any(isinstance(f, _TelethonKeepaliveNoiseFilter) for f in _telethon_base_logger.filters):
+    _telethon_base_logger.addFilter(_TelethonKeepaliveNoiseFilter())
+
+
+def _harden_sqlite_session(session: Any, min_busy_timeout_ms: int = 10000) -> Any:
+    """Safely harden a Telethon SQLiteSession connection and guard process_entities against transient locks."""
+    if session is None or not isinstance(session, SQLiteSession):
+        return session
+    conn = getattr(session, "_conn", None)
+    if conn is not None:
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            row = conn.execute("PRAGMA busy_timeout").fetchone()
+            cur_timeout = int(row[0]) if row and row[0] is not None else 0
+            if cur_timeout < min_busy_timeout_ms:
+                conn.execute(f"PRAGMA busy_timeout={int(min_busy_timeout_ms)}")
+        except Exception as pragma_err:
+            logger.debug(f"SQLiteSession pragma hardening notice: {pragma_err}")
+
+    if not getattr(session, "_tg_entities_lock_guarded", False) and hasattr(session, "process_entities"):
+        orig_process_entities = session.process_entities
+
+        def _guarded_process_entities(tlo):
+            try:
+                return orig_process_entities(tlo)
+            except sqlite3.OperationalError as lock_err:
+                if "database is locked" in str(lock_err).lower():
+                    logger.debug(f"Skipped Telethon process_entities due to transient SQLite lock: {lock_err}")
+                    return None
+                raise
+
+        session.process_entities = _guarded_process_entities
+        setattr(session, "_tg_entities_lock_guarded", True)
+    return session
 
 SESSION_REVOKED_ERRORS = (
     getattr(errors, "AuthKeyDuplicatedError", Exception),
@@ -632,6 +693,24 @@ class TelegramClientManager:
         return False
 
     _consecutive_db_locks: int = 0
+    _primary_connect_backoff_until: float = 0.0
+    _primary_connect_failures: int = 0
+
+    @classmethod
+    def _is_network_offline(cls) -> bool:
+        """Return True only when NetworkMonitor explicitly reports carrier-down state."""
+        try:
+            from app.services.network_monitor import network_monitor
+            return network_monitor.is_online is False
+        except Exception:
+            return False
+
+    @classmethod
+    def reset_reconnect_backoff(cls) -> None:
+        """Clear primary/secondary MTProto reconnect backoff (e.g., when network link returns)."""
+        cls._primary_connect_backoff_until = 0.0
+        cls._primary_connect_failures = 0
+        cls._secondary_connect_backoff_until = 0.0
 
     @classmethod
     def _record_db_lock_or_reset(cls, err: Optional[BaseException] = None) -> None:
@@ -900,7 +979,7 @@ class TelegramClientManager:
                     live_primary_str = (_app_config.SESSION_STRING or os.getenv("TG_SESSION_STRING", "")).strip()
                     if live_primary_str and not _sqlite_session_has_auth_key(SESSION_FILE_PATH):
                         save_session_string_to_sqlite(live_primary_str, SESSION_FILE_PATH)
-                    session_target = open_resilient_sqlite_session(SESSION_FILE_PATH)
+                    session_target = _harden_sqlite_session(open_resilient_sqlite_session(SESSION_FILE_PATH))
                     cls._client = TelegramClient(
                         session_target,
                         API_ID,
@@ -922,9 +1001,16 @@ class TelegramClientManager:
 
                 was_ready = cls._is_ready
                 if not cls._client.is_connected():
+                    if cls._is_network_offline():
+                        logger.debug("Skipping primary MTProto connect attempt while network carrier is down.")
+                        return None
+                    if time.monotonic() < cls._primary_connect_backoff_until:
+                        return None
                     logger.info("Connecting Telethon user client to Telegram MTProto...")
                     try:
                         await cls._bounded_connect(cls._client, "primary", timeout=15.0)
+                        cls._primary_connect_backoff_until = 0.0
+                        cls._primary_connect_failures = 0
                     except SESSION_REVOKED_ERRORS as rev_err:
                         if _is_permanent_revocation(rev_err):
                             logger.warning(f"Session permanently revoked ({type(rev_err).__name__}: {rev_err}). Resetting to clean StringSession...")
@@ -952,7 +1038,10 @@ class TelegramClientManager:
                             cls._client = None
                             return None
                     except (asyncio.TimeoutError, Exception) as conn_err:
-                        logger.warning(f"MTProto connect error (network may be switching): {_format_exc(conn_err)}")
+                        cls._primary_connect_failures += 1
+                        backoff_s = min(60.0, 5.0 * (2 ** min(cls._primary_connect_failures - 1, 4)))
+                        cls._primary_connect_backoff_until = time.monotonic() + backoff_s
+                        logger.warning(f"MTProto connect error (network may be switching): {_format_exc(conn_err)} (next retry in {backoff_s:.0f}s)")
                         cls._record_db_lock_or_reset(conn_err)
                         await cls._close_client_safely(cls._client)
                         cls._client = None
@@ -1044,6 +1133,9 @@ class TelegramClientManager:
 
     @classmethod
     async def reconnect_primary(cls, timeout: float = 15.0) -> bool:
+        if cls._is_network_offline():
+            logger.debug("reconnect_primary skipped: network carrier is down.")
+            return False
         async with cls._lock:
             if cls._client:
                 try:
@@ -1522,7 +1614,7 @@ class TelegramClientManager:
                 if cls._secondary_client is None:
                     if sec_session and not _sqlite_session_has_auth_key(SESSION_FILE_PATH_2):
                         save_session_string_to_sqlite(sec_session, SESSION_FILE_PATH_2)
-                    session_target = open_resilient_sqlite_session(SESSION_FILE_PATH_2)
+                    session_target = _harden_sqlite_session(open_resilient_sqlite_session(SESSION_FILE_PATH_2))
                     cls._secondary_client = TelegramClient(
                         session_target,
                         API_ID,

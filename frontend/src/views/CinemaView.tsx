@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useState, useMemo, useRef, useCallback, useDeferredValue } from 'react';
 import { useApp } from '@/context/AppContext';
-import type { CinemaVideo, ContinueWatchingItem, LibraryShowSummary, LibraryStatus, TrackedSeriesRule } from '@/types';
+import type { ChatItem, CinemaVideo, ContinueWatchingItem, LibraryShowSummary, LibraryStatus, TrackedSeriesRule } from '@/types';
 import { api, toContextualError } from '@/services/api';
 import { socketService } from '@/services/socket';
 import { cancelPendingPrewarm, schedulePrewarm } from '@/services/prewarm';
@@ -546,6 +546,15 @@ function readCinemaScrollState(): CinemaScrollState | null {
 
 export const CinemaView: React.FC = () => {
   const { selectedChat, setSelectedChat, addToast, v3User } = useApp();
+  const [activeTopic, setActiveTopic] = useState<{
+    chatId: string;
+    topicId: number;
+    title: string;
+  } | null>(null);
+  const selectedTopicId =
+    activeTopic && activeTopic.chatId === String(selectedChat.id) ? activeTopic.topicId : null;
+  const selectedTopicTitle =
+    activeTopic && activeTopic.chatId === String(selectedChat.id) ? activeTopic.title : null;
   const initialCinemaState = useMemo(() => readCinemaPersistedState(), []);
   const [videos, setVideos] = useState<CinemaVideo[]>([]);
   const [continueWatching, setContinueWatching] = useState<ContinueWatchingItem[]>([]);
@@ -844,13 +853,56 @@ export const CinemaView: React.FC = () => {
   );
   const [selectedMovieCollectionId, setSelectedMovieCollectionId] = useState<string>('');
 
-  const scrollStateKey = `${effectiveScope}|${selectedChat.id}|${filter}|${sortBy}`;
+  const handleSelectChat = useCallback((chat: ChatItem) => {
+    const isDifferentChat = String(chat.id) !== String(selectedChat.id);
+    if (isDifferentChat || selectedTopicId !== null) {
+      setVideos([]);
+      setSelectedIds(new Set());
+    }
+    setActiveTopic(null);
+    setSelectedChat(chat);
+  }, [selectedChat.id, selectedTopicId, setSelectedChat]);
+
+  const handleSelectTopic = useCallback((chat: ChatItem, topicId: number | null, topicTitle?: string) => {
+    const normalizedTopicId = typeof topicId === 'number' && topicId > 0 ? topicId : null;
+    const isDifferentChat = String(chat.id) !== String(selectedChat.id);
+    const isDifferentTopic = normalizedTopicId !== selectedTopicId;
+    if (isDifferentChat || isDifferentTopic) {
+      setVideos([]);
+      setSelectedIds(new Set());
+    }
+    if (normalizedTopicId !== null) {
+      setActiveTopic({
+        chatId: String(chat.id),
+        topicId: normalizedTopicId,
+        title: topicTitle?.trim() || `Topic #${normalizedTopicId}`,
+      });
+    } else {
+      setActiveTopic(null);
+    }
+    setSelectedChat(chat);
+    if (isExperimentalCategory && scope === 'all') {
+      setScope('chat');
+      writeStorage('tg_cinema_scope', 'chat');
+    }
+  }, [selectedChat.id, selectedTopicId, setSelectedChat, isExperimentalCategory, scope]);
+
+  const handleClearTopic = useCallback(() => {
+    if (selectedTopicId !== null) {
+      setVideos([]);
+      setSelectedIds(new Set());
+    }
+    setActiveTopic(null);
+  }, [selectedTopicId]);
+
+  const topicKeyPart = selectedTopicId !== null ? `|t:${selectedTopicId}` : '';
+  const scrollStateKey = `${effectiveScope}|${selectedChat.id}${topicKeyPart}|${filter}|${sortBy}`;
   const initialScrollRestore = useMemo(() => readCinemaScrollState(), []);
   const pendingScrollRestoreRef = useRef<CinemaScrollState | null>(initialScrollRestore);
   const [visibleCount, setVisibleCount] = useState<number>(() => {
     if (
       initialScrollRestore &&
-      initialScrollRestore.key === `${effectiveScope}|${selectedChat.id}|${filter}|${sortBy}`
+      initialScrollRestore.key === `${effectiveScope}|${selectedChat.id}${topicKeyPart}|${filter}|${sortBy}`
     ) {
       return initialScrollRestore.visibleCount;
     }
@@ -1067,7 +1119,7 @@ export const CinemaView: React.FC = () => {
         }
       } else {
         setLibraryShows([]);
-        const res = await api.getCinemaVideos(selectedChat.id, forceRefresh);
+        const res = await api.getCinemaVideos(selectedChat.id, forceRefresh, selectedTopicId);
         if (!mountedRef.current || seq !== loadSeqRef.current) return;
         setVideos(res.videos || []);
       }
@@ -1083,7 +1135,7 @@ export const CinemaView: React.FC = () => {
         setLoading(false);
       }
     }
-  }, [effectiveScope, filter, deferredSearch, sortBy, selectedChat.id, selectedLibraryShowKey, refreshLibraryStatus, scrollStateKey]);
+  }, [effectiveScope, filter, deferredSearch, sortBy, selectedChat.id, selectedTopicId, selectedLibraryShowKey, refreshLibraryStatus, scrollStateKey]);
 
   const handleSelectLibraryShow = useCallback(async (showKey: string) => {
     setSelectedLibraryShowKey(showKey);
@@ -1113,7 +1165,7 @@ export const CinemaView: React.FC = () => {
     }
   };
 
-  const visibleResetKey = `${effectiveScope}|${selectedChat.id}|${filter}|${search}|${sortBy}`;
+  const visibleResetKey = `${effectiveScope}|${selectedChat.id}${topicKeyPart}|${filter}|${search}|${sortBy}`;
   const [prevVisibleResetKey, setPrevVisibleResetKey] = useState(visibleResetKey);
   if (prevVisibleResetKey !== visibleResetKey) {
     setPrevVisibleResetKey(visibleResetKey);
@@ -1257,6 +1309,11 @@ export const CinemaView: React.FC = () => {
         ) &&
         Array.isArray(data.videos)
       ) {
+        const updateTopicId =
+          typeof data.topic_id === 'number' && data.topic_id > 0 ? data.topic_id : null;
+        if (selectedTopicId !== null && updateTopicId !== selectedTopicId) {
+          return;
+        }
         setVideos(data.videos);
       }
     });
@@ -1287,7 +1344,7 @@ export const CinemaView: React.FC = () => {
       unsubRecovery();
       unsubResume();
     };
-  }, [scope, effectiveScope, isAllVideosTab, isExperimentalCategory, scrollStateKey, selectedChat.id, selectedChat.canonical_peer_id, selectedChat.aliases, selectedChat.type, loadVideos, refreshLibraryStatus]);
+  }, [scope, effectiveScope, isAllVideosTab, isExperimentalCategory, scrollStateKey, selectedChat.id, selectedChat.canonical_peer_id, selectedChat.aliases, selectedChat.type, selectedTopicId, loadVideos, refreshLibraryStatus]);
 
   const exportVideosAsM3u = async (
     targetVideos: CinemaVideo[],
@@ -2209,6 +2266,25 @@ export const CinemaView: React.FC = () => {
             <Hash className="w-3.5 h-3.5 text-primary shrink-0" />
             <span className="truncate group-hover:text-primary transition-colors">{selectedChat.name}</span>
           </button>
+
+          {effectiveScope === 'chat' && selectedTopicId !== null && (
+            <div
+              className="inline-flex items-center gap-1 pl-2.5 pr-1 py-1 min-h-[36px] rounded-full border border-primary/40 bg-primary/10 text-primary text-xs font-semibold shadow-2xs max-w-[160px] sm:max-w-[200px] shrink-0"
+              title={`Filtering by topic: ${selectedTopicTitle || `Topic #${selectedTopicId}`}`}
+            >
+              <Layers className="w-3 h-3 shrink-0" />
+              <span className="truncate">{selectedTopicTitle || `Topic #${selectedTopicId}`}</span>
+              <button
+                type="button"
+                onClick={handleClearTopic}
+                aria-label="Clear topic filter and show all topics"
+                title="Show all topics"
+                className="ml-0.5 p-1 rounded-full hover:bg-primary/20 text-primary transition-colors cursor-pointer shrink-0"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap sm:flex-nowrap items-center justify-center gap-1.5 min-w-0 xl:mx-auto">
@@ -2542,7 +2618,9 @@ export const CinemaView: React.FC = () => {
           <DockedChannelPicker
             selectedChat={selectedChat}
             selectedChatId={selectedChat.id}
-            onSelect={setSelectedChat}
+            selectedTopicId={selectedTopicId}
+            onSelect={handleSelectChat}
+            onSelectTopic={handleSelectTopic}
             onPlayVideo={handleStartPlay}
             onPlayVlc={handlePlayInVlc}
             onClose={handleCloseChannelDock}
@@ -4270,7 +4348,7 @@ export const CinemaView: React.FC = () => {
       <ChatPickerModal
         open={isChatPickerOpen}
         onOpenChange={setChatPickerOpen}
-        onSelect={setSelectedChat}
+        onSelect={handleSelectChat}
         selectedChatId={selectedChat.id}
       />
 

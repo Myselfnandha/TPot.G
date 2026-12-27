@@ -954,9 +954,18 @@ class ApiService {
     });
   }
 
-  async getCinemaVideos(chatId: string | number, forceRefresh = false): Promise<{ videos: CinemaVideo[] }> {
-    const url = `/api/media/videos/${encodeURIComponent(String(chatId))}${forceRefresh ? '?force_refresh=true&limit=250' : '?limit=250'}`;
-    const res = await this.request<{ videos: any[] }>(url);
+  async getCinemaVideos(
+    chatId: string | number,
+    forceRefresh = false,
+    topicId?: number | null
+  ): Promise<{ videos: CinemaVideo[]; topic_id?: number | null }> {
+    const params = new URLSearchParams({ limit: '250' });
+    if (forceRefresh) params.set('force_refresh', 'true');
+    if (typeof topicId === 'number' && topicId > 0) {
+      params.set('topic_id', String(topicId));
+    }
+    const url = `/api/media/videos/${encodeURIComponent(String(chatId))}?${params.toString()}`;
+    const res = await this.request<{ videos: any[]; topic_id?: number | null }>(url);
     return { ...res, videos: this.normalizeCinemaVideos(res.videos || []) };
   }
 
@@ -1141,6 +1150,7 @@ class ApiService {
       '/api/system/update/preferences',
       {
         method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(prefs),
       },
     );
@@ -1337,6 +1347,7 @@ class ApiService {
   }): Promise<import('@/types').DiscoveryConfig> {
     return this.request('/api/series-tracker/discovery/config', {
       method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
   }
@@ -1347,6 +1358,7 @@ class ApiService {
   }): Promise<{ success: boolean; results: import('@/types').DiscoveryRuleStatus[] }> {
     return this.request('/api/series-tracker/discovery/run', {
       method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
   }

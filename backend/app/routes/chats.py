@@ -24,6 +24,7 @@ from telethon.tl.types import (
     PeerChannel,
     PeerChat,
     PeerUser,
+    InputMessagesFilterEmpty,
     InputMessagesFilterVideo,
     InputMessagesFilterPhotos,
     InputMessagesFilterDocument,
@@ -39,6 +40,7 @@ from telethon.tl.functions.messages import (
     GetForumTopicsRequest,
     GetFullChatRequest,
     ImportChatInviteRequest,
+    SearchRequest,
     SendReactionRequest,
     SendVoteRequest,
     SetTypingRequest,
@@ -1338,6 +1340,28 @@ async def get_chat_messages(
                 msg_filter=msg_filter,
                 topic_id=topic_id,
             )
+        elif topic_id is not None and (msg_filter is not None or (search and search.strip())):
+            # Telethon's get_messages ignores `filter`/`search` when `reply_to` is set,
+            # so use messages.SearchRequest with `top_msg_id=topic_id` directly.
+            search_peer = resolved.input_entity if resolved.input_entity is not None else entity
+            tl_filter = msg_filter() if isinstance(msg_filter, type) else (msg_filter or InputMessagesFilterEmpty())
+            res = await client(
+                SearchRequest(
+                    peer=search_peer,
+                    q=(search.strip() if (search and search.strip()) else ""),
+                    filter=tl_filter,
+                    min_date=None,
+                    max_date=None,
+                    offset_id=offset_id,
+                    add_offset=0,
+                    limit=limit,
+                    max_id=0,
+                    min_id=0,
+                    hash=0,
+                    top_msg_id=topic_id,
+                )
+            )
+            valid_msgs = [m for m in (getattr(res, "messages", None) or []) if m and isinstance(getattr(m, "id", None), int)]
         else:
             kwargs: Dict[str, Any] = {"limit": limit, "offset_id": offset_id}
             if search and search.strip():

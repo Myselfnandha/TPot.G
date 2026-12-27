@@ -306,19 +306,27 @@ async def list_discovery_bot_dialogs(request: Request, limit: int = 200) -> Dict
     if client is None:
         raise HTTPException(status_code=503, detail="Telegram client is not connected yet.")
     bots = await show_bot_discovery.list_bot_dialogs(client=client, limit=max(1, min(limit, 500)))
-    config = await show_bot_discovery.get_config(user_id=user_id)
+    config = await show_bot_discovery.auto_configure_search_bots(
+        client=client,
+        user_id=user_id,
+        bots=bots,
+    )
     return {
         "success": True,
         "bots": bots,
         "configured_bot_ids": config["bot_ids"],
+        "bots_auto_configured": bool(config["bot_ids"] and not config.get("bots_configured")),
     }
 
 
 @router.get("/discovery/config")
 async def get_discovery_config(request: Request) -> Dict[str, Any]:
     """Get configured search bot IDs and periodic stale re-discovery threshold."""
-    user_id, _ = await _resolve_caller_scope(request)
-    config = await show_bot_discovery.get_config(user_id=user_id)
+    user_id, client = await _resolve_caller_scope(request)
+    if client is not None:
+        config = await show_bot_discovery.auto_configure_search_bots(client=client, user_id=user_id)
+    else:
+        config = await show_bot_discovery.get_config(user_id=user_id)
     return {"success": True, **config}
 
 
