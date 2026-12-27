@@ -1,0 +1,103 @@
+{
+  "mode": "simulated",
+  "iterations": 10,
+  "timestamp_utc": "2026-12-26T13:34:29Z",
+  "memory_mb": {
+    "current": 11.27,
+    "peak": 11.55
+  },
+  "metrics": {
+    "warm_ram_ttfb": {
+      "n": 10,
+      "min_ms": 6.05,
+      "median_ms": 7.47,
+      "p95_ms": 571.49,
+      "max_ms": 571.49,
+      "percentile_method": "nearest-rank",
+      "samples_ms": [
+        571.49,
+        7.73,
+        8.57,
+        7.9,
+        6.18,
+        6.05,
+        8.39,
+        6.12,
+        7.21,
+        6.46
+      ]
+    },
+    "cold_sim_50ms_ttfb": {
+      "n": 10,
+      "min_ms": 71.06,
+      "median_ms": 82.02,
+      "p95_ms": 101.0,
+      "max_ms": 101.0,
+      "percentile_method": "nearest-rank",
+      "samples_ms": [
+        87.87,
+        101.0,
+        85.13,
+        81.4,
+        72.18,
+        82.64,
+        83.2,
+        71.29,
+        71.06,
+        72.31
+      ]
+    },
+    "foreign_dc_sim_120ms_ttfb": {
+      "n": 5,
+      "min_ms": 144.98,
+      "median_ms": 154.58,
+      "p95_ms": 173.62,
+      "max_ms": 173.62,
+      "percentile_method": "nearest-rank",
+      "samples_ms": [
+        144.98,
+        173.62,
+        173.61,
+        154.58,
+        152.9
+      ]
+    },
+    "fail_closed_vlc_reject": {
+      "n": 10,
+      "min_ms": 14.49,
+      "median_ms": 15.6,
+      "p95_ms": 46.03,
+      "max_ms": 46.03,
+      "percentile_method": "nearest-rank",
+      "samples_ms": [
+        46.03,
+        14.49,
+        15.1,
+        15.34,
+        18.2,
+        14.91,
+        17.05,
+        15.61,
+        15.73,
+        15.59
+      ]
+    },
+    "rapid_seek_cancel": {
+      "n": 5,
+      "min_ms": 15.25,
+      "median_ms": 30.26,
+      "p95_ms": 474.08,
+      "max_ms": 474.08,
+      "percentile_method": "nearest-rank",
+      "samples_ms": [
+        15.25,
+        474.08,
+        30.52,
+        30.26,
+        28.86
+      ]
+    }
+  },
+  "workload": "simulated",
+  "run_id": "simulated-20261226T133429Z"
+}

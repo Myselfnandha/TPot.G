@@ -199,7 +199,12 @@ class StreamEngine:
         self._rust_media_epochs: Dict[Tuple[str, str, str, int, str], int] = {}
         self._worker_loc_cache: Dict[Tuple[Any, ...], Tuple[Any, float]] = {}
         self._worker_latency_ewma: Dict[int, float] = {}
+        self._worker_latency_ewma_ts: Dict[int, float] = {}
         self._dc_latency_ewma: Dict[Tuple[int, int], float] = {}
+        self._dc_latency_ewma_ts: Dict[Tuple[int, int], float] = {}
+        self._EWMA_MAX_ENTRIES = 256
+        self._EWMA_EVICT_AGE = 300.0
+        self._seek_state_lock: asyncio.Lock = asyncio.Lock()
         self._file_dc_cache: Dict[Tuple[Any, ...], Tuple[int, float]] = {}
 
     def _get_cached_dc_id(self, media_key: Tuple[Any, ...], doc_id: Optional[int] = None) -> Optional[int]:
@@ -238,6 +243,25 @@ class StreamEngine:
         if doc_id:
             self._file_dc_cache[("doc", int(doc_id))] = (dc_int, expires_at)
 
+    def _evict_ewma(self, store: Dict, ts_store: Dict, key: Any) -> None:
+        now = time.time()
+        # prune stale
+        for k in list(ts_store.keys()):
+            if (now - ts_store.get(k, now)) > self._EWMA_EVICT_AGE:
+                store.pop(k, None)
+                ts_store.pop(k, None)
+        if len(store) >= self._EWMA_MAX_ENTRIES and key not in store:
+            # evict oldest
+            oldest = min(ts_store, key=lambda k: ts_store.get(k, now), default=None)
+            if oldest is not None:
+                store.pop(oldest, None)
+                ts_store.pop(oldest, None)
+
+    def _record_ewma(self, store: Dict, ts_store: Dict, key: Any, value: float) -> None:
+        self._evict_ewma(store, ts_store, key)
+        store[key] = value
+        ts_store[key] = time.time()
+
     def _get_chunk_lock(self) -> asyncio.Lock:
         if self._chunk_lock is None:
             self._chunk_lock = asyncio.Lock()
@@ -270,8 +294,11 @@ class StreamEngine:
                     and int(ckey[1]) == mid
                     and int(ckey[2]) == int(aligned_offset)
                     and str(ckey[4]) == t_str
+                    and (len(ckey) < 4 or str(ckey[3]) == str(session_id))
+                    and (len(ckey) < 6 or str(ckey[5]) == str(account_id))
                     and not task_obj.future.done()
                     and (time.time() - getattr(task_obj, "created_at", 0.0)) <= 4.0
+                    and getattr(task_obj, "generation", 0) == current_gen
                 ):
                     matching_fut = task_obj.future
                     break
@@ -902,11 +929,13 @@ class StreamEngine:
                             if rust_data and len(rust_data) > 0:
                                 t_wire_ms = (time.monotonic() - t_wire_start) * 1000.0
                                 prev_ema = self._worker_latency_ewma.get(id(cand_client), t_wire_ms)
-                                self._worker_latency_ewma[id(cand_client)] = (0.3 * t_wire_ms) + (0.7 * prev_ema)
+                                new_ema = (0.3 * t_wire_ms) + (0.7 * prev_ema)
+                                self._record_ewma(self._worker_latency_ewma, self._worker_latency_ewma_ts, id(cand_client), new_ema)
                                 if dc_id is not None:
                                     dc_key = (int(dc_id), id(cand_client))
                                     prev_dc_ema = self._dc_latency_ewma.get(dc_key, t_wire_ms)
-                                    self._dc_latency_ewma[dc_key] = (0.3 * t_wire_ms) + (0.7 * prev_dc_ema)
+                                    new_dc_ema = (0.3 * t_wire_ms) + (0.7 * prev_dc_ema)
+                                    self._record_ewma(self._dc_latency_ewma, self._dc_latency_ewma_ts, dc_key, new_dc_ema)
                                 if task_obj:
                                     task_obj.source = "Rust"
                                     task_obj.t_wire = t_wire_ms
@@ -1009,6 +1038,14 @@ class StreamEngine:
                             task_obj.metrics.t_lease_wait_ms = t_lease_ms
                             task_obj.metrics.t_py_wire_ms = t_wire_ms
                             task_obj.metrics.t_wire_ms = t_wire_ms
+
+                    # EWMA update for Telethon-served chunks
+                    prev_ema = self._worker_latency_ewma.get(id(worker_client), t_wire_ms)
+                    self._record_ewma(self._worker_latency_ewma, self._worker_latency_ewma_ts, id(worker_client), (0.3 * t_wire_ms) + (0.7 * prev_ema))
+                    if dc_id is not None:
+                        dc_key = (int(dc_id), id(worker_client))
+                        prev_dc_ema = self._dc_latency_ewma.get(dc_key, t_wire_ms)
+                        self._record_ewma(self._dc_latency_ewma, self._dc_latency_ewma_ts, dc_key, (0.3 * t_wire_ms) + (0.7 * prev_dc_ema))
 
                     stream_buffer.push(norm_cid, message_id, target_offset, data, tenant_id=t_uid)
                     stream_cache_service.put_slice_async(norm_cid, message_id, target_offset, data, user_id=t_uid)
@@ -1257,12 +1294,28 @@ class StreamEngine:
                         task_obj.completed = True
                         if not wire_fut.done():
                             wire_fut.set_result((data, task_obj.metrics))
-                    except (asyncio.CancelledError, BaseException) as e:
+                    except asyncio.CancelledError:
                         if not wire_fut.done():
-                            if isinstance(e, asyncio.CancelledError):
-                                wire_fut.cancel()
-                            else:
-                                wire_fut.set_exception(e)
+                            wire_fut.cancel()
+                        raise
+                    except RustOnlyPlaybackError as e:
+                        logger.warning(
+                            f"STREAM [{clean_name}] Background wire runner chunk {c_idx} at {c_offset:,} "
+                            f"hit RustOnlyPlaybackError: {e}"
+                        )
+                        if not wire_fut.done():
+                            wire_fut.set_exception(e)
+                    except Exception as e:
+                        logger.warning(
+                            f"STREAM [{clean_name}] Background wire runner chunk {c_idx} at {c_offset:,} "
+                            f"failed with {type(e).__name__}: {e}"
+                        )
+                        if not wire_fut.done():
+                            wire_fut.set_exception(e)
+                    except BaseException as e:
+                        if not wire_fut.done():
+                            wire_fut.set_exception(e)
+                        raise
                     finally:
                         async with lock:
                             if self._chunk_task_registry.get(chunk_key) is task_obj:
@@ -1270,6 +1323,45 @@ class StreamEngine:
                             if self._in_flight_chunks.get(chunk_key) is wire_fut:
                                 self._in_flight_chunks.pop(chunk_key, None)
 
+                def _consume_wire_future_exception(f: asyncio.Future) -> None:
+                    if f.cancelled():
+                        return
+                    try:
+                        exc = f.exception()
+                    except asyncio.CancelledError:
+                        return
+                    if exc is not None and not task_obj.subscribers:
+                        if isinstance(exc, RustOnlyPlaybackError):
+                            logger.debug(
+                                f"STREAM [{clean_name}] Retrieved RustOnlyPlaybackError on abandoned chunk {c_idx} at {c_offset:,}: {exc}"
+                            )
+                        else:
+                            logger.debug(
+                                f"STREAM [{clean_name}] Retrieved {type(exc).__name__} on abandoned chunk {c_idx} at {c_offset:,}: {exc}"
+                            )
+
+                def _consume_wire_task_done(t: asyncio.Task) -> None:
+                    stream_wire_tasks.discard(t)
+                    self._active_stream_wire_tasks.get(media_key, set()).discard(t)
+                    if t.cancelled():
+                        return
+                    try:
+                        exc = t.exception()
+                    except asyncio.CancelledError:
+                        return
+                    if exc is not None:
+                        if isinstance(exc, RustOnlyPlaybackError):
+                            logger.warning(
+                                f"STREAM [{clean_name}] Background wire task chunk {c_idx} at {c_offset:,} "
+                                f"hit RustOnlyPlaybackError: {exc}"
+                            )
+                        else:
+                            logger.warning(
+                                f"STREAM [{clean_name}] Background wire task chunk {c_idx} at {c_offset:,} "
+                                f"failed with {type(exc).__name__}: {exc}"
+                            )
+
+                wire_fut.add_done_callback(_consume_wire_future_exception)
                 wt = asyncio.create_task(_background_wire_runner())
                 wt._chunk_idx = c_idx
                 wt._chunk_offset = c_offset
@@ -1277,8 +1369,7 @@ class StreamEngine:
                 stream_wire_tasks.add(wt)
                 if media_key in self._active_stream_wire_tasks:
                     self._active_stream_wire_tasks[media_key].add(wt)
-                wt.add_done_callback(stream_wire_tasks.discard)
-                wt.add_done_callback(lambda t: self._active_stream_wire_tasks.get(media_key, set()).discard(t))
+                wt.add_done_callback(_consume_wire_task_done)
             else:
                 logger.info(
                     f"STREAM [{clean_name}] Chunk {c_idx+1}/{total_chunks} at {c_offset:,}: "

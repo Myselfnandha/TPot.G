@@ -224,6 +224,15 @@ class AdaptiveConnectionRecoveryManager:
             max_attempts = self.config.max_recovery_attempts
 
             while attempts < max_attempts:
+                try:
+                    from app.services.network_monitor import network_monitor
+                    if network_monitor.is_online is False:
+                        self._degraded_until[k] = time.monotonic() + 15.0
+                        self.set_state(scope, ConnectionState.DEGRADED)
+                        logger.info(f"ACRM [{k}] Network carrier is down; pausing recovery attempts.")
+                        return ConnectionState.DEGRADED
+                except Exception:
+                    pass
                 attempts += 1
                 self._attempt_counters[k] = attempts
                 logger.info(f"ACRM [{k}] Recovery attempt {attempts}/{max_attempts} (trigger: {reason})")

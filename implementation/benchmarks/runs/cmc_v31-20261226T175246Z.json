@@ -1,0 +1,75 @@
+{
+  "mode": "live",
+  "workload": "cmc_v31",
+  "scenario": "libvlc",
+  "run_id": "cmc_v31-20261226T175246Z",
+  "iterations": 3,
+  "timestamp_utc": "2026-12-26T17:52:59Z",
+  "metrics": {
+    "live_initial_ttfb": {
+      "n": 0,
+      "min_ms": 0.0,
+      "median_ms": 0.0,
+      "p95_ms": 0.0,
+      "max_ms": 0.0,
+      "percentile_method": "nearest-rank",
+      "samples_ms": []
+    },
+    "live_forward_seek_ttfb": {
+      "n": 0,
+      "min_ms": 0.0,
+      "median_ms": 0.0,
+      "p95_ms": 0.0,
+      "max_ms": 0.0,
+      "percentile_method": "nearest-rank",
+      "samples_ms": []
+    },
+    "live_backward_seek_ttfb": {
+      "n": 0,
+      "min_ms": 0.0,
+      "median_ms": 0.0,
+      "p95_ms": 0.0,
+      "max_ms": 0.0,
+      "percentile_method": "nearest-rank",
+      "samples_ms": []
+    },
+    "live_rapid_seek_ttfb": {
+      "n": 0,
+      "min_ms": 0.0,
+      "median_ms": 0.0,
+      "p95_ms": 0.0,
+      "max_ms": 0.0,
+      "percentile_method": "nearest-rank",
+      "samples_ms": []
+    }
+  },
+  "delivered_throughput_mbs": {
+    "n": 0,
+    "median": 0.0,
+    "max": 0.0,
+    "samples": []
+  },
+  "libvlc_events": {
+    "available": true,
+    "events_ms": {
+      "init_ms": 17.72,
+      "opening_ms": 38.51,
+      "playing_ms": 12425.67,
+      "vout_ms": 12548.04,
+      "first_timeline_advance_ms": 12689.42
+    }
+  },
+  "rust_health_delta": {
+    "chunks_requested": 20,
+    "chunks_completed": 4,
+    "chunks_cancelled": 13,
+    "chunks_timed_out": 0,
+    "chunks_failed": 2,
+    "bytes_delivered": 1825416
+  },
+  "bench_process_resources": {
+    "cpu_user_s": 0.545,
+    "cpu_sys_s": 0.179,
+    "max_rss_mb": 144.68
+  }
+}

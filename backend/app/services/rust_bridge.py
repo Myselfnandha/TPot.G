@@ -89,6 +89,7 @@ class RustBridge:
         self._dc_auth_tasks: Dict[tuple[str, int, int], asyncio.Task] = {}
         self._log_file = None
         self._register_task: Optional[asyncio.Task] = None
+        self._log_rotation_task: Optional[asyncio.Task] = None
         self.chunks_requested: int = 0
         self.chunks_completed: int = 0
         self.chunks_cancelled: int = 0
@@ -236,6 +237,68 @@ class RustBridge:
             self._register_task.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
         except RuntimeError:
             pass
+
+    async def _daemon_reachable(self) -> bool:
+        """Probe /health; HTTP 200 means a tg-rust-core daemon is already running."""
+        try:
+            resp = await self._get_client().get("/health", timeout=2.0)
+            return resp.status_code == 200
+        except Exception:
+            return False
+
+    def _start_log_rotation(self) -> None:
+        """Start the periodic (60s) log rotation background task."""
+        self._stop_log_rotation()
+        try:
+            self._log_rotation_task = asyncio.create_task(self._log_rotation_loop())
+        except RuntimeError:
+            pass
+
+    def _stop_log_rotation(self) -> None:
+        task = self._log_rotation_task
+        self._log_rotation_task = None
+        if task and not task.done():
+            task.cancel()
+
+    def _rotate_log_if_needed(self) -> None:
+        """Rotate rust_core.log when it exceeds 10MB. Safe to call periodically."""
+        try:
+            log_path = DATA_DIR / "rust_core.log"
+            if not log_path.exists():
+                return
+            if log_path.stat().st_size <= 10 * 1024 * 1024:
+                return
+            rotated = DATA_DIR / "rust_core.log.1"
+            if self._log_file and not self._log_file.closed:
+                try:
+                    self._log_file.close()
+                except Exception:
+                    pass
+            try:
+                os.replace(log_path, rotated)
+            except OSError as rot_err:
+                logger.warning(f"Failed to rotate rust_core.log: {rot_err}")
+                if self._log_file and self._log_file.closed:
+                    try:
+                        self._log_file = open(log_path, "a")
+                    except Exception:
+                        pass
+                return
+            self._log_file = open(log_path, "a")
+            logger.info("Rotated rust_core.log (exceeded 10MB)")
+        except Exception as e:
+            logger.warning(f"Log rotation check failed: {type(e).__name__}: {e}")
+
+    async def _log_rotation_loop(self) -> None:
+        """Background task: check log rotation every 60s."""
+        while True:
+            try:
+                await asyncio.sleep(60.0)
+                self._rotate_log_if_needed()
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.warning(f"Log rotation loop error: {type(e).__name__}: {e}")
 
     def _get_client(self) -> httpx.AsyncClient:
         try:
@@ -406,16 +469,14 @@ class RustBridge:
 
     async def start_daemon(self, binary_path: Optional[str] = None) -> bool:
         async with self._lock:
-            try:
-                probe = await self._get_client().get("/health", timeout=1.5)
-                if probe.status_code == 200:
-                    if not await self._verify_auth_token():
-                        return False
-                    await self.ensure_sessions_registered()
-                    return True
-            except Exception:
-                pass
+            # Re-probe any reachable daemon; HTTP 200 from /health means already running.
+            if await self._daemon_reachable():
+                if not await self._verify_auth_token():
+                    return False
+                await self.ensure_sessions_registered()
+                return True
 
+            # Don't rely solely on self._process: refuse if our tracked process is alive.
             if self._process is not None and self._process.poll() is None:
                 logger.warning("tg-rust-core process %s is still running; refusing duplicate spawn", self._process.pid)
                 return False
@@ -428,6 +489,7 @@ class RustBridge:
             self._binary_path = path
             try:
                 env = os.environ.copy()
+                env.setdefault("RUST_LOG", "warn")
                 env["TG_RUST_CORE_AUTH_TOKEN"] = _RUST_CORE_AUTH_TOKEN
                 env["TG_RUST_CORE_PORT"] = os.getenv("TG_RUST_CORE_PORT", "8099").strip() or "8099"
                 env["TG_DATA_DIR"] = str(DATA_DIR)
@@ -446,6 +508,9 @@ class RustBridge:
                     except Exception:
                         pass
                 self._log_file = open(log_path, "a")
+                # One-time rotation at spawn, then continuous rotation every 60s.
+                self._rotate_log_if_needed()
+                self._start_log_rotation()
 
                 popen_kwargs: Dict[str, Any] = {
                     "env": env,
@@ -852,7 +917,7 @@ class RustBridge:
                 self._schedule_session_registration()
             if resp.status_code == 404 or "No registered" in err_text or "not registered" in err_text:
                 self._schedule_session_registration()
-            elif resp.status_code in (500, 502, 503, 504):
+            elif resp.status_code in (500, 502, 503, 504) and "LIMIT_INVALID" not in (err_text or "").upper():
                 dc_fails = self._dc_failures.get(dc_key, 0) + 1
                 self._dc_failures[dc_key] = dc_fails
                 if dc_fails >= 3:

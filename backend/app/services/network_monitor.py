@@ -207,6 +207,7 @@ class NetworkMonitor:
             except Exception:
                 pass
             try:
+                TelegramClientManager.reset_reconnect_backoff()
                 await TelegramClientManager.ensure_connected(timeout=10.0)
             except Exception as ce:
                 logger.debug(f"NetworkMonitor: Reconnect primary client notice: {ce}")

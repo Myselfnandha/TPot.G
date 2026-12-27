@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "generated_utc": "2026-12-26T14:11:00Z",
+  "feature_implemented": "confidence-tiered /api/media/prewarm/{chat_id}/{message_id}?confidence={low,medium,high}",
+  "constraints": {
+    "single_account_only": true,
+    "rust_only_vlc": true,
+    "flood_wait_strict": true,
+    "no_credential_exposure": true
+  },
+  "v2_postpatch_measured_baseline": {
+    "cmc_dc4_libvlc_advance_ms": 10809.92,
+    "cmc_dc4_prior_libvlc_advance_ms": 16548.63,
+    "cmc_dc4_chunks_requested": 16,
+    "cmc_dc4_chunks_cancelled": 6,
+    "control_dc5_libvlc_advance_ms": 3065.04,
+    "control_dc5_rapid_seek_median_ms": 11.07,
+    "control_dc5_rapid_seek_p95_cold_sample_ms": 1339.46,
+    "measured_cold_dc4_auth_overhead_ms_range": [3561.3, 5281.7]
+  },
+  "confidence_medium_preauth": {
+    "media_bytes_downloaded": 0,
+    "expected_savings_ms_range": [3561.3, 5281.7],
+    "live_ab_measurement": "pending follow-up run after service restart"
+  }
+}

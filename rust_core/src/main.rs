@@ -955,7 +955,12 @@ pub fn build_router(app_state: Arc<AppState>) -> Router {
 
 #[tokio::main]
 async fn main() {
-    tracing_subscriber::fmt::init();
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
+        )
+        .init();
 
     let auth_token_raw = std::env::var("TG_RUST_CORE_AUTH_TOKEN")
         .expect("FATAL: TG_RUST_CORE_AUTH_TOKEN environment variable must be set");
@@ -975,7 +980,7 @@ async fn main() {
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
         .expect("Failed to bind tg-rust-core listener");
-    println!("tg-rust-core running on http://{addr}");
+    tracing::warn!("tg-rust-core running on http://{addr}");
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await

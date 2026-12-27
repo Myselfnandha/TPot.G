@@ -612,13 +612,14 @@ class CinemaCatalog:
         limit: int,
         offset_id: int,
         user_id: Optional[str] = None,
+        topic_id: Optional[int] = None,
     ) -> None:
         """Schedules stale-while-revalidate refresh quietly without unretrieved task warnings."""
         async def _refresh_safe() -> None:
             try:
                 if not client or not client.is_connected() or not await client.is_user_authorized():
                     return
-                await self._fetch_and_cache(client, chat_id, limit, offset_id, user_id=user_id)
+                await self._fetch_and_cache(client, chat_id, limit, offset_id, user_id=user_id, topic_id=topic_id)
             except HTTPException:
                 return
             except Exception as bg_err:
@@ -634,16 +635,20 @@ class CinemaCatalog:
         offset_id: int = 0,
         force_refresh: bool = False,
         user_id: Optional[str] = None,
+        topic_id: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
-        Retrieves video archives from a channel or Saved Messages.
+        Retrieves video archives from a channel, forum topic, or Saved Messages.
         Applies Stale-While-Revalidate pattern using scoped canonical SQLite and memory caches.
+        Topic-scoped queries use isolated memory cache keys and never touch the full-group SQLite cache.
         """
+        clean_topic_id = topic_id if (isinstance(topic_id, int) and not isinstance(topic_id, bool) and topic_id > 0) else None
+        topic_suffix = f"_t{clean_topic_id}" if clean_topic_id is not None else ""
         tenant_uid = self._tenant_uid(client, user_id)
         acct_int = await resolve_authorized_account_id(client, allow_rpc=False)
         acct_str = str(acct_int) if acct_int else "default"
         if acct_int is None and str(chat_id).strip().lower() in ("me", "self", "saved", "saved_messages"):
-            return await self._fetch_and_cache(client, chat_id, limit, offset_id, user_id=tenant_uid)
+            return await self._fetch_and_cache(client, chat_id, limit, offset_id, user_id=tenant_uid, topic_id=clean_topic_id)
         try:
             resolved = peer_resolver.resolve_storage_key_sync(
                 chat_id,
@@ -659,14 +664,14 @@ class CinemaCatalog:
 
         canon_sk = self._scope_storage_key(canonical_id, tenant_uid)
         if not force_refresh:
-            for mem_key in (f"{canon_sk}_{acct_str}_{offset_id}", f"{canon_sk}_{offset_id}"):
+            for mem_key in (f"{canon_sk}_{acct_str}_{offset_id}{topic_suffix}", f"{canon_sk}_{offset_id}{topic_suffix}"):
                 if mem_key in self._videos_cache:
                     cached_entry = self._videos_cache[mem_key]
                     if (now - cached_entry["timestamp"]) > 60:
-                        self._schedule_background_refresh(client, chat_id, limit, offset_id, user_id=tenant_uid)
+                        self._schedule_background_refresh(client, chat_id, limit, offset_id, user_id=tenant_uid, topic_id=clean_topic_id)
                     return cached_entry["data"]
 
-        if not force_refresh and offset_id == 0:
+        if not force_refresh and offset_id == 0 and clean_topic_id is None:
             try:
                 db_cached = await get_cinema_cached_videos_db(
                     canonical_id,
@@ -706,7 +711,7 @@ class CinemaCatalog:
             except Exception as e:
                 logger.debug(f"SQLite cache lookup notice for {canonical_id}: {e}")
 
-        return await self._fetch_and_cache(client, chat_id, limit, offset_id, user_id=tenant_uid)
+        return await self._fetch_and_cache(client, chat_id, limit, offset_id, user_id=tenant_uid, topic_id=clean_topic_id)
 
     async def _fetch_and_cache(
         self,
@@ -715,11 +720,14 @@ class CinemaCatalog:
         limit: int = 250,
         offset_id: int = 0,
         user_id: Optional[str] = None,
+        topic_id: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Executes full MTProto query and writes one canonical scoped catalog entry."""
         if not client or not client.is_connected() or not await client.is_user_authorized():
             raise HTTPException(status_code=401, detail="Telegram client not authorized.")
 
+        clean_topic_id = topic_id if (isinstance(topic_id, int) and not isinstance(topic_id, bool) and topic_id > 0) else None
+        topic_suffix = f"_t{clean_topic_id}" if clean_topic_id is not None else ""
         tenant_uid = self._tenant_uid(client, user_id)
         acct_int = await resolve_authorized_account_id(client, allow_rpc=True)
         if acct_int is None and str(chat_id).strip().lower() in ("me", "self", "saved", "saved_messages"):
@@ -760,11 +768,39 @@ class CinemaCatalog:
                 else (resolved_peer.input_entity or resolved_peer.marked_id or chat_id)
             )
 
-            recent_task = client.get_messages(target_peer, limit=fetch_limit, offset_id=offset_id)
-            v_task = client.get_messages(target_peer, limit=fetch_limit, offset_id=offset_id, filter=InputMessagesFilterVideo)
-            d_task = client.get_messages(target_peer, limit=fetch_limit, offset_id=offset_id, filter=InputMessagesFilterDocument)
+            if clean_topic_id is not None:
+                from telethon.tl.functions.messages import SearchRequest
 
-            recent_msgs, v_msgs, d_msgs = await asyncio.gather(recent_task, v_task, d_task, return_exceptions=True)
+                search_peer = resolved_peer.input_entity or target_peer
+
+                async def _search_topic(filter_cls):
+                    res = await client(
+                        SearchRequest(
+                            peer=search_peer,
+                            q="",
+                            filter=filter_cls(),
+                            min_date=None,
+                            max_date=None,
+                            offset_id=offset_id,
+                            add_offset=0,
+                            limit=fetch_limit,
+                            max_id=0,
+                            min_id=0,
+                            hash=0,
+                            top_msg_id=clean_topic_id,
+                        )
+                    )
+                    return [m for m in (getattr(res, "messages", None) or []) if m and isinstance(getattr(m, "id", None), int)]
+
+                recent_task = client.get_messages(target_peer, limit=fetch_limit, offset_id=offset_id, reply_to=clean_topic_id)
+                v_task = _search_topic(InputMessagesFilterVideo)
+                d_task = _search_topic(InputMessagesFilterDocument)
+                recent_msgs, v_msgs, d_msgs = await asyncio.gather(recent_task, v_task, d_task, return_exceptions=True)
+            else:
+                recent_task = client.get_messages(target_peer, limit=fetch_limit, offset_id=offset_id)
+                v_task = client.get_messages(target_peer, limit=fetch_limit, offset_id=offset_id, filter=InputMessagesFilterVideo)
+                d_task = client.get_messages(target_peer, limit=fetch_limit, offset_id=offset_id, filter=InputMessagesFilterDocument)
+                recent_msgs, v_msgs, d_msgs = await asyncio.gather(recent_task, v_task, d_task, return_exceptions=True)
             if isinstance(recent_msgs, BaseException):
                 recent_msgs = []
             if isinstance(v_msgs, BaseException):
@@ -830,18 +866,19 @@ class CinemaCatalog:
                 if "message_id" in v
             }
             existing_videos_map = {}
-            try:
-                db_cached = await get_cinema_cached_videos_db(
-                    canonical_id,
-                    user_id=tenant_uid or "default",
-                    account_id=acct_str,
-                )
-                if db_cached and "videos" in db_cached:
-                    for v in db_cached["videos"]:
-                        if "message_id" in v:
-                            existing_videos_map[v["message_id"]] = v
-            except Exception as e:
-                logger.debug(f"Could not load existing db videos to merge: {e}")
+            if clean_topic_id is None:
+                try:
+                    db_cached = await get_cinema_cached_videos_db(
+                        canonical_id,
+                        user_id=tenant_uid or "default",
+                        account_id=acct_str,
+                    )
+                    if db_cached and "videos" in db_cached:
+                        for v in db_cached["videos"]:
+                            if "message_id" in v:
+                                existing_videos_map[v["message_id"]] = v
+                except Exception as e:
+                    logger.debug(f"Could not load existing db videos to merge: {e}")
 
             for mid, new_v in new_videos_map.items():
                 prev_v = existing_videos_map.get(mid)
@@ -903,6 +940,7 @@ class CinemaCatalog:
             "canonical_chat_id": canonical_id,
             "account_id": acct_str,
             "tenant_id": tenant_uid or "default",
+            "topic_id": clean_topic_id,
             "chat_ids": all_keys,
             "count": len(videos),
             "videos": videos,
@@ -911,11 +949,11 @@ class CinemaCatalog:
 
         canon_sk = self._scope_storage_key(canonical_id, tenant_uid)
         mem_entry = {"data": res, "timestamp": time.time()}
-        self._videos_cache[f"{canon_sk}_{acct_str}_{offset_id}"] = mem_entry
-        self._videos_cache[f"{canon_sk}_{offset_id}"] = mem_entry
+        self._videos_cache[f"{canon_sk}_{acct_str}_{offset_id}{topic_suffix}"] = mem_entry
+        self._videos_cache[f"{canon_sk}_{offset_id}{topic_suffix}"] = mem_entry
         self._trim_caches()
 
-        if offset_id == 0:
+        if offset_id == 0 and clean_topic_id is None:
             spawn_background_task(
                 save_cinema_cached_videos_db(
                     canonical_id,
@@ -927,15 +965,16 @@ class CinemaCatalog:
                 task_logger=logger,
             )
 
-        try:
-            from app.socket_handlers import emit_scoped_event
-            spawn_background_task(
-                emit_scoped_event("cinema:videos_updated", res, user_id=tenant_uid),
-                name="emit_cinema_updated",
-                task_logger=logger,
-            )
-        except Exception:
-            pass
+        if clean_topic_id is None:
+            try:
+                from app.socket_handlers import emit_scoped_event
+                spawn_background_task(
+                    emit_scoped_event("cinema:videos_updated", res, user_id=tenant_uid),
+                    name="emit_cinema_updated",
+                    task_logger=logger,
+                )
+            except Exception:
+                pass
 
         self._schedule_duration_hydration(client, canonical_id, canonical_id, all_keys, videos, user_id=tenant_uid)
         return res

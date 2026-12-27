@@ -1,0 +1,29 @@
+{
+  "repository": "TPot.G",
+  "base_commit": "e8c872ddf8dc076ed933584c4f2f9d592de0a7d6",
+  "branch": "main",
+  "updated": "2026-12-26",
+  "weighted_score": 81.3,
+  "baseline_score": 67.6,
+  "tasks": {
+    "T-101": "VERIFIED",
+    "T-102": "VERIFIED",
+    "T-103": "VERIFIED",
+    "T-104": "VERIFIED",
+    "T-105": "VERIFIED",
+    "T-106": "VERIFIED",
+    "T-107": "VERIFIED",
+    "T-108": "VERIFIED",
+    "T-201": "VERIFIED",
+    "T-202": "VERIFIED",
+    "T-203": "VERIFIED",
+    "T-204": "VERIFIED_STATIC",
+    "T-205": "VERIFIED",
+    "T-206": "VERIFIED_SQLITE_AND_PG16",
+    "T-207": "VERIFIED",
+    "T-301": "VERIFIED_STATIC",
+    "T-302": "VERIFIED_STATIC",
+    "T-303": "VERIFIED",
+    "T-304": "PARTIAL"
+  }
+}

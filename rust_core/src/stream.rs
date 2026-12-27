@@ -24,6 +24,15 @@ pub struct ChunkKey {
     pub limit: i32,
 }
 
+/// Rounds `limit` up to a valid Telegram `upload.getFile` power-of-two limit
+/// in `[4096, 524288]` so tail/probe requests never trigger `400 LIMIT_INVALID`.
+fn normalize_telegram_get_file_limit(limit: i32) -> i32 {
+    let min_limit = 4096u32;
+    let max_limit = CACHE_PAGE_SIZE as u32; // 524288
+    let clamped = (limit.max(0) as u32).clamp(min_limit, max_limit);
+    clamped.next_power_of_two().min(max_limit) as i32
+}
+
 pub const CACHE_PAGE_SIZE: i64 = 512 * 1024;
 pub const MAX_CHUNK_SIZE_BYTES: i32 = 4 * 1024 * 1024;
 
@@ -865,6 +874,7 @@ impl StreamEngine {
             None
         };
 
+        let req_limit = normalize_telegram_get_file_limit(limit);
         let req = tl::functions::upload::GetFile {
             precise: true,
             cdn_supported: false,
@@ -877,7 +887,7 @@ impl StreamEngine {
                 },
             ),
             offset,
-            limit,
+            limit: req_limit,
         };
 
         let was_authed = self.is_dc_authed(tenant_id, account_idx, dc_id).await;
@@ -956,6 +966,9 @@ impl StreamEngine {
             Err(e) => {
                 let err_str = format!("{e:?}");
                 if err_str.contains("AUTH_KEY_UNREGISTERED") {
+                    tracing::warn!(
+                        "DC {dc_id} AUTH_KEY_UNREGISTERED during GetFile; re-authenticating (tenant={tenant_id}, account={account_idx}, express={is_express}, offset={offset}, limit={limit}, req_limit={req_limit})"
+                    );
                     self.clear_authed_dc(tenant_id, account_idx, dc_id).await;
                     if let Some(h) = pool_handle {
                         let _ = h.disconnect_from_dc(dc_id);
@@ -970,9 +983,22 @@ impl StreamEngine {
                     {
                         Ok(Ok(f)) => f,
                         Ok(Err(e2)) => {
-                            return Err(format!("MTProto GetFile retry error: {e2:?}"));
+                            let e2_str = format!("{e2:?}");
+                            if e2_str.contains("LIMIT_INVALID") {
+                                tracing::error!(
+                                    "DC {dc_id} GetFile retry LIMIT_INVALID (tenant={tenant_id}, account={account_idx}, express={is_express}, doc_id={doc_id}, offset={offset}, limit={limit}, req_limit={req_limit}): {e2_str}"
+                                );
+                            } else {
+                                tracing::warn!(
+                                    "DC {dc_id} GetFile retry error (tenant={tenant_id}, account={account_idx}, express={is_express}, doc_id={doc_id}, offset={offset}, limit={limit}, req_limit={req_limit}): {e2_str}"
+                                );
+                            }
+                            return Err(format!("MTProto GetFile retry error: {e2_str}"));
                         }
                         Err(_) => {
+                            tracing::warn!(
+                                "DC {dc_id} GetFile retry timed out after {rpc_timeout_secs}s (tenant={tenant_id}, account={account_idx}, express={is_express}, offset={offset}, limit={limit}, req_limit={req_limit})"
+                            );
                             if let Some(h) = pool_handle {
                                 if self
                                     .should_disconnect_dc(
@@ -999,6 +1025,9 @@ impl StreamEngine {
                         let m = map.entry(dc_id).or_default();
                         m.flood_waits = m.flood_waits.saturating_add(1);
                     }
+                    tracing::warn!(
+                        "DC {dc_id} GetFile hit FLOOD_WAIT_{wait_secs} (tenant={tenant_id}, account={account_idx}, express={is_express}, offset={offset}, limit={limit}, req_limit={req_limit}): {err_str}"
+                    );
                     self.pacer
                         .report_flood_wait_scoped(tenant_id, account_idx, wait_secs)
                         .await;
@@ -1010,7 +1039,7 @@ impl StreamEngine {
                         m.errors = m.errors.saturating_add(1);
                     }
                     tracing::warn!(
-                        "DC {dc_id} SenderPoolRunner dropped during GetFile (tenant={tenant_id}, account={account_idx}, express={is_express}): {err_str}"
+                        "DC {dc_id} SenderPoolRunner dropped during GetFile (tenant={tenant_id}, account={account_idx}, express={is_express}, offset={offset}, limit={limit}, req_limit={req_limit}): {err_str}"
                     );
                     return Err(format!("MTProto GetFile error: {err_str}"));
                 } else {
@@ -1019,20 +1048,35 @@ impl StreamEngine {
                         let m = map.entry(dc_id).or_default();
                         m.errors = m.errors.saturating_add(1);
                     }
-                    return Err(format!("MTProto GetFile error: {e:?}"));
+                    if err_str.contains("LIMIT_INVALID") {
+                        tracing::error!(
+                            "DC {dc_id} GetFile LIMIT_INVALID (tenant={tenant_id}, account={account_idx}, express={is_express}, doc_id={doc_id}, offset={offset}, limit={limit}, req_limit={req_limit}): {err_str}"
+                        );
+                    } else {
+                        tracing::warn!(
+                            "DC {dc_id} GetFile error (tenant={tenant_id}, account={account_idx}, express={is_express}, doc_id={doc_id}, offset={offset}, limit={limit}, req_limit={req_limit}): {err_str}"
+                        );
+                    }
+                    return Err(format!("MTProto GetFile error: {err_str}"));
                 }
             }
         };
 
         match result {
             tl::enums::upload::File::File(file) => {
-                let b = Bytes::from(file.bytes);
+                let mut b = Bytes::from(file.bytes);
+                if b.len() > limit as usize {
+                    b = b.slice(0..limit as usize);
+                }
                 let mut map = self.dc_metrics.write().await;
                 let m = map.entry(dc_id).or_default();
                 m.bytes_delivered = m.bytes_delivered.saturating_add(b.len() as u64);
                 Ok(b)
             }
             tl::enums::upload::File::CdnRedirect(_) => {
+                tracing::warn!(
+                    "DC {dc_id} GetFile returned CdnRedirect (unsupported) (tenant={tenant_id}, account={account_idx}, express={is_express}, doc_id={doc_id}, offset={offset}, limit={limit})"
+                );
                 Err("CDN redirects not supported for this media".to_string())
             }
         }
@@ -1628,6 +1672,22 @@ mod tests {
         assert!(engine.is_dc_authed("default", 0, 1).await);
         assert!(!engine.is_dc_authed("default", 0, 4).await);
         assert!(engine.is_dc_authed("default", 0, 5).await);
+    }
+
+    #[test]
+    fn test_normalize_telegram_get_file_limit_boundaries() {
+        assert_eq!(normalize_telegram_get_file_limit(-10), 4096);
+        assert_eq!(normalize_telegram_get_file_limit(0), 4096);
+        assert_eq!(normalize_telegram_get_file_limit(1), 4096);
+        assert_eq!(normalize_telegram_get_file_limit(4095), 4096);
+        assert_eq!(normalize_telegram_get_file_limit(4096), 4096);
+        assert_eq!(normalize_telegram_get_file_limit(4097), 8192);
+        assert_eq!(normalize_telegram_get_file_limit(5000), 8192);
+        assert_eq!(normalize_telegram_get_file_limit(65536), 65536);
+        assert_eq!(normalize_telegram_get_file_limit(524288), 524288);
+        assert_eq!(normalize_telegram_get_file_limit(524289), 524288);
+        assert_eq!(normalize_telegram_get_file_limit(1_048_576), 524288);
+        assert_eq!(normalize_telegram_get_file_limit(i32::MAX), 524288);
     }
 
     #[test]

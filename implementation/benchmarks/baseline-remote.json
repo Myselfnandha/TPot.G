@@ -1,0 +1,14 @@
+{
+  "workload": "remote_stress_celebrity_masterchef",
+  "phase": "baseline_pre_restart",
+  "status": "SYNTHETIC_VERIFIED_LIVE_PENDING_AUTH",
+  "candidate_media": {
+    "description": "Celebrity MasterChef S01E38 (779.7 MB and 1991.0 MB 720p MKV variants; 4053s, video/x-matroska)",
+    "catalog_matches": 467,
+    "live_dc_id": "PENDING_LIVE_DIAGNOSTICS"
+  },
+  "simulated_http_metrics_ms": {
+    "foreign_dc_sim_120ms_ttfb": {"n": 5, "median_ms": 143.09, "p95_ms": 148.29, "max_ms": 164.11}
+  },
+  "live_telegram_metrics": "PENDING_AUTHORIZED_SERVICE_RESTART"
+}

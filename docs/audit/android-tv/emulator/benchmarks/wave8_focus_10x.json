@@ -1,0 +1,202 @@
+[
+  {
+    "iteration": 1,
+    "focus_window": "mCurrentFocus=Window{7b88609 u0 com.tgpowersuite.app/com.tgpowersuite.app.tv.player.MpvNovaPlayerActivity}",
+    "after_back": {
+      "focused_nodes": 1,
+      "has_play": true,
+      "has_no_matching": false
+    },
+    "after_ok_hero": {
+      "focused_nodes": 1,
+      "has_play": false,
+      "has_no_matching": false
+    },
+    "after_hero_close": {
+      "focused_nodes": 1,
+      "has_play": true,
+      "has_no_matching": false
+    },
+    "no_premature_empty": true
+  },
+  {
+    "iteration": 2,
+    "focus_window": "mCurrentFocus=Window{7b88609 u0 com.tgpowersuite.app/com.tgpowersuite.app.tv.player.MpvNovaPlayerActivity}",
+    "after_back": {
+      "focused_nodes": 1,
+      "has_play": true,
+      "has_no_matching": false
+    },
+    "after_ok_hero": {
+      "focused_nodes": 1,
+      "has_play": false,
+      "has_no_matching": false
+    },
+    "after_hero_close": {
+      "focused_nodes": 1,
+      "has_play": true,
+      "has_no_matching": false
+    },
+    "no_premature_empty": true
+  },
+  {
+    "iteration": 3,
+    "focus_window": "mCurrentFocus=Window{7b88609 u0 com.tgpowersuite.app/com.tgpowersuite.app.tv.player.MpvNovaPlayerActivity}",
+    "after_back": {
+      "focused_nodes": 1,
+      "has_play": true,
+      "has_no_matching": false
+    },
+    "after_ok_hero": {
+      "focused_nodes": 1,
+      "has_play": false,
+      "has_no_matching": false
+    },
+    "after_hero_close": {
+      "focused_nodes": 1,
+      "has_play": true,
+      "has_no_matching": false
+    },
+    "no_premature_empty": true
+  },
+  {
+    "iteration": 4,
+    "focus_window": "mCurrentFocus=Window{7b88609 u0 com.tgpowersuite.app/com.tgpowersuite.app.tv.player.MpvNovaPlayerActivity}",
+    "after_back": {
+      "focused_nodes": 1,
+      "has_play": true,
+      "has_no_matching": false
+    },
+    "after_ok_hero": {
+      "focused_nodes": 1,
+      "has_play": false,
+      "has_no_matching": false
+    },
+    "after_hero_close": {
+      "focused_nodes": 1,
+      "has_play": true,
+      "has_no_matching": false
+    },
+    "no_premature_empty": true
+  },
+  {
+    "iteration": 5,
+    "focus_window": "mCurrentFocus=Window{7b88609 u0 com.tgpowersuite.app/com.tgpowersuite.app.tv.player.MpvNovaPlayerActivity}",
+    "after_back": {
+      "focused_nodes": 1,
+      "has_play": true,
+      "has_no_matching": false
+    },
+    "after_ok_hero": {
+      "focused_nodes": 1,
+      "has_play": false,
+      "has_no_matching": false
+    },
+    "after_hero_close": {
+      "focused_nodes": 1,
+      "has_play": true,
+      "has_no_matching": false
+    },
+    "no_premature_empty": true
+  },
+  {
+    "iteration": 6,
+    "focus_window": "mCurrentFocus=Window{7b88609 u0 com.tgpowersuite.app/com.tgpowersuite.app.tv.player.MpvNovaPlayerActivity}",
+    "after_back": {
+      "focused_nodes": 1,
+      "has_play": true,
+      "has_no_matching": false
+    },
+    "after_ok_hero": {
+      "focused_nodes": 1,
+      "has_play": false,
+      "has_no_matching": false
+    },
+    "after_hero_close": {
+      "focused_nodes": 1,
+      "has_play": true,
+      "has_no_matching": false
+    },
+    "no_premature_empty": true
+  },
+  {
+    "iteration": 7,
+    "focus_window": "mCurrentFocus=Window{7b88609 u0 com.tgpowersuite.app/com.tgpowersuite.app.tv.player.MpvNovaPlayerActivity}",
+    "after_back": {
+      "focused_nodes": 1,
+      "has_play": true,
+      "has_no_matching": false
+    },
+    "after_ok_hero": {
+      "focused_nodes": 1,
+      "has_play": false,
+      "has_no_matching": false
+    },
+    "after_hero_close": {
+      "focused_nodes": 1,
+      "has_play": true,
+      "has_no_matching": false
+    },
+    "no_premature_empty": true
+  },
+  {
+    "iteration": 8,
+    "focus_window": "mCurrentFocus=Window{7b88609 u0 com.tgpowersuite.app/com.tgpowersuite.app.tv.player.MpvNovaPlayerActivity}",
+    "after_back": {
+      "focused_nodes": 1,
+      "has_play": true,
+      "has_no_matching": false
+    },
+    "after_ok_hero": {
+      "focused_nodes": 1,
+      "has_play": false,
+      "has_no_matching": false
+    },
+    "after_hero_close": {
+      "focused_nodes": 1,
+      "has_play": true,
+      "has_no_matching": false
+    },
+    "no_premature_empty": true
+  },
+  {
+    "iteration": 9,
+    "focus_window": "mCurrentFocus=Window{7b88609 u0 com.tgpowersuite.app/com.tgpowersuite.app.tv.player.MpvNovaPlayerActivity}",
+    "after_back": {
+      "focused_nodes": 1,
+      "has_play": true,
+      "has_no_matching": false
+    },
+    "after_ok_hero": {
+      "focused_nodes": 1,
+      "has_play": false,
+      "has_no_matching": false
+    },
+    "after_hero_close": {
+      "focused_nodes": 1,
+      "has_play": true,
+      "has_no_matching": false
+    },
+    "no_premature_empty": true
+  },
+  {
+    "iteration": 10,
+    "focus_window": "mCurrentFocus=Window{7b88609 u0 com.tgpowersuite.app/com.tgpowersuite.app.tv.player.MpvNovaPlayerActivity}",
+    "after_back": {
+      "focused_nodes": 1,
+      "has_play": true,
+      "has_no_matching": false
+    },
+    "after_ok_hero": {
+      "focused_nodes": 1,
+      "has_play": false,
+      "has_no_matching": false
+    },
+    "after_hero_close": {
+      "focused_nodes": 1,
+      "has_play": true,
+      "has_no_matching": false
+    },
+    "no_premature_empty": true
+  }
+]

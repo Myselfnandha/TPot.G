@@ -144,6 +144,7 @@ export const DockedChannelPicker: React.FC<DockedChannelPickerProps> = ({
           messageId: detail.messageId,
           nonce: Date.now(),
         });
+        setActiveTopic(null);
         setActiveConversation(targetChat);
         onSelect(targetChat);
       }
@@ -237,11 +238,21 @@ export const DockedChannelPicker: React.FC<DockedChannelPickerProps> = ({
     };
   }, [isMobileOverlay, onClose]);
 
+  const topicsByChatIdRef = useRef<Record<string, ForumTopicItem[]>>({});
+  const topicsInFlightRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    topicsByChatIdRef.current = topicsByChatId;
+  }, [topicsByChatId]);
+
   const fetchForumTopics = useCallback(async (chatId: string | number, force = false) => {
     const key = String(chatId);
-    if (!force && Object.prototype.hasOwnProperty.call(topicsByChatId, key)) {
+    if (topicsInFlightRef.current.has(key)) {
       return;
     }
+    if (!force && Object.prototype.hasOwnProperty.call(topicsByChatIdRef.current, key)) {
+      return;
+    }
+    topicsInFlightRef.current.add(key);
     setTopicsLoadingByChatId((prev) => ({ ...prev, [key]: true }));
     setTopicsErrorByChatId((prev) => ({ ...prev, [key]: null }));
     try {
@@ -253,23 +264,27 @@ export const DockedChannelPicker: React.FC<DockedChannelPickerProps> = ({
         [key]: err?.message || 'Failed to load topics.',
       }));
     } finally {
+      topicsInFlightRef.current.delete(key);
       setTopicsLoadingByChatId((prev) => ({ ...prev, [key]: false }));
     }
-  }, [topicsByChatId]);
+  }, []);
 
   const toggleForumExpanded = useCallback((chat: ChatItem) => {
     const key = String(chat.id);
+    const isCurrentlyExpanded = expandedForumIds.has(key);
     setExpandedForumIds((prev) => {
       const next = new Set(prev);
-      if (next.has(key)) {
+      if (isCurrentlyExpanded) {
         next.delete(key);
       } else {
         next.add(key);
-        void fetchForumTopics(chat.id, false);
       }
       return next;
     });
-  }, [fetchForumTopics]);
+    if (!isCurrentlyExpanded) {
+      void fetchForumTopics(chat.id, false);
+    }
+  }, [expandedForumIds, fetchForumTopics]);
 
   const loadChats = useCallback(async (forceRefresh = false) => {
     setLoading(true);
@@ -434,6 +449,18 @@ export const DockedChannelPicker: React.FC<DockedChannelPickerProps> = ({
 
   const handleOpenChat = (chat: ChatItem) => {
     setPendingJumpTarget(null);
+    if (chat.is_forum) {
+      setActiveConversation(null);
+      const key = String(chat.id);
+      setExpandedForumIds((prev) => {
+        if (prev.has(key)) return prev;
+        const next = new Set(prev);
+        next.add(key);
+        return next;
+      });
+      void fetchForumTopics(chat.id, false);
+      return;
+    }
     setActiveTopic(null);
     onSelect(chat);
     setActiveConversation(chat);
@@ -442,9 +469,15 @@ export const DockedChannelPicker: React.FC<DockedChannelPickerProps> = ({
   const handleOpenTopic = (chat: ChatItem, topicId: number | null, topicTitle?: string) => {
     setPendingJumpTarget(null);
     setActiveTopic({ chatId: String(chat.id), topicId, title: topicTitle });
-    onSelect(chat);
-    onSelectTopic?.(chat, topicId, topicTitle);
-    setActiveConversation(chat);
+    if (onSelectTopic) {
+      onSelectTopic(chat, topicId, topicTitle);
+      if (isMobileOverlay) {
+        onClose?.();
+      }
+    } else {
+      onSelect(chat);
+      setActiveConversation(chat);
+    }
   };
 
   const handleResolveAndOpen = useCallback(
@@ -470,6 +503,7 @@ export const DockedChannelPicker: React.FC<DockedChannelPickerProps> = ({
           } else {
             setPendingJumpTarget(null);
           }
+          setActiveTopic(null);
           setActiveConversation(res.chat);
           onSelect(res.chat);
           return true;
@@ -903,8 +937,18 @@ export const DockedChannelPicker: React.FC<DockedChannelPickerProps> = ({
                             </span>
                           ) : null}
                           {isSelected && <Check className="w-3.5 h-3.5 text-primary" />}
-                          {!isForum && (
+                          {!isForum ? (
                             <ChevronRight className="w-3 h-3 text-muted-foreground/60 opacity-0 group-hover:opacity-100 transition-opacity" />
+                          ) : (
+                            <span className="h-5 w-5 shrink-0 flex items-center justify-center text-muted-foreground group-hover:text-foreground transition-colors">
+                              {isTopicsLoading ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin text-primary" />
+                              ) : isForumExpanded ? (
+                                <ChevronDown className="w-3.5 h-3.5" />
+                              ) : (
+                                <ChevronRight className="w-3.5 h-3.5" />
+                              )}
+                            </span>
                           )}
                         </div>
                       </>
@@ -931,8 +975,12 @@ export const DockedChannelPicker: React.FC<DockedChannelPickerProps> = ({
 
                     return (
                       <div key={chat.id} className="space-y-0.5">
-                        <div
-                          className={`group w-full rounded-lg flex items-center justify-between gap-1 transition-all ${
+                        <button
+                          type="button"
+                          onClick={() => toggleForumExpanded(chat)}
+                          aria-expanded={isForumExpanded}
+                          aria-label={`${chat.name}, forum group, ${isForumExpanded ? 'collapse' : 'show'} topics`}
+                          className={`group w-full text-left p-1.5 rounded-lg flex items-center justify-between gap-2 transition-all cursor-pointer ${
                             isSelected
                               ? 'bg-primary/15 text-foreground border-l-2 border-primary shadow-2xs'
                               : isUnread
@@ -940,33 +988,8 @@ export const DockedChannelPicker: React.FC<DockedChannelPickerProps> = ({
                                 : 'hover:bg-accent/50 text-muted-foreground hover:text-foreground'
                           }`}
                         >
-                          <button
-                            type="button"
-                            onClick={() => handleOpenChat(chat)}
-                            className="flex-1 min-w-0 text-left p-1.5 pr-0.5 flex items-center justify-between gap-2 cursor-pointer"
-                          >
-                            {rowInner}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              toggleForumExpanded(chat);
-                            }}
-                            aria-expanded={isForumExpanded}
-                            aria-label={`${isForumExpanded ? 'Collapse' : 'Expand'} topics for ${chat.name}`}
-                            title={isForumExpanded ? 'Collapse topics' : 'Show forum topics'}
-                            className="h-7 w-7 mr-0.5 shrink-0 rounded-md flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-background/60 transition-colors cursor-pointer"
-                          >
-                            {isTopicsLoading ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin text-primary" />
-                            ) : isForumExpanded ? (
-                              <ChevronDown className="w-3.5 h-3.5" />
-                            ) : (
-                              <ChevronRight className="w-3.5 h-3.5" />
-                            )}
-                          </button>
-                        </div>
+                          {rowInner}
+                        </button>
 
                         {isForumExpanded && (
                           <div

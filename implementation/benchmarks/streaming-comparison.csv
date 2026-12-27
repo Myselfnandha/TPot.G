@@ -1,0 +1,10 @@
+metric,normal_before_ms,normal_after_ms,remote_before_ms,remote_after_ms,diff_pct,status
+warm_ram_ttfb_median,5.94,PENDING_LIVE_RESTART,N/A,N/A,N/A,SIMULATED_BASELINE_VERIFIED
+cold_sim_50ms_ttfb_median,72.01,PENDING_LIVE_RESTART,N/A,N/A,N/A,SIMULATED_BASELINE_VERIFIED
+foreign_dc_sim_120ms_ttfb_median,N/A,N/A,143.09,PENDING_LIVE_RESTART,N/A,SIMULATED_BASELINE_VERIFIED
+fail_closed_vlc_reject_median,12.92,12.92,N/A,N/A,0.0,FIXED_VERIFIED
+rapid_seek_cancel_median,29.0,29.0,N/A,N/A,0.0,FIXED_VERIFIED
+libvlc_local_mp4_init_ms,8.57,N/A,N/A,N/A,N/A,LOCAL_LIBVLC_VERIFIED
+libvlc_local_mp4_playing_ms,190.17,N/A,N/A,N/A,N/A,LOCAL_LIBVLC_VERIFIED
+libvlc_local_mp4_vout_ms,311.73,N/A,N/A,N/A,N/A,LOCAL_LIBVLC_VERIFIED
+libvlc_local_mp4_first_timeline_ms,493.35,N/A,N/A,N/A,N/A,LOCAL_LIBVLC_VERIFIED

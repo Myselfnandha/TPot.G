@@ -201,6 +201,11 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
 
   const mountedRef = useRef(true);
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const discoveryStatusSeqRef = useRef<Record<string, number>>({});
+  const prevDiscoveryStatusRef = useRef<{ ruleId: string | null; status: string | undefined }>({
+    ruleId: null,
+    status: undefined,
+  });
 
   const [title, setTitle] = useState('');
   const [aliasesInput, setAliasesInput] = useState('');
@@ -294,12 +299,15 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
   }, [addToast]);
 
   const loadDiscoveryStatus = useCallback(async (ruleId: string) => {
+    const seq = (discoveryStatusSeqRef.current[ruleId] || 0) + 1;
+    discoveryStatusSeqRef.current[ruleId] = seq;
     try {
       const res = await api.getShowDiscoveryStatus(ruleId, 15);
-      if (mountedRef.current) {
+      if (mountedRef.current && discoveryStatusSeqRef.current[ruleId] === seq) {
         setDiscoveryStatuses((prev) => ({ ...prev, [ruleId]: res }));
       }
-    } catch {
+    } catch (err: any) {
+      console.warn(`Failed to load discovery status for ${ruleId}:`, err?.message || err);
     }
   }, []);
 
@@ -338,31 +346,67 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
   const handleRunDiscovery = useCallback(async (ruleId: string, showTitle: string) => {
     if (discoveringRuleId) return;
     setDiscoveringRuleId(ruleId);
-    setDiscoveryStatuses((prev) => ({
-      ...prev,
-      [ruleId]: {
-        ...(prev[ruleId] || { rule_id: ruleId, joined_count: 0, met_target_quality: false }),
-        status: 'running',
-      },
-    }));
+    let previousStatus: DiscoveryRuleStatus | undefined;
+    discoveryStatusSeqRef.current[ruleId] = (discoveryStatusSeqRef.current[ruleId] || 0) + 1;
+    setDiscoveryStatuses((prev) => {
+      previousStatus = prev[ruleId];
+      return {
+        ...prev,
+        [ruleId]: {
+          ...(prev[ruleId] || { rule_id: ruleId, joined_count: 0, met_target_quality: false }),
+          status: 'running',
+        },
+      };
+    });
     try {
       const res = await api.runShowDiscovery({ rule_id: ruleId });
-      const first = res.results?.[0];
+      const results = Array.isArray(res.results) ? res.results : [];
+      const first = results[0];
       await loadDiscoveryStatus(ruleId);
-      addToast({
-        type: first?.last_error ? 'warning' : 'success',
-        title: `Discovery: ${showTitle}`,
-        message: first?.last_error
-          ? first.last_error
-          : `Status: ${first?.status || 'completed'} • Joined ${first?.joined_count ?? 0}/3 chat(s)${first?.met_target_quality ? ' • Target quality met' : ''}.`,
-      });
+      if (results.length === 0) {
+        addToast({
+          type: 'warning',
+          title: `Discovery: ${showTitle}`,
+          message: 'No discovery results returned. Check search bot configuration and try again.',
+        });
+      } else {
+        addToast({
+          type: first?.last_error ? 'warning' : 'success',
+          title: `Discovery: ${showTitle}`,
+          message: first?.last_error
+            ? first.last_error
+            : `Status: ${first?.status || 'completed'} • Joined ${first?.joined_count ?? 0}/3 chat(s)${first?.met_target_quality ? ' • Target quality met' : ''}.`,
+        });
+      }
+      await loadState();
     } catch (err: any) {
-      addToast({ type: 'error', title: 'Discovery Failed', message: err?.message || 'Could not run bot discovery.' });
+      const errMsg = err?.message || 'Could not run bot discovery.';
+      addToast({ type: 'error', title: 'Discovery Failed', message: errMsg });
+      discoveryStatusSeqRef.current[ruleId] = (discoveryStatusSeqRef.current[ruleId] || 0) + 1;
+      setDiscoveryStatuses((prev) => {
+        const base = prev[ruleId] || previousStatus || {
+          rule_id: ruleId,
+          joined_count: 0,
+          met_target_quality: false,
+        };
+        const revertedStatus =
+          previousStatus?.status && previousStatus.status !== 'running'
+            ? previousStatus.status
+            : 'failed';
+        return {
+          ...prev,
+          [ruleId]: {
+            ...base,
+            status: revertedStatus,
+            last_error: errMsg,
+          },
+        };
+      });
       await loadDiscoveryStatus(ruleId);
     } finally {
       if (mountedRef.current) setDiscoveringRuleId(null);
     }
-  }, [discoveringRuleId, loadDiscoveryStatus, addToast]);
+  }, [discoveringRuleId, loadDiscoveryStatus, loadState, addToast]);
 
   const watchProgressMap = useMemo(() => {
     const map = new Map<string, ContinueWatchingItem>();
@@ -868,11 +912,42 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
     return (targetId ? showGroups.find((g) => g.id === targetId) : null) || showGroups[0];
   }, [showGroups, selectedRuleFilter, selectedShowId]);
 
+  const activeRuleId = activeShow?.rule?.id || null;
+  const activeRuleDiscoveryStatus = activeRuleId ? discoveryStatuses[activeRuleId]?.status : undefined;
+
   useEffect(() => {
-    if (activeShow?.rule?.id) {
-      void loadDiscoveryStatus(activeShow.rule.id);
+    setShowDiscoveryLogs(false);
+    if (activeRuleId) {
+      void loadDiscoveryStatus(activeRuleId);
     }
-  }, [activeShow?.rule?.id, loadDiscoveryStatus]);
+  }, [activeRuleId, loadDiscoveryStatus]);
+
+  useEffect(() => {
+    if (!activeRuleId) {
+      prevDiscoveryStatusRef.current = { ruleId: null, status: undefined };
+      return;
+    }
+    const prev = prevDiscoveryStatusRef.current;
+    if (
+      prev.ruleId === activeRuleId &&
+      prev.status === 'running' &&
+      activeRuleDiscoveryStatus !== undefined &&
+      activeRuleDiscoveryStatus !== 'running'
+    ) {
+      void loadState();
+    }
+    prevDiscoveryStatusRef.current = { ruleId: activeRuleId, status: activeRuleDiscoveryStatus };
+  }, [activeRuleId, activeRuleDiscoveryStatus, loadState]);
+
+  useEffect(() => {
+    if (!activeRuleId || activeRuleDiscoveryStatus !== 'running') return;
+    const timer = setInterval(() => {
+      if (mountedRef.current) {
+        void loadDiscoveryStatus(activeRuleId);
+      }
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [activeRuleId, activeRuleDiscoveryStatus, loadDiscoveryStatus]);
 
   const isBannerVisibleInActiveGrid = useMemo(() => {
     if (!autoWatchedBanner || !activeShow) return false;
@@ -1919,19 +1994,30 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                         </div>
 
                         <div className="flex items-center gap-1.5 flex-wrap shrink-0">
-                          {activeRule && (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              disabled={discoveringRuleId === activeRule.id}
-                              onClick={() => void handleRunDiscovery(activeRule.id, activeShow.title)}
-                              className="h-8 px-2.5 text-xs gap-1.5 font-medium cursor-pointer"
-                              title="Query configured search bots and auto-join matching chats"
-                            >
-                              <Search className={`w-3.5 h-3.5 ${discoveringRuleId === activeRule.id ? 'animate-pulse' : ''}`} />
-                              <span>{discoveringRuleId === activeRule.id ? 'Discovering...' : 'Discover'}</span>
-                            </Button>
-                          )}
+                          {activeRule && (() => {
+                            const isThisDiscovering = discoveringRuleId === activeRule.id;
+                            const isOtherDiscovering = discoveringRuleId !== null && !isThisDiscovering;
+                            const otherRuleTitle = isOtherDiscovering
+                              ? rules.find((r) => r.id === discoveringRuleId)?.title || 'another show'
+                              : null;
+                            return (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={discoveringRuleId !== null}
+                                onClick={() => void handleRunDiscovery(activeRule.id, activeShow.title)}
+                                className="h-8 px-2.5 text-xs gap-1.5 font-medium cursor-pointer"
+                                title={
+                                  isOtherDiscovering
+                                    ? `Discovery is already running for ${otherRuleTitle}. Wait for it to finish.`
+                                    : 'Query configured search bots and auto-join matching chats'
+                                }
+                              >
+                                <Search className={`w-3.5 h-3.5 ${isThisDiscovering ? 'animate-pulse' : ''}`} />
+                                <span>{isThisDiscovering ? 'Discovering...' : 'Discover'}</span>
+                              </Button>
+                            );
+                          })()}
                           <Button
                             size="sm"
                             variant="default"
@@ -2154,7 +2240,7 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                             </div>
                             {showDiscoveryLogs && logs.length > 0 && (
                               <div className="max-h-24 overflow-y-auto rounded-lg border border-border/40 bg-background/60 p-2 space-y-1 text-[10px] font-mono text-muted-foreground">
-                                {logs.slice(0, 8).map((entry, idx) => (
+                                {logs.map((entry, idx) => (
                                   <div key={entry.id ?? idx} className="flex items-start gap-2">
                                     {entry.created_at ? (
                                       <span className="shrink-0 opacity-60">{formatTimeAgo(entry.created_at)}</span>

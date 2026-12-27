@@ -10,8 +10,16 @@ from types import SimpleNamespace
 from typing import Any, Dict, List
 
 from telethon.tl.functions.channels import JoinChannelRequest, LeaveChannelRequest
+from telethon.tl.functions.contacts import SearchRequest as ContactsSearchRequest
 from telethon.tl.functions.messages import CheckChatInviteRequest, ImportChatInviteRequest
-from telethon.tl.types import DocumentAttributeFilename, DocumentAttributeVideo
+from telethon.tl.types import (
+    Channel,
+    DocumentAttributeFilename,
+    DocumentAttributeVideo,
+    MessageEntityTextUrl,
+    MessageEntityUrl,
+    User,
+)
 
 from app.services.show_bot_discovery import (
     ShowBotDiscoveryService,
@@ -61,14 +69,20 @@ class FakeTelethonClient:
         chat_messages: Dict[str, List[SimpleNamespace]],
         invite_info: Dict[str, SimpleNamespace] | None = None,
         import_chats: Dict[str, SimpleNamespace] | None = None,
+        dialogs: List[SimpleNamespace] | None = None,
     ):
         self.bot_replies = bot_replies
         self.entities = entities
         self.chat_messages = chat_messages
         self.invite_info = invite_info or {}
         self.import_chats = import_chats or {}
+        self.dialogs = dialogs or []
         self.calls: List[tuple[str, Any]] = []
         self._next_msg_id = 1
+
+    async def iter_dialogs(self, limit: int = 200):
+        for dialog in self.dialogs[:limit]:
+            yield dialog
 
     async def get_entity(self, ref: Any) -> SimpleNamespace:
         key = str(ref)
@@ -348,3 +362,459 @@ def test_stale_rediscovery_triggers_after_5_days(tmp_path: Path):
     assert [r["rule_id"] for r in results] == ["stale_rule"]
     sent_texts = [arg[1] for name, arg in client.calls if name == "send_message"]
     assert sent_texts == ["Stale Show"]
+
+
+def _make_dialog(
+    chat_id: int,
+    name: str,
+    username: str | None = None,
+    *,
+    bot: bool = True,
+    deleted: bool = False,
+    blocked: bool = False,
+) -> SimpleNamespace:
+    entity = SimpleNamespace(
+        id=chat_id,
+        username=username,
+        first_name=name,
+        bot=bot,
+        deleted=deleted,
+        blocked=blocked,
+        scam=False,
+        fake=False,
+    )
+    return SimpleNamespace(id=chat_id, name=name, title=name, entity=entity, blocked=blocked)
+
+
+def test_auto_configure_search_bots_matches_name_and_username_case_insensitive(tmp_path: Path):
+    svc = ShowBotDiscoveryService(db_path=tmp_path / "test.db", delay_scale=0.0)
+    dialogs = [
+        _make_dialog(101, "Movie Search Bot", "movie_finder_bot"),
+        _make_dialog(102, "Quick Finder", "tvSEARCH_bot"),
+        _make_dialog(103, "Deleted Search Bot", "del_search_bot", deleted=True),
+        _make_dialog(104, "Blocked Bot", "blocked_search_bot", blocked=True),
+        _make_dialog(105, "Search Channel", "search_chan", bot=False),
+        _make_dialog(106, "Weather Bot", "weather_bot"),
+    ]
+    client = FakeTelethonClient(bot_replies={}, entities={}, chat_messages={}, dialogs=dialogs)
+
+    async def _run():
+        bots = await svc.list_bot_dialogs(client)
+        cfg = await svc.auto_configure_search_bots(client, user_id="default")
+        return bots, cfg
+
+    bots, cfg = asyncio.run(_run())
+    assert [b["id"] for b in bots] == ["101", "102", "106"]
+    assert {b["id"]: b["is_search_bot"] for b in bots} == {
+        "101": True,
+        "102": True,
+        "106": False,
+    }
+    assert cfg["bot_ids"] == ["101", "102"]
+    assert cfg["bots_configured"] is False
+
+
+def test_auto_configure_respects_manual_config_and_explicit_empty(tmp_path: Path):
+    svc = ShowBotDiscoveryService(db_path=tmp_path / "test.db", delay_scale=0.0)
+    dialogs = [
+        _make_dialog(201, "Auto Search Bot", "auto_search_bot"),
+    ]
+    client = FakeTelethonClient(bot_replies={}, entities={}, chat_messages={}, dialogs=dialogs)
+
+    async def _run():
+        await svc.update_config(user_id="u_manual", bot_ids=["manual_bot"])
+        cfg_manual = await svc.auto_configure_search_bots(client, user_id="u_manual")
+
+        await svc.update_config(user_id="u_empty", bot_ids=[])
+        cfg_empty = await svc.auto_configure_search_bots(client, user_id="u_empty")
+        disc_empty = await svc.discover_for_rule(
+            {"id": "r_empty", "title": "Severance", "aliases": []},
+            client,
+            user_id="u_empty",
+            reply_wait_secs=0.01,
+        )
+        return cfg_manual, cfg_empty, disc_empty
+
+    cfg_manual, cfg_empty, disc_empty = asyncio.run(_run())
+    assert cfg_manual["bot_ids"] == ["manual_bot"]
+    assert cfg_manual["bots_configured"] is True
+
+    assert cfg_empty["bot_ids"] == []
+    assert cfg_empty["bots_configured"] is True
+    assert disc_empty["status"] == "skipped"
+    assert "manual" in (disc_empty["last_error"] or "").lower()
+
+
+def test_discover_for_rule_auto_configures_on_fresh_setup(tmp_path: Path):
+    svc = ShowBotDiscoveryService(db_path=tmp_path / "test.db", delay_scale=0.0)
+    rule = {"id": "r_auto", "title": "Severance", "aliases": [], "preferred_quality": 1080}
+
+    dialogs = [
+        _make_dialog(301, "QuickSearchBot", "quick_search_bot"),
+        _make_dialog(302, "Random Bot", "random_helper_bot"),
+    ]
+    client = FakeTelethonClient(
+        bot_replies={
+            "quick_search_bot": [_make_bot_reply(10, "t.me/FoundShowPub")],
+        },
+        entities={
+            "301": SimpleNamespace(id=301, username="quick_search_bot", bot=True),
+            "foundshowpub": SimpleNamespace(id=401, username="foundshowpub", title="Found Show Pub"),
+        },
+        chat_messages={
+            "foundshowpub": [_make_video_msg(1, "Severance.S02E01.1080p.WEB-DL.mkv", resolution_h=1080)],
+        },
+        dialogs=dialogs,
+    )
+
+    async def _run():
+        res = await svc.discover_for_rule(rule, client, user_id="default", reply_wait_secs=0.01)
+        cfg = await svc.get_config(user_id="default")
+        return res, cfg
+
+    res, cfg = asyncio.run(_run())
+    assert cfg["bot_ids"] == ["301"]
+    assert cfg["bots_configured"] is False
+    assert res["status"] == "completed"
+    assert res["joined_count"] == 1
+    assert any(log["action"] == "auto_configured_bots" for log in res["logs"])
+
+
+def test_discover_for_rule_graceful_when_no_search_bots_match(tmp_path: Path):
+    svc = ShowBotDiscoveryService(db_path=tmp_path / "test.db", delay_scale=0.0)
+    rule = {"id": "r_none", "title": "Severance", "aliases": []}
+    client = FakeTelethonClient(
+        bot_replies={},
+        entities={},
+        chat_messages={},
+        dialogs=[_make_dialog(401, "Weather Bot", "weather_bot")],
+    )
+
+    res = asyncio.run(svc.discover_for_rule(rule, client, user_id="default", reply_wait_secs=0.01))
+    assert res["status"] == "skipped"
+    assert "no matching 'search' bots" in (res["last_error"] or "").lower()
+
+
+def test_extract_tme_candidates_entities_text_url_and_url():
+    text = "Click here for episodes or check t.me/DirectEntityChan"
+    entities = [
+        MessageEntityTextUrl(offset=6, length=4, url="https://t.me/HiddenShowChan"),
+        MessageEntityTextUrl(offset=15, length=8, url="https://t.me/+HiddenPrivHash"),
+        MessageEntityUrl(offset=33, length=21),
+    ]
+    cands = extract_tme_candidates(text, entities=entities, source_bot="entity_bot")
+    pairs = [(c.kind, c.value) for c in cands]
+
+    assert ("public_username", "hiddenshowchan") in pairs
+    assert ("private_invite", "HiddenPrivHash") in pairs
+    assert ("public_username", "directentitychan") in pairs
+
+
+def test_filters_self_bot_and_non_channel_entities(tmp_path: Path):
+    svc = ShowBotDiscoveryService(db_path=tmp_path / "test.db", delay_scale=0.0)
+    rule = {"id": "r_self", "title": "The Office", "aliases": [], "preferred_quality": 1080}
+
+    async def _run():
+        await svc.update_config(user_id="default", bot_ids=["7106415730"])
+        client = FakeTelethonClient(
+            bot_replies={
+                "CinemaHubLKBot": [
+                    _make_bot_reply(
+                        10,
+                        "https://t.me/CinemaHubLKBot https://t.me/SomeUserAcct https://t.me/ValidShowChan",
+                    )
+                ],
+            },
+            entities={
+                "7106415730": SimpleNamespace(id=7106415730, username="CinemaHubLKBot", bot=True),
+                "cinemahublkbot": SimpleNamespace(id=7106415730, username="CinemaHubLKBot", bot=True),
+                "someuseracct": SimpleNamespace(id=888, username="SomeUserAcct", first_name="Alice", bot=False),
+                "validshowchan": SimpleNamespace(
+                    id=999,
+                    username="ValidShowChan",
+                    title="Valid Show Chan",
+                    broadcast=True,
+                    megagroup=False,
+                    bot=False,
+                ),
+            },
+            chat_messages={
+                "ValidShowChan": [_make_video_msg(1, "The.Office.S01E01.1080p.mkv", resolution_h=1080)],
+            },
+        )
+        res = await svc.discover_for_rule(rule, client, reply_wait_secs=0.01)
+        return res, client
+
+    res, client = asyncio.run(_run())
+    joined = [arg for name, arg in client.calls if name == "JoinChannelRequest"]
+    assert joined == ["ValidShowChan"]
+    assert any(log["action"] == "skipped_not_channel" and "someuseracct" in log["candidate"].lower() for log in res["logs"])
+    assert not any("cinemahublkbot" in (log["candidate"] or "").lower() for log in res["logs"])
+
+
+def test_skipped_run_does_not_stamp_last_discovered_at(tmp_path: Path):
+    svc = ShowBotDiscoveryService(db_path=tmp_path / "test.db", delay_scale=0.0)
+    rule = {"id": "r_skip_ts", "title": "Severance", "aliases": []}
+
+    async def _run():
+        # client is None
+        res1 = await svc.discover_for_rule(rule, client=None, user_id="default")
+        # empty bot_ids
+        await svc.update_config(user_id="default", bot_ids=[])
+        client = FakeTelethonClient(bot_replies={}, entities={}, chat_messages={})
+        res2 = await svc.discover_for_rule(rule, client=client, user_id="default", reply_wait_secs=0.01)
+        undisc = await svc.get_undiscovered_rules([rule], user_id="default")
+        return res1, res2, undisc
+
+    res1, res2, undisc = asyncio.run(_run())
+    assert res1["status"] == "skipped"
+    assert res1["last_discovered_at"] == 0.0
+    assert res2["status"] == "skipped"
+    assert res2["last_discovered_at"] == 0.0
+    assert [r["id"] for r in undisc] == ["r_skip_ts"]
+
+
+def test_collect_bot_replies_waits_past_placeholder_for_final_message(tmp_path: Path):
+    svc = ShowBotDiscoveryService(db_path=tmp_path / "test.db", delay_scale=0.0)
+
+    class PlaceholderThenResultClient:
+        def __init__(self):
+            self.poll_count = 0
+
+        async def iter_messages(self, peer: Any, limit: int = 15, min_id: int = 0):
+            self.poll_count += 1
+            if self.poll_count <= 2:
+                yield _make_bot_reply(2, "Searching... please wait")
+            else:
+                yield _make_bot_reply(2, "Found: https://t.me/RealResultChan")
+
+    client = PlaceholderThenResultClient()
+    replies = asyncio.run(
+        svc._collect_bot_replies(
+            client,
+            SimpleNamespace(username="slow_bot"),
+            sent_msg_id=1,
+            wait_secs=0.25,
+            poll_interval=0.02,
+        )
+    )
+    assert client.poll_count >= 3
+    assert any("RealResultChan" in (r.raw_text or "") for r in replies)
+
+
+def test_learns_and_persists_command_hint_for_bot(tmp_path: Path):
+    svc = ShowBotDiscoveryService(db_path=tmp_path / "test.db", delay_scale=0.0)
+    rule = {"id": "r_cmd", "title": "Severance", "aliases": [], "preferred_quality": 1080}
+
+    class CommandHintClient(FakeTelethonClient):
+        async def send_message(self, peer: Any, text: str) -> SimpleNamespace:
+            self.calls.append(("send_message", (getattr(peer, "username", str(peer)), text)))
+            mid = self._next_msg_id
+            self._next_msg_id += 1
+            if text.startswith("/search "):
+                self.bot_replies["cmd_bot"] = [_make_bot_reply(mid + 1, "https://t.me/CmdFoundChan")]
+            else:
+                self.bot_replies["cmd_bot"] = [_make_bot_reply(mid + 1, "Usage: please send /search <movie or series name>")]
+            return SimpleNamespace(id=mid, out=True, message=text)
+
+    async def _run():
+        await svc.update_config(user_id="default", bot_ids=["cmd_bot"])
+        client = CommandHintClient(
+            bot_replies={},
+            entities={
+                "cmd_bot": SimpleNamespace(id=50, username="cmd_bot", bot=True),
+                "cmdfoundchan": SimpleNamespace(id=51, username="cmdfoundchan", title="Cmd Found Chan", broadcast=True),
+            },
+            chat_messages={
+                "cmdfoundchan": [_make_video_msg(1, "Severance.S02E01.1080p.mkv", resolution_h=1080)],
+            },
+        )
+        res1 = await svc.discover_for_rule(rule, client, reply_wait_secs=0.01)
+        learned = await svc.get_bot_search_method("default", "cmd_bot")
+
+        # Second run should immediately use the learned /search command without plain probe.
+        client.calls.clear()
+        rule2 = {"id": "r_cmd2", "title": "Fallout", "aliases": [], "preferred_quality": 1080}
+        await svc.discover_for_rule(rule2, client, reply_wait_secs=0.01)
+        sent_second = [arg[1] for name, arg in client.calls if name == "send_message"]
+        return res1, learned, sent_second
+
+    res1, learned, sent_second = asyncio.run(_run())
+    assert learned == "cmd:/search"
+    assert res1["joined_count"] == 1
+    assert any(log["action"] == "bot_method_learned" for log in res1["logs"])
+    assert sent_second == ["/search Fallout"]
+
+
+def test_direct_file_reply_and_inline_query_fallback(tmp_path: Path):
+    svc = ShowBotDiscoveryService(db_path=tmp_path / "test.db", delay_scale=0.0)
+
+    # 1. Direct matching file reply inside bot chat
+    rule_direct = {"id": "r_direct", "title": "Severance", "aliases": [], "preferred_quality": 1080}
+    client_direct = FakeTelethonClient(
+        bot_replies={
+            "file_bot": [_make_video_msg(10, "Severance.S02E01.1080p.WEB-DL.mkv", resolution_h=1080)],
+        },
+        entities={"file_bot": SimpleNamespace(id=60, username="file_bot", bot=True)},
+        chat_messages={},
+    )
+
+    # 2. Inline query fallback when plain reply yields no links/files
+    class InlineFallbackClient(FakeTelethonClient):
+        async def inline_query(self, peer: Any, query: str):
+            self.calls.append(("inline_query", (getattr(peer, "username", str(peer)), query)))
+            return [
+                SimpleNamespace(
+                    title="Severance HD",
+                    description="https://t.me/InlineFoundChan",
+                    url=None,
+                    message=None,
+                    buttons=None,
+                    document=None,
+                    video=None,
+                )
+            ]
+
+    rule_inline = {"id": "r_inline", "title": "Severance", "aliases": [], "preferred_quality": 1080}
+    client_inline = InlineFallbackClient(
+        bot_replies={"inline_bot": []},
+        entities={
+            "inline_bot": SimpleNamespace(id=61, username="inline_bot", bot=True, inline_placeholder="Search..."),
+            "inlinefoundchan": SimpleNamespace(id=62, username="inlinefoundchan", title="Inline Found Chan", broadcast=True),
+        },
+        chat_messages={
+            "inlinefoundchan": [_make_video_msg(1, "Severance.S02E02.1080p.mkv", resolution_h=1080)],
+        },
+    )
+
+    async def _run():
+        await svc.update_config(user_id="u_direct", bot_ids=["file_bot"])
+        res_direct = await svc.discover_for_rule(rule_direct, client_direct, user_id="u_direct", reply_wait_secs=0.01)
+
+        await svc.update_config(user_id="u_inline", bot_ids=["inline_bot"])
+        res_inline = await svc.discover_for_rule(rule_inline, client_inline, user_id="u_inline", reply_wait_secs=0.01)
+        inline_method = await svc.get_bot_search_method("u_inline", "inline_bot")
+        return res_direct, res_inline, inline_method
+
+    res_direct, res_inline, inline_method = asyncio.run(_run())
+    assert any(log["action"] == "direct_file_hit" for log in res_direct["logs"])
+    assert not any(log["action"] == "bot_no_links" for log in res_direct["logs"])
+    assert res_direct["best_resolution"] == 1080
+    assert res_direct["met_target_quality"] is True
+
+    assert inline_method == "inline"
+    assert res_inline["joined_count"] == 1
+    assert any(name == "inline_query" for name, _ in client_inline.calls)
+
+
+def test_chat_name_reply_resolved_via_global_search(tmp_path: Path):
+    svc = ShowBotDiscoveryService(db_path=tmp_path / "test.db", delay_scale=0.0)
+    rule = {"id": "r_name", "title": "Severance", "aliases": [], "preferred_quality": 1080}
+
+    class GlobalSearchClient(FakeTelethonClient):
+        async def __call__(self, request: Any) -> Any:
+            if isinstance(request, ContactsSearchRequest):
+                self.calls.append(("ContactsSearchRequest", request.q))
+                if "severance" in request.q.lower():
+                    return SimpleNamespace(
+                        chats=[
+                            SimpleNamespace(id=701, username="some_bot", first_name="Severance Bot", bot=True),
+                            SimpleNamespace(
+                                id=702,
+                                username="severance_hd_hub",
+                                title="Severance HD Hub",
+                                broadcast=True,
+                                megagroup=False,
+                                bot=False,
+                            ),
+                        ]
+                    )
+                return SimpleNamespace(chats=[])
+            return await super().__call__(request)
+
+    async def _run():
+        await svc.update_config(user_id="default", bot_ids=["name_bot"])
+        client = GlobalSearchClient(
+            bot_replies={
+                "name_bot": [
+                    _make_bot_reply(
+                        10,
+                        "Join\nNext\nPage 1/2\nChannel: Severance HD Hub",
+                    )
+                ],
+            },
+            entities={"name_bot": SimpleNamespace(id=70, username="name_bot", bot=True)},
+            chat_messages={
+                "severance_hd_hub": [_make_video_msg(1, "Severance.S02E03.1080p.WEB-DL.mkv", resolution_h=1080)],
+            },
+        )
+        res = await svc.discover_for_rule(rule, client, reply_wait_secs=0.01)
+        return res, client
+
+    res, client = asyncio.run(_run())
+    search_queries = [arg for name, arg in client.calls if name == "ContactsSearchRequest"]
+    joined = [arg for name, arg in client.calls if name == "JoinChannelRequest"]
+    assert search_queries == ["Severance HD Hub"]
+    assert joined == ["severance_hd_hub"]
+    assert res["joined_count"] == 1
+    assert res["best_resolution"] == 1080
+    assert any(log["action"] == "bot_chat_names_extracted" for log in res["logs"])
+
+
+def test_infer_bot_search_method_from_history_cmd_find(tmp_path: Path):
+    svc = ShowBotDiscoveryService(db_path=tmp_path / "test.db", delay_scale=0.0)
+    rule = {"id": "r_hist", "title": "Severance", "aliases": [], "preferred_quality": 1080}
+
+    class HistoryBotClient(FakeTelethonClient):
+        def __init__(self, *args, history: List[SimpleNamespace], **kwargs):
+            super().__init__(*args, **kwargs)
+            self.history = history
+            self.history_calls = 0
+
+        async def get_messages(self, peer: Any, limit: int = 30):
+            self.history_calls += 1
+            return self.history[:limit]
+
+        async def send_message(self, peer: Any, text: str) -> SimpleNamespace:
+            self.calls.append(("send_message", (getattr(peer, "username", str(peer)), text)))
+            mid = self._next_msg_id
+            self._next_msg_id += 1
+            if text.startswith("/find "):
+                self.bot_replies["hist_bot"] = [_make_bot_reply(mid + 1, "https://t.me/HistFoundChan")]
+            else:
+                self.bot_replies["hist_bot"] = []
+            return SimpleNamespace(id=mid, out=True, message=text)
+
+    history = [
+        SimpleNamespace(id=1, out=True, raw_text="/start", message="/start", buttons=None),
+        SimpleNamespace(id=2, out=True, raw_text="/help", message="/help", buttons=None),
+        SimpleNamespace(id=3, out=True, raw_text="/find Avatar", message="/find Avatar", buttons=None),
+        SimpleNamespace(id=4, out=False, raw_text="Found https://t.me/AvatarChan", message="Found https://t.me/AvatarChan", buttons=None),
+        SimpleNamespace(id=5, out=True, raw_text="/find Inception", message="/find Inception", buttons=None),
+        SimpleNamespace(id=6, out=False, raw_text="Found https://t.me/InceptionChan", message="Found https://t.me/InceptionChan", buttons=None),
+    ]
+
+    async def _run():
+        await svc.update_config(user_id="default", bot_ids=["hist_bot"])
+        client = HistoryBotClient(
+            bot_replies={},
+            entities={
+                "hist_bot": SimpleNamespace(id=80, username="hist_bot", bot=True),
+                "histfoundchan": SimpleNamespace(id=81, username="histfoundchan", title="Hist Found Chan", broadcast=True),
+            },
+            chat_messages={
+                "histfoundchan": [_make_video_msg(1, "Severance.S02E01.1080p.WEB-DL.mkv", resolution_h=1080)],
+            },
+            history=history,
+        )
+        res = await svc.discover_for_rule(rule, client, reply_wait_secs=0.01)
+        learned = await svc.get_bot_search_method("default", "hist_bot")
+        return res, client, learned
+
+    res, client, learned = asyncio.run(_run())
+    sent_texts = [arg[1] for name, arg in client.calls if name == "send_message"]
+    assert learned == "cmd:/find"
+    assert sent_texts == ["/find Severance"]
+    assert client.history_calls == 1
+    assert res["joined_count"] == 1
+    assert any(log["action"] == "bot_method_inferred" for log in res["logs"])

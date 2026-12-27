@@ -15,6 +15,7 @@ import socket
 import signal
 import logging
 import logging.handlers
+import shutil
 import uvicorn
 import argparse
 import threading
@@ -391,7 +392,39 @@ def release_pid_lock():
         pass
 
 
+_BROWSER_STRIP_ENV_KEYS = ("LD_PRELOAD", "GTK_PATH", "GTK2_RC_FILES", "GIO_MODULE_DIR")
+
+
+def _clean_browser_env() -> dict[str, str]:
+    """Strip in-process loader/GTK overrides so child browsers don't crash on startup."""
+    env = dict(os.environ)
+    for key in _BROWSER_STRIP_ENV_KEYS:
+        env.pop(key, None)
+    return env
+
+
 def open_dashboard_browser(url: str) -> bool:
+    if sys.platform != "win32":
+        try:
+            from app.services.tray_service import _open_url_nonblocking
+
+            _open_url_nonblocking(url)
+            return True
+        except Exception as e:
+            logger.debug(f"tray_service browser launcher unavailable for {url}: {e}")
+        xdg_open = shutil.which("xdg-open")
+        if xdg_open:
+            try:
+                subprocess.Popen(
+                    [xdg_open, url],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    env=_clean_browser_env(),
+                    start_new_session=True,
+                )
+                return True
+            except Exception as e:
+                logger.debug(f"xdg-open browser launch failed for {url}: {e}")
     try:
         return bool(webbrowser.open(url, new=2))
     except Exception as e:
