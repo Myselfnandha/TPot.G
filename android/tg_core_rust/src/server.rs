@@ -207,7 +207,7 @@ pub fn build_app_state(
             return Err(e);
         }
     };
-    let pacer = Arc::new(AntiBanPacer::new(16.0, 48.0, 24.0));
+    let pacer = Arc::new(AntiBanPacer::new(24.0, 48.0, 32.0));
     let telemetry = Arc::new(TelemetryStore::new());
     let stream_engine = Arc::new(StreamEngine::new_with_telemetry(
         Arc::clone(&ram_cache),

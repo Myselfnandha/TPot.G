@@ -117,6 +117,19 @@ fn compute_adaptive_bulk_timeout_secs(state: Option<DcRttState>) -> u64 {
     }
 }
 
+fn compute_adaptive_express_timeout_secs(state: Option<DcRttState>) -> u64 {
+    const BASE_SECS: u64 = 10;
+    const MAX_SECS: u64 = 15;
+    const MULT: f64 = 4.0;
+    match state {
+        Some(s) if s.completed >= 2 && s.ewma_rtt_ms > 0.0 => ((s.ewma_rtt_ms / 1000.0) * MULT)
+            .ceil()
+            .clamp(BASE_SECS as f64, MAX_SECS as f64)
+            as u64,
+        _ => BASE_SECS,
+    }
+}
+
 const MAX_FETCH_ATTEMPTS: usize = 3;
 const LOOKAHEAD_PAGES: usize = 4;
 const MAX_CANCELLED_WAIT_RETRIES: usize = 3;
@@ -126,7 +139,6 @@ const DC_DISCONNECT_COOLDOWN: std::time::Duration = std::time::Duration::from_se
 const BULK_MAX_COOLDOWN_SLEEP: std::time::Duration = std::time::Duration::from_secs(6);
 const EXPRESS_PAGE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(18);
 const BULK_PAGE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(28);
-const EXPRESS_RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
 const MTPROTO_RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 async fn wait_for_prefetch_gen_change(rx: &mut watch::Receiver<u64>, expected_gen: u64) {
@@ -364,6 +376,11 @@ impl StreamEngine {
     fn adaptive_bulk_rpc_timeout(&self, dc_id: i32) -> std::time::Duration {
         let state = self.dc_rtt.lock().ok().and_then(|m| m.get(&dc_id).copied());
         std::time::Duration::from_secs(compute_adaptive_bulk_timeout_secs(state))
+    }
+
+    fn adaptive_express_rpc_timeout(&self, dc_id: i32) -> std::time::Duration {
+        let state = self.dc_rtt.lock().ok().and_then(|m| m.get(&dc_id).copied());
+        std::time::Duration::from_secs(compute_adaptive_express_timeout_secs(state))
     }
 
     fn record_dc_rtt(&self, dc_id: i32, elapsed_ms: u64) {
@@ -916,7 +933,7 @@ impl StreamEngine {
                 BULK_PAGE_DEADLINE
             };
         let per_rpc_timeout = if is_express {
-            EXPRESS_RPC_TIMEOUT
+            self.adaptive_express_rpc_timeout(current_meta.dc_id)
         } else {
             self.adaptive_bulk_rpc_timeout(current_meta.dc_id)
         };
@@ -1979,6 +1996,18 @@ mod tests {
         // Outlier spike clamped to (4000 * 3.0).max(5000) = 12000 -> EWMA 6000 -> ceil(27) clamped to 24
         s.record_rtt(120_000);
         assert_eq!(compute_adaptive_bulk_timeout_secs(Some(s)), 24);
+    }
+
+    #[test]
+    fn test_adaptive_express_timeout_matches_desktop_bounds() {
+        assert_eq!(compute_adaptive_express_timeout_secs(None), 10);
+        let mut s = DcRttState::default();
+        s.record_rtt(3_000);
+        assert_eq!(compute_adaptive_express_timeout_secs(Some(s)), 10);
+        s.record_rtt(3_000);
+        assert_eq!(compute_adaptive_express_timeout_secs(Some(s)), 12);
+        s.record_rtt(10_000);
+        assert_eq!(compute_adaptive_express_timeout_secs(Some(s)), 15);
     }
 
     #[tokio::test]
