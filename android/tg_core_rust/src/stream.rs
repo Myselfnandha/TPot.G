@@ -78,6 +78,43 @@ pub struct StreamEngine {
     prefetch_gen_tx: watch::Sender<u64>,
     prefetch_target: std::sync::Mutex<Option<(i64, i32, i64)>>,
     slot_rr: AtomicUsize,
+    dc_rtt: std::sync::Mutex<HashMap<i32, DcRttState>>,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct DcRttState {
+    completed: u64,
+    ewma_rtt_ms: f64,
+}
+
+impl DcRttState {
+    fn record_rtt(&mut self, elapsed_ms: u64) {
+        let sample = if self.completed >= 3 && self.ewma_rtt_ms > 0.0 {
+            (elapsed_ms as f64).min((self.ewma_rtt_ms * 3.0).max(5_000.0))
+        } else {
+            elapsed_ms as f64
+        };
+        if self.completed == 0 {
+            self.ewma_rtt_ms = sample;
+        } else {
+            const ALPHA: f64 = 0.25;
+            self.ewma_rtt_ms = ALPHA * sample + (1.0 - ALPHA) * self.ewma_rtt_ms;
+        }
+        self.completed += 1;
+    }
+}
+
+fn compute_adaptive_bulk_timeout_secs(state: Option<DcRttState>) -> u64 {
+    const BASE_SECS: u64 = 12;
+    const MAX_SECS: u64 = 24;
+    const MULT: f64 = 4.5;
+    match state {
+        Some(s) if s.completed >= 2 && s.ewma_rtt_ms > 0.0 => ((s.ewma_rtt_ms / 1000.0) * MULT)
+            .ceil()
+            .clamp(BASE_SECS as f64, MAX_SECS as f64)
+            as u64,
+        _ => BASE_SECS,
+    }
 }
 
 const MAX_FETCH_ATTEMPTS: usize = 3;
@@ -88,9 +125,8 @@ const MAX_FILE_MIGRATE_REDIRECTS: usize = 2;
 const DC_DISCONNECT_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(5);
 const BULK_MAX_COOLDOWN_SLEEP: std::time::Duration = std::time::Duration::from_secs(6);
 const EXPRESS_PAGE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(18);
-const BULK_PAGE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(24);
+const BULK_PAGE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(28);
 const EXPRESS_RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
-const BULK_RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const MTPROTO_RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 async fn wait_for_prefetch_gen_change(rx: &mut watch::Receiver<u64>, expected_gen: u64) {
@@ -321,6 +357,18 @@ impl StreamEngine {
             prefetch_gen_tx,
             prefetch_target: std::sync::Mutex::new(None),
             slot_rr: AtomicUsize::new(0),
+            dc_rtt: std::sync::Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn adaptive_bulk_rpc_timeout(&self, dc_id: i32) -> std::time::Duration {
+        let state = self.dc_rtt.lock().ok().and_then(|m| m.get(&dc_id).copied());
+        std::time::Duration::from_secs(compute_adaptive_bulk_timeout_secs(state))
+    }
+
+    fn record_dc_rtt(&self, dc_id: i32, elapsed_ms: u64) {
+        if let Ok(mut map) = self.dc_rtt.lock() {
+            map.entry(dc_id).or_default().record_rtt(elapsed_ms);
         }
     }
 
@@ -870,7 +918,7 @@ impl StreamEngine {
         let per_rpc_timeout = if is_express {
             EXPRESS_RPC_TIMEOUT
         } else {
-            BULK_RPC_TIMEOUT
+            self.adaptive_bulk_rpc_timeout(current_meta.dc_id)
         };
 
         for attempt in 0..total_attempts {
@@ -1050,6 +1098,7 @@ impl StreamEngine {
                 match res {
                     Ok(Ok(tl::enums::upload::File::File(f))) => {
                         let lat_ms = wire_start.elapsed().as_millis() as u64;
+                        self.record_dc_rtt(current_meta.dc_id, lat_ms);
                         self.telemetry.record_chunk_success(
                             current_meta.dc_id,
                             f.bytes.len(),
@@ -1916,6 +1965,20 @@ mod tests {
         assert!(EXPRESS_PAGE_DEADLINE < std::time::Duration::from_secs(30));
         assert!(BULK_PAGE_DEADLINE < std::time::Duration::from_secs(30));
         assert!(BULK_MAX_COOLDOWN_SLEEP <= std::time::Duration::from_secs(8));
+    }
+
+    #[test]
+    fn test_adaptive_bulk_timeout_matches_ewma_bounds() {
+        assert_eq!(compute_adaptive_bulk_timeout_secs(None), 12);
+        let mut s = DcRttState::default();
+        s.record_rtt(4_000);
+        assert_eq!(compute_adaptive_bulk_timeout_secs(Some(s)), 12);
+        s.record_rtt(4_000);
+        assert_eq!(compute_adaptive_bulk_timeout_secs(Some(s)), 18);
+        s.record_rtt(4_000);
+        // Outlier spike clamped to (4000 * 3.0).max(5000) = 12000 -> EWMA 6000 -> ceil(27) clamped to 24
+        s.record_rtt(120_000);
+        assert_eq!(compute_adaptive_bulk_timeout_secs(Some(s)), 24);
     }
 
     #[tokio::test]

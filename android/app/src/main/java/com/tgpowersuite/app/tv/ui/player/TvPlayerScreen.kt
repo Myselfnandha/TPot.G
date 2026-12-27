@@ -137,6 +137,7 @@ import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
@@ -2401,6 +2402,7 @@ private fun buildSanitizedPlaybackMeta(
     }
 }
 
+@OptIn(UnstableApi::class)
 private fun formatPlaybackError(error: PlaybackException): String {
     return when (error.errorCode) {
         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
@@ -2415,10 +2417,65 @@ private fun formatPlaybackError(error: PlaybackException): String {
         PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
         PlaybackException.ERROR_CODE_DECODING_FAILED,
         PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
-        PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES ->
-            "This device cannot decode the video format. Try opening in VLC."
+        PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES -> {
+            val format = (error as? ExoPlaybackException)?.rendererFormat
+            formatDecoderErrorMessage(
+                mimeType = format?.sampleMimeType,
+                codecs = format?.codecs,
+                width = format?.width ?: 0,
+                height = format?.height ?: 0,
+            )
+        }
         else -> error.localizedMessage?.takeIf { it.isNotBlank() }
             ?: "Playback failed (${error.errorCodeName})"
+    }
+}
+
+internal fun formatDecoderErrorMessage(
+    mimeType: String?,
+    codecs: String?,
+    width: Int,
+    height: Int,
+): String {
+    val normalizedMime = mimeType?.trim()?.lowercase(Locale.ROOT)
+    val normalizedCodecs = codecs?.trim()?.lowercase(Locale.ROOT)
+    val videoLabel = when (normalizedMime) {
+        "video/hevc" -> {
+            if (normalizedCodecs != null &&
+                (normalizedCodecs.startsWith("hvc1.2.") || normalizedCodecs.startsWith("hev1.2."))
+            ) {
+                "10-bit HEVC Main 10"
+            } else {
+                "HEVC"
+            }
+        }
+        "video/av01" -> "AV1"
+        "video/x-vnd.on2.vp9" -> "VP9"
+        "video/avc" -> "H.264"
+        else -> null
+    }
+    val audioLabel = when (normalizedMime) {
+        "audio/vnd.dts",
+        "audio/vnd.dts.hd",
+        "audio/vnd.dts.uhd" -> "DTS"
+        "audio/true-hd" -> "TrueHD"
+        "audio/eac3",
+        "audio/eac3-joc" -> "E-AC-3"
+        "audio/ac3" -> "AC-3"
+        else -> null
+    }
+    val label = when {
+        videoLabel != null && width > 0 && height > 0 -> "$videoLabel (${width}×${height})"
+        videoLabel != null -> videoLabel
+        else -> audioLabel
+    }
+    if (label != null) {
+        return "$label is not supported by this device's decoder. Try opening in VLC."
+    }
+    return if (normalizedMime?.startsWith("audio/") == true) {
+        "This device cannot decode the audio format. Try opening in VLC."
+    } else {
+        "This device cannot decode the video format. Try opening in VLC."
     }
 }
 

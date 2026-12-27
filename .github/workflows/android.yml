@@ -329,7 +329,7 @@ jobs:
           set -euo pipefail
           test -s "release-artifacts/TPot.G-${VER}-android-phone-universal.apk"
           test -s "release-artifacts/TPot.G-${VER}-android-tv-universal.apk"
-          (cd release-artifacts && sha256sum TPot.G-*-android-*.apk > SHA256SUMS-android.txt)
+          (cd release-artifacts && sha256sum TPot.G-*-android-*.apk > SHA256SUMS-android.txt && cp SHA256SUMS-android.txt SHA256SUMS.txt)
           cat release-artifacts/SHA256SUMS-android.txt
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v2
@@ -365,4 +365,5 @@ jobs:
             "release-artifacts/TPot.G-${VER}-android-phone-universal.apk" \
             "release-artifacts/TPot.G-${VER}-android-tv-universal.apk" \
             "release-artifacts/SHA256SUMS-android.txt" \
+            "release-artifacts/SHA256SUMS.txt" \
             --clobber
