@@ -30,10 +30,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
-import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 data class ActiveTransferItem(
@@ -62,6 +63,7 @@ data class StreamingServiceState(
 class StreamingForegroundService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val transferSemaphore = Semaphore(MAX_CONCURRENT_TRANSFERS)
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val transferItems = ConcurrentHashMap<String, ActiveTransferItem>()
 
@@ -165,7 +167,10 @@ class StreamingForegroundService : Service() {
         mimeType: String,
         sizeBytes: Long,
     ) {
-        val jobKey = "dl_${chatId}_${messageId}_${UUID.randomUUID()}"
+        val jobKey = downloadJobKey(chatId, messageId)
+        if (activeJobs[jobKey]?.isActive == true) {
+            return
+        }
         transferItems[jobKey] = ActiveTransferItem(
             id = jobKey,
             kind = LocalDbHelper.KIND_DOWNLOAD,
@@ -180,34 +185,36 @@ class StreamingForegroundService : Service() {
         val job = serviceScope.launch {
             val app = TgPowerApp.instance
             try {
-                val api = app.ensureCoreReady().getOrThrow()
-                val streamInfo = api.getStreamUrl(chatId, messageId, filename)
-                val totalExpected = if (sizeBytes > 0L) sizeBytes else streamInfo.sizeBytes
-                MediaDownloadManager.downloadToDownloads(
-                    context = app,
-                    db = app.localDb,
-                    streamUrl = streamInfo.url,
-                    chatId = chatId,
-                    messageId = messageId,
-                    filename = filename,
-                    mimeType = streamInfo.mimeType.ifBlank { mimeType },
-                    expectedSizeBytes = totalExpected,
-                ) { progress ->
-                    transferItems[jobKey] = ActiveTransferItem(
-                        id = jobKey,
-                        kind = LocalDbHelper.KIND_DOWNLOAD,
+                transferSemaphore.withPermit {
+                    val api = app.ensureCoreReady().getOrThrow()
+                    val streamInfo = api.getStreamUrl(chatId, messageId, filename)
+                    val totalExpected = if (sizeBytes > 0L) sizeBytes else streamInfo.sizeBytes
+                    MediaDownloadManager.downloadToDownloads(
+                        context = app,
+                        db = app.localDb,
+                        streamUrl = streamInfo.url,
+                        chatId = chatId,
+                        messageId = messageId,
                         filename = filename,
-                        progressBytes = progress.bytesDownloaded,
-                        totalBytes = progress.totalBytes,
-                        speedBps = progress.speedBps,
+                        mimeType = streamInfo.mimeType.ifBlank { mimeType },
+                        expectedSizeBytes = totalExpected,
+                    ) { progress ->
+                        transferItems[jobKey] = ActiveTransferItem(
+                            id = jobKey,
+                            kind = LocalDbHelper.KIND_DOWNLOAD,
+                            filename = filename,
+                            progressBytes = progress.bytesDownloaded,
+                            totalBytes = progress.totalBytes,
+                            speedBps = progress.speedBps,
+                        )
+                        publishState()
+                        refreshForegroundNotification(force = false)
+                    }
+                    postResultNotification(
+                        title = getString(R.string.notif_download_complete, filename),
+                        body = "Saved to Downloads/TGPowerSuite",
                     )
-                    publishState()
-                    refreshForegroundNotification(force = false)
                 }
-                postResultNotification(
-                    title = getString(R.string.notif_download_complete, filename),
-                    body = "Saved to Downloads/TGPowerSuite",
-                )
             } catch (_: CancellationException) {
             } catch (t: Throwable) {
                 postResultNotification(
@@ -221,7 +228,12 @@ class StreamingForegroundService : Service() {
                 maybeStopOrRefresh()
             }
         }
-        activeJobs[jobKey] = job
+        val existing = activeJobs.putIfAbsent(jobKey, job)
+        if (existing != null && existing.isActive) {
+            job.cancel()
+        } else {
+            activeJobs[jobKey] = job
+        }
     }
 
     private fun launchUpload(
@@ -231,7 +243,10 @@ class StreamingForegroundService : Service() {
         mimeType: String,
         caption: String,
     ) {
-        val jobKey = "ul_${chatId}_${UUID.randomUUID()}"
+        val jobKey = uploadJobKey(chatId, sourceUriOrPath)
+        if (activeJobs[jobKey]?.isActive == true) {
+            return
+        }
         val resolvedName = providedFilename.ifBlank { resolveFilename(sourceUriOrPath) }
 
         transferItems[jobKey] = ActiveTransferItem(
@@ -250,63 +265,89 @@ class StreamingForegroundService : Service() {
             var stagedTempFile: File? = null
             var historyId = -1L
             try {
-                val (localFile, cleanupNeeded) = resolveToLocalFile(sourceUriOrPath, resolvedName)
-                if (cleanupNeeded) stagedTempFile = localFile
-                val fileSize = localFile.length()
+                transferSemaphore.withPermit {
+                    val (localFile, cleanupNeeded) = resolveToLocalFile(sourceUriOrPath, resolvedName)
+                    if (cleanupNeeded) stagedTempFile = localFile
+                    val fileSize = localFile.length()
 
-                historyId = app.localDb.insertTransfer(
-                    kind = LocalDbHelper.KIND_UPLOAD,
-                    chatId = chatId,
-                    messageId = 0L,
-                    filename = resolvedName,
-                    sizeBytes = fileSize,
-                    status = LocalDbHelper.STATUS_RUNNING,
-                    uriOrPath = sourceUriOrPath,
-                )
-
-                val api = app.ensureCoreReady().getOrThrow()
-                val taskId = api.startUpload(
-                    chatId = chatId,
-                    filePath = localFile.absolutePath,
-                    filename = resolvedName,
-                    mimeType = mimeType,
-                    caption = caption,
-                )
-
-                while (true) {
-                    val task = api.getTask(taskId)
-                    transferItems[jobKey] = ActiveTransferItem(
-                        id = jobKey,
+                    historyId = app.localDb.insertTransfer(
                         kind = LocalDbHelper.KIND_UPLOAD,
+                        chatId = chatId,
+                        messageId = 0L,
                         filename = resolvedName,
-                        progressBytes = task.progressBytes,
-                        totalBytes = if (task.totalBytes > 0L) task.totalBytes else fileSize,
-                        speedBps = task.speedBps,
+                        sizeBytes = fileSize,
+                        status = LocalDbHelper.STATUS_RUNNING,
+                        uriOrPath = sourceUriOrPath,
                     )
-                    publishState()
-                    refreshForegroundNotification(force = false)
 
-                    if (task.isTerminal) {
-                        if (task.isSuccess) {
-                            app.localDb.updateTransferStatus(
-                                id = historyId,
-                                status = LocalDbHelper.STATUS_COMPLETED,
-                                sizeBytes = fileSize,
-                            )
-                            postResultNotification(
-                                title = getString(R.string.notif_upload_complete, resolvedName),
-                                body = "Uploaded to chat $chatId",
-                            )
+                    val api = app.ensureCoreReady().getOrThrow()
+                    val taskId = api.startUpload(
+                        chatId = chatId,
+                        filePath = localFile.absolutePath,
+                        filename = resolvedName,
+                        mimeType = mimeType,
+                        caption = caption,
+                    )
+
+                    val startedAtMs = System.currentTimeMillis()
+                    var lastProgressBytes = -1L
+                    var lastProgressAtMs = startedAtMs
+                    var stalledPolls = 0
+
+                    while (true) {
+                        val task = api.getTask(taskId)
+                        val nowMs = System.currentTimeMillis()
+                        if (task.progressBytes > lastProgressBytes) {
+                            lastProgressBytes = task.progressBytes
+                            lastProgressAtMs = nowMs
+                            stalledPolls = 0
                         } else {
+                            stalledPolls++
+                        }
+
+                        transferItems[jobKey] = ActiveTransferItem(
+                            id = jobKey,
+                            kind = LocalDbHelper.KIND_UPLOAD,
+                            filename = resolvedName,
+                            progressBytes = task.progressBytes,
+                            totalBytes = if (task.totalBytes > 0L) task.totalBytes else fileSize,
+                            speedBps = task.speedBps,
+                        )
+                        publishState()
+                        refreshForegroundNotification(force = false)
+
+                        if (task.isTerminal) {
+                            if (task.isSuccess) {
+                                app.localDb.updateTransferStatus(
+                                    id = historyId,
+                                    status = LocalDbHelper.STATUS_COMPLETED,
+                                    sizeBytes = fileSize,
+                                )
+                                postResultNotification(
+                                    title = getString(R.string.notif_upload_complete, resolvedName),
+                                    body = "Uploaded to chat $chatId",
+                                )
+                            } else {
+                                app.localDb.updateTransferStatus(historyId, LocalDbHelper.STATUS_FAILED)
+                                postResultNotification(
+                                    title = "Upload failed: $resolvedName",
+                                    body = task.error ?: "Task ended with status ${task.status}",
+                                )
+                            }
+                            break
+                        }
+
+                        if (isUploadTimedOut(startedAtMs, lastProgressAtMs, nowMs)) {
                             app.localDb.updateTransferStatus(historyId, LocalDbHelper.STATUS_FAILED)
                             postResultNotification(
                                 title = "Upload failed: $resolvedName",
-                                body = task.error ?: "Task ended with status ${task.status}",
+                                body = "Upload stalled or exceeded maximum duration",
                             )
+                            break
                         }
-                        break
+
+                        delay(nextUploadPollDelayMs(stalledPolls))
                     }
-                    delay(500L)
                 }
             } catch (ce: CancellationException) {
                 app.localDb.updateTransferStatus(historyId, LocalDbHelper.STATUS_CANCELLED)
@@ -325,7 +366,12 @@ class StreamingForegroundService : Service() {
                 maybeStopOrRefresh()
             }
         }
-        activeJobs[jobKey] = job
+        val existing = activeJobs.putIfAbsent(jobKey, job)
+        if (existing != null && existing.isActive) {
+            job.cancel()
+        } else {
+            activeJobs[jobKey] = job
+        }
     }
 
     private suspend fun resolveToLocalFile(source: String, filename: String): Pair<File, Boolean> =
@@ -548,6 +594,31 @@ class StreamingForegroundService : Service() {
         const val EXTRA_CAPTION = "extra_caption"
 
         private const val NOTIFICATION_ID_MAIN = 101
+        internal const val MAX_CONCURRENT_TRANSFERS = 2
+        internal const val UPLOAD_POLL_BASE_MS = 500L
+        internal const val UPLOAD_POLL_MAX_MS = 2_000L
+        internal const val UPLOAD_STALL_TIMEOUT_MS = 5L * 60L * 1_000L
+        internal const val UPLOAD_MAX_DURATION_MS = 60L * 60L * 1_000L
+
+        internal fun downloadJobKey(chatId: Long, messageId: Long): String =
+            "download:$chatId:$messageId"
+
+        internal fun uploadJobKey(chatId: Long, sourceUriOrPath: String): String =
+            "upload:$chatId:$sourceUriOrPath"
+
+        internal fun nextUploadPollDelayMs(stalledPolls: Int): Long {
+            if (stalledPolls <= 2) return UPLOAD_POLL_BASE_MS
+            val step = (stalledPolls - 2).coerceAtMost(6)
+            return (UPLOAD_POLL_BASE_MS + step * 250L).coerceAtMost(UPLOAD_POLL_MAX_MS)
+        }
+
+        internal fun isUploadTimedOut(
+            startedAtMs: Long,
+            lastProgressAtMs: Long,
+            nowMs: Long,
+        ): Boolean =
+            (nowMs - lastProgressAtMs) >= UPLOAD_STALL_TIMEOUT_MS ||
+                (nowMs - startedAtMs) >= UPLOAD_MAX_DURATION_MS
 
         private val _state = MutableStateFlow(StreamingServiceState())
         val state: StateFlow<StreamingServiceState> = _state.asStateFlow()

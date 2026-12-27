@@ -46,7 +46,11 @@ class TgPowerApp : Application() {
         createNotificationChannels()
         appScope.launch {
             runCatching { localDb.markInterruptedTransfersFailed() }
-            if (BuildConfig.FLAVOR != "tv" && credentialStore.snifferPollingEnabled) {
+            if (
+                BuildConfig.FLAVOR != "tv" &&
+                credentialStore.snifferPollingEnabled &&
+                credentialStore.hasApiCredentials()
+            ) {
                 SnifferWatchlistWorker.schedulePeriodic(this@TgPowerApp, credentialStore.snifferIntervalMins)
             }
         }

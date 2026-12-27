@@ -17,6 +17,24 @@ use crate::session::MultiAccountPool;
 
 const BIG_FILE_THRESHOLD: u64 = 10 * 1024 * 1024;
 const UPLOAD_WORKERS: usize = 4;
+const UPLOAD_MAX_COOLDOWN_SLEEP: Duration = Duration::from_secs(60);
+
+fn is_permanent_upload_rpc_error(err_str: &str) -> bool {
+    err_str.contains("AUTH_KEY_UNREGISTERED")
+        || err_str.contains("SESSION_REVOKED")
+        || err_str.contains("AUTH_KEY_DUPLICATED")
+        || err_str.contains("USER_DEACTIVATED")
+        || err_str.contains("USER_DEACTIVATED_BAN")
+        || err_str.contains("PEER_FLOOD")
+        || err_str.contains("CHAT_WRITE_FORBIDDEN")
+}
+
+fn check_upload_flood_wait_cap(wait_secs: u64, err_str: &str) -> Result<(), String> {
+    if wait_secs > UPLOAD_MAX_COOLDOWN_SLEEP.as_secs() {
+        return Err(format!("FLOOD_WAIT_{wait_secs}: {err_str}"));
+    }
+    Ok(())
+}
 
 #[derive(Clone, Debug, Serialize)]
 pub struct TaskSnapshot {
@@ -347,8 +365,9 @@ impl UploadEngine {
                     .map_err(|e| format!("read upload file: {e}"))?;
                 md5.consume(&buf);
 
+                let (express_client, _) = slot0.express_client_and_handle();
                 upload_part_with_retry(
-                    &slot0.express_client,
+                    &express_client,
                     &self.pacer,
                     &self.upload_semaphore,
                     0,
@@ -406,11 +425,25 @@ impl UploadEngine {
             return Err("Upload cancelled".to_string());
         }
 
-        slot0
-            .express_client
-            .send_message(peer_ref, msg)
+        if let Err(rem_secs) = self
+            .pacer
+            .wait_for_slot_bounded(0, 0, false, Some(UPLOAD_MAX_COOLDOWN_SLEEP))
             .await
-            .map_err(|e| format!("send uploaded media: {e}"))?;
+        {
+            return Err(format!(
+                "FLOOD_WAIT_{rem_secs}: slot 0 cooling before send_message"
+            ));
+        }
+
+        let (express_client, _) = slot0.express_client_and_handle();
+        if let Err(e) = express_client.send_message(peer_ref, msg).await {
+            let err_str = format!("{e:?}");
+            if let Some(wait_secs) = extract_flood_wait_secs(&err_str) {
+                self.pacer.report_flood_wait(0, wait_secs).await;
+                return Err(format!("FLOOD_WAIT_{wait_secs}: {err_str}"));
+            }
+            return Err(format!("send uploaded media: {e}"));
+        }
 
         Ok(())
     }
@@ -436,7 +469,7 @@ async fn upload_part_with_retry(
             return Err("Upload cancelled".to_string());
         }
         tokio::select! {
-            res = pacer.wait_for_slot(slot, bytes_len, false) => {
+            res = pacer.wait_for_slot_bounded(slot, bytes_len, false, Some(UPLOAD_MAX_COOLDOWN_SLEEP)) => {
                 if let Err(rem_secs) = res {
                     return Err(format!("FLOOD_WAIT_{rem_secs}"));
                 }
@@ -512,10 +545,14 @@ async fn upload_part_with_retry(
                 let err_str = format!("{e:?}");
                 if let Some(wait_secs) = extract_flood_wait_secs(&err_str) {
                     pacer.report_flood_wait(slot, wait_secs).await;
+                    check_upload_flood_wait_cap(wait_secs, &err_str)?;
                     if attempt == 3 {
                         return Err(format!("FLOOD_WAIT_{wait_secs}: {err_str}"));
                     }
                     continue;
+                }
+                if is_permanent_upload_rpc_error(&err_str) {
+                    return Err(format!("SaveFilePart permanent error: {err_str}"));
                 }
                 if attempt == 3 {
                     return Err(format!("SaveFilePart error: {err_str}"));
@@ -800,5 +837,46 @@ mod tests {
             assert_eq!(*e.status.read().await, "cancelled");
         }
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_is_permanent_upload_rpc_error() {
+        for code in [
+            "AUTH_KEY_UNREGISTERED",
+            "SESSION_REVOKED",
+            "AUTH_KEY_DUPLICATED",
+            "USER_DEACTIVATED",
+            "USER_DEACTIVATED_BAN",
+            "PEER_FLOOD",
+            "CHAT_WRITE_FORBIDDEN",
+        ] {
+            assert!(
+                is_permanent_upload_rpc_error(code),
+                "expected {code} to be classified as permanent"
+            );
+        }
+        assert!(!is_permanent_upload_rpc_error("FLOOD_WAIT_10"));
+        assert!(!is_permanent_upload_rpc_error("TIMEOUT"));
+    }
+
+    #[tokio::test]
+    async fn test_upload_flood_wait_cap_and_bounded_wait() {
+        assert!(check_upload_flood_wait_cap(60, "FLOOD_WAIT_60").is_ok());
+        let err = check_upload_flood_wait_cap(300, "FLOOD_WAIT_300")
+            .expect_err("wait > 60s must fail fast instead of sleeping");
+        assert!(err.starts_with("FLOOD_WAIT_300:"));
+
+        let pacer = AntiBanPacer::new(16.0, 48.0, 24.0);
+        pacer.report_flood_wait(0, 120).await;
+        let start = Instant::now();
+        let rem = pacer
+            .wait_for_slot_bounded(0, CHUNK_PAGE_SIZE, false, Some(UPLOAD_MAX_COOLDOWN_SLEEP))
+            .await
+            .expect_err("upload wait_for_slot_bounded must fail fast when cooldown > 60s");
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "must not sleep for a 120s cooldown"
+        );
+        assert!(rem > 60, "expected remaining cooldown > 60s, got {rem}");
     }
 }
