@@ -1,0 +1,1039 @@
+{
+  "run_id": "20261226T134050Z",
+  "configs": {
+    "A": {
+      "flags": {
+        "TPOTG_ADAPTIVE_STREAMING": "0",
+        "TPOTG_ADAPTIVE_TIMEOUT": "0"
+      },
+      "verified_process": {
+        "py_pid": 320181,
+        "py_adaptive_streaming": "0",
+        "rust_adaptive_timeout": false,
+        "active_accounts": 1
+      },
+      "cmc": {
+        "workload": "cmc",
+        "file_size_mb": 779.7,
+        "libvlc_cold": {
+          "available": true,
+          "events_ms": {
+            "init_ms": 21.82,
+            "opening_ms": 42.21,
+            "playing_ms": 13261.88,
+            "vout_ms": 13362.84,
+            "first_timeline_advance_ms": 13544.15
+          }
+        },
+        "sustained_4mb": {
+          "offset_mb": 40.0,
+          "bytes": 4194304,
+          "first_byte_ms": 1597.91,
+          "total_ms": 15101.13,
+          "throughput_mbs": 0.265
+        },
+        "warm_head_ttfb_ms": {
+          "median": 20.45,
+          "p95": 21.88,
+          "samples": [
+            21.88,
+            17.52,
+            20.45
+          ]
+        },
+        "seek_fwd_ttfb_ms": {
+          "median": 2010.47,
+          "p95": 2536.03,
+          "samples": [
+            2536.03,
+            1797.47,
+            2010.47
+          ]
+        },
+        "seek_back_ttfb_ms": {
+          "median": 2014.56,
+          "p95": 2937.61,
+          "samples": [
+            2014.56,
+            1707.35,
+            2937.61
+          ]
+        },
+        "seek_rapid_ttfb_ms": {
+          "median": 2458.4,
+          "p95": 3352.84,
+          "samples": [
+            2458.4,
+            3352.84,
+            2040.58
+          ]
+        },
+        "rust_health_delta_vlc": {
+          "chunks_requested": 20,
+          "chunks_completed": 6,
+          "chunks_cancelled": 13,
+          "chunks_timed_out": 0,
+          "chunks_failed": 0,
+          "bytes_delivered": 2873992,
+          "cache_hits": 0,
+          "cache_misses": 40,
+          "dc_metrics_after": {
+            "4": {
+              "requests": 18,
+              "completed": 5,
+              "errors": 0,
+              "timeouts": 0,
+              "flood_waits": 0,
+              "cache_hits": 0,
+              "cache_misses": 20,
+              "bytes_delivered": 2349704,
+              "slow_requests": 0,
+              "ewma_rtt_ms": 3482.9,
+              "min_rtt_ms": 1150.2,
+              "max_rtt_ms": 6984.9
+            }
+          },
+          "dc_metrics_delta": {
+            "4": {
+              "requests": 18,
+              "completed": 5,
+              "errors": 0,
+              "timeouts": 0,
+              "flood_waits": 0,
+              "cache_hits": 0,
+              "cache_misses": 20,
+              "bytes_delivered": 2349704,
+              "slow_requests": 0,
+              "ewma_rtt_ms": 3482.9
+            }
+          }
+        },
+        "rust_health_delta_total": {
+          "chunks_requested": 37,
+          "chunks_completed": 24,
+          "chunks_cancelled": 13,
+          "chunks_timed_out": 0,
+          "chunks_failed": 0,
+          "bytes_delivered": 12311176,
+          "cache_hits": 0,
+          "cache_misses": 74,
+          "dc_metrics_after": {
+            "4": {
+              "requests": 35,
+              "completed": 23,
+              "errors": 0,
+              "timeouts": 0,
+              "flood_waits": 0,
+              "cache_hits": 0,
+              "cache_misses": 37,
+              "bytes_delivered": 11786888,
+              "slow_requests": 1,
+              "ewma_rtt_ms": 2508.8,
+              "min_rtt_ms": 1150.2,
+              "max_rtt_ms": 9786.3
+            }
+          },
+          "dc_metrics_delta": {
+            "4": {
+              "requests": 35,
+              "completed": 23,
+              "errors": 0,
+              "timeouts": 0,
+              "flood_waits": 0,
+              "cache_hits": 0,
+              "cache_misses": 37,
+              "bytes_delivered": 11786888,
+              "slow_requests": 1,
+              "ewma_rtt_ms": 2508.8
+            }
+          }
+        }
+      },
+      "control": {
+        "workload": "control",
+        "file_size_mb": 614.7,
+        "libvlc_cold": {
+          "available": true,
+          "events_ms": {
+            "init_ms": 6.13,
+            "opening_ms": 26.46,
+            "playing_ms": 2467.28,
+            "vout_ms": 2527.63,
+            "first_timeline_advance_ms": 2773.83
+          }
+        },
+        "sustained_4mb": {
+          "offset_mb": 40.0,
+          "bytes": 4194304,
+          "first_byte_ms": 335.75,
+          "total_ms": 9748.13,
+          "throughput_mbs": 0.41
+        },
+        "warm_head_ttfb_ms": {
+          "median": 8.43,
+          "p95": 14.35,
+          "samples": [
+            8.43,
+            14.35,
+            7.48
+          ]
+        },
+        "seek_fwd_ttfb_ms": {
+          "median": 211.53,
+          "p95": 457.21,
+          "samples": [
+            457.21,
+            211.53,
+            144.98
+          ]
+        },
+        "seek_back_ttfb_ms": {
+          "median": 151.09,
+          "p95": 206.61,
+          "samples": [
+            206.61,
+            151.0,
+            151.09
+          ]
+        },
+        "seek_rapid_ttfb_ms": {
+          "median": 158.13,
+          "p95": 171.57,
+          "samples": [
+            130.74,
+            158.13,
+            171.57
+          ]
+        },
+        "rust_health_delta_vlc": {
+          "chunks_requested": 11,
+          "chunks_completed": 5,
+          "chunks_cancelled": 6,
+          "chunks_timed_out": 0,
+          "chunks_failed": 0,
+          "bytes_delivered": 2301320,
+          "cache_hits": 0,
+          "cache_misses": 22,
+          "dc_metrics_after": {
+            "5": {
+              "requests": 10,
+              "completed": 4,
+              "errors": 0,
+              "timeouts": 0,
+              "flood_waits": 0,
+              "cache_hits": 0,
+              "cache_misses": 11,
+              "bytes_delivered": 1777032,
+              "slow_requests": 0,
+              "ewma_rtt_ms": 620.8,
+              "min_rtt_ms": 126.6,
+              "max_rtt_ms": 1075.5
+            },
+            "4": {
+              "requests": 35,
+              "completed": 23,
+              "errors": 0,
+              "timeouts": 0,
+              "flood_waits": 0,
+              "cache_hits": 0,
+              "cache_misses": 37,
+              "bytes_delivered": 11786888,
+              "slow_requests": 1,
+              "ewma_rtt_ms": 2508.8,
+              "min_rtt_ms": 1150.2,
+              "max_rtt_ms": 9786.3
+            }
+          },
+          "dc_metrics_delta": {
+            "5": {
+              "requests": 10,
+              "completed": 4,
+              "errors": 0,
+              "timeouts": 0,
+              "flood_waits": 0,
+              "cache_hits": 0,
+              "cache_misses": 11,
+              "bytes_delivered": 1777032,
+              "slow_requests": 0,
+              "ewma_rtt_ms": 620.8
+            },
+            "4": {
+              "requests": 0,
+              "completed": 0,
+              "errors": 0,
+              "timeouts": 0,
+              "flood_waits": 0,
+              "cache_hits": 0,
+              "cache_misses": 0,
+              "bytes_delivered": 0,
+              "slow_requests": 0,
+              "ewma_rtt_ms": 2508.8
+            }
+          }
+        },
+        "rust_health_delta_total": {
+          "chunks_requested": 28,
+          "chunks_completed": 22,
+          "chunks_cancelled": 6,
+          "chunks_timed_out": 0,
+          "chunks_failed": 0,
+          "bytes_delivered": 11214216,
+          "cache_hits": 0,
+          "cache_misses": 56,
+          "dc_metrics_after": {
+            "4": {
+              "requests": 35,
+              "completed": 23,
+              "errors": 0,
+              "timeouts": 0,
+              "flood_waits": 0,
+              "cache_hits": 0,
+              "cache_misses": 37,
+              "bytes_delivered": 11786888,
+              "slow_requests": 1,
+              "ewma_rtt_ms": 2508.8,
+              "min_rtt_ms": 1150.2,
+              "max_rtt_ms": 9786.3
+            },
+            "5": {
+              "requests": 27,
+              "completed": 21,
+              "errors": 0,
+              "timeouts": 0,
+              "flood_waits": 0,
+              "cache_hits": 0,
+              "cache_misses": 28,
+              "bytes_delivered": 10689928,
+              "slow_requests": 2,
+              "ewma_rtt_ms": 388.1,
+              "min_rtt_ms": 117.0,
+              "max_rtt_ms": 4883.3
+            }
+          },
+          "dc_metrics_delta": {
+            "4": {
+              "requests": 0,
+              "completed": 0,
+              "errors": 0,
+              "timeouts": 0,
+              "flood_waits": 0,
+              "cache_hits": 0,
+              "cache_misses": 0,
+              "bytes_delivered": 0,
+              "slow_requests": 0,
+              "ewma_rtt_ms": 2508.8
+            },
+            "5": {
+              "requests": 27,
+              "completed": 21,
+              "errors": 0,
+              "timeouts": 0,
+              "flood_waits": 0,
+              "cache_hits": 0,
+              "cache_misses": 28,
+              "bytes_delivered": 10689928,
+              "slow_requests": 2,
+              "ewma_rtt_ms": 388.1
+            }
+          }
+        }
+      }
+    },
+    "B": {
+      "flags": {
+        "TPOTG_ADAPTIVE_STREAMING": "1",
+        "TPOTG_ADAPTIVE_TIMEOUT": "0"
+      },
+      "verified_process": {
+        "py_pid": 321120,
+        "py_adaptive_streaming": "1",
+        "rust_adaptive_timeout": false,
+        "active_accounts": 1
+      },
+      "cmc": {
+        "workload": "cmc",
+        "file_size_mb": 792.9,
+        "libvlc_cold": {
+          "available": true,
+          "events_ms": {
+            "init_ms": 6.42,
+            "opening_ms": 26.71,
+            "playing_ms": 7401.9,
+            "vout_ms": 7484.46,
+            "first_timeline_advance_ms": 7666.07
+          }
+        },
+        "sustained_4mb": {
+          "offset_mb": 72.0,
+          "bytes": 4194304,
+          "first_byte_ms": 504.59,
+          "total_ms": 5725.0,
+          "throughput_mbs": 0.699
+        },
+        "warm_head_ttfb_ms": {
+          "median": 11.97,
+          "p95": 41.9,
+          "samples": [
+            11.97,
+            41.9,
+            10.58
+          ]
+        },
+        "seek_fwd_ttfb_ms": {
+          "median": 610.79,
+          "p95": 759.15,
+          "samples": [
+            576.34,
+            610.79,
+            759.15
+          ]
+        },
+        "seek_back_ttfb_ms": {
+          "median": 516.49,
+          "p95": 623.18,
+          "samples": [
+            516.49,
+            509.97,
+            623.18
+          ]
+        },
+        "seek_rapid_ttfb_ms": {
+          "median": 536.55,
+          "p95": 581.8,
+          "samples": [
+            536.55,
+            581.8,
+            496.76
+          ]
+        },
+        "rust_health_delta_vlc": {
+          "chunks_requested": 18,
+          "chunks_completed": 6,
+          "chunks_cancelled": 12,
+          "chunks_timed_out": 0,
+          "chunks_failed": 0,
+          "bytes_delivered": 3052871,
+          "cache_hits": 0,
+          "cache_misses": 36,
+          "dc_metrics_after": {
+            "4": {
+              "requests": 17,
+              "completed": 5,
+              "errors": 0,
+              "timeouts": 0,
+              "flood_waits": 0,
+              "cache_hits": 0,
+              "cache_misses": 18,
+              "bytes_delivered": 2528583,
+              "slow_requests": 0,
+              "ewma_rtt_ms": 1539.2,
+              "min_rtt_ms": 296.4,
+              "max_rtt_ms": 2314.9
+            }
+          },
+          "dc_metrics_delta": {
+            "4": {
+              "requests": 17,
+              "completed": 5,
+              "errors": 0,
+              "timeouts": 0,
+              "flood_waits": 0,
+              "cache_hits": 0,
+              "cache_misses": 18,
+              "bytes_delivered": 2528583,
+              "slow_requests": 0,
+              "ewma_rtt_ms": 1539.2
+            }
+          }
+        },
+        "rust_health_delta_total": {
+          "chunks_requested": 35,
+          "chunks_completed": 23,
+          "chunks_cancelled": 12,
+          "chunks_timed_out": 0,
+          "chunks_failed": 0,
+          "bytes_delivered": 11965767,
+          "cache_hits": 0,
+          "cache_misses": 70,
+          "dc_metrics_after": {
+            "4": {
+              "requests": 34,
+              "completed": 22,
+              "errors": 0,
+              "timeouts": 0,
+              "flood_waits": 0,
+              "cache_hits": 0,
+              "cache_misses": 35,
+              "bytes_delivered": 11441479,
+              "slow_requests": 1,
+              "ewma_rtt_ms": 614.9,
+              "min_rtt_ms": 296.4,
+              "max_rtt_ms": 3506.8
+            }
+          },
+          "dc_metrics_delta": {
+            "4": {
+              "requests": 34,
+              "completed": 22,
+              "errors": 0,
+              "timeouts": 0,
+              "flood_waits": 0,
+              "cache_hits": 0,
+              "cache_misses": 35,
+              "bytes_delivered": 11441479,
+              "slow_requests": 1,
+              "ewma_rtt_ms": 614.9
+            }
+          }
+        }
+      },
+      "control": {
+        "workload": "control",
+        "file_size_mb": 581.7,
+        "libvlc_cold": {
+          "available": true,
+          "events_ms": {
+            "init_ms": 6.24,
+            "opening_ms": 26.51,
+            "playing_ms": 2551.66,
+            "vout_ms": 2612.14,
+            "first_timeline_advance_ms": 2797.22
+          }
+        },
+        "sustained_4mb": {
+          "offset_mb": 72.0,
+          "bytes": 4194304,
+          "first_byte_ms": 310.48,
+          "total_ms": 1087.42,
+          "throughput_mbs": 3.678
+        },
+        "warm_head_ttfb_ms": {
+          "median": 7.7,
+          "p95": 17.68,
+          "samples": [
+            17.68,
+            7.14,
+            7.7
+          ]
+        },
+        "seek_fwd_ttfb_ms": {
+          "median": 214.18,
+          "p95": 364.0,
+          "samples": [
+            364.0,
+            214.18,
+            209.82
+          ]
+        },
+        "seek_back_ttfb_ms": {
+          "median": 187.01,
+          "p95": 206.28,
+          "samples": [
+            187.01,
+            163.57,
+            206.28
+          ]
+        },
+        "seek_rapid_ttfb_ms": {
+          "median": 265.31,
+          "p95": 702.9,
+          "samples": [
+            702.9,
+            265.31,
+            183.71
+          ]
+        },
+        "rust_health_delta_vlc": {
+          "chunks_requested": 22,
+          "chunks_completed": 13,
+          "chunks_cancelled": 9,
+          "chunks_timed_out": 0,
+          "chunks_failed": 0,
+          "bytes_delivered": 6460092,
+          "cache_hits": 2,
+          "cache_misses": 40,
+          "dc_metrics_after": {
+            "5": {
+              "requests": 18,
+              "completed": 9,
+              "errors": 0,
+              "timeouts": 0,
+              "flood_waits": 0,
+              "cache_hits": 2,
+              "cache_misses": 20,
+              "bytes_delivered": 4362940,
+              "slow_requests": 0,
+              "ewma_rtt_ms": 341.5,
+              "min_rtt_ms": 94.6,
+              "max_rtt_ms": 966.9
+            },
+            "4": {
+              "requests": 34,
+              "completed": 22,
+              "errors": 0,
+              "timeouts": 0,
+              "flood_waits": 0,
+              "cache_hits": 0,
+              "cache_misses": 35,
+              "bytes_delivered": 11441479,
+              "slow_requests": 1,
+              "ewma_rtt_ms": 614.9,
+              "min_rtt_ms": 296.4,
+              "max_rtt_ms": 3506.8
+            }
+          },
+          "dc_metrics_delta": {
+            "5": {
+              "requests": 18,
+              "completed": 9,
+              "errors": 0,
+              "timeouts": 0,
+              "flood_waits": 0,
+              "cache_hits": 2,
+              "cache_misses": 20,
+              "bytes_delivered": 4362940,
+              "slow_requests": 0,
+              "ewma_rtt_ms": 341.5
+            },
+            "4": {
+              "requests": 0,
+              "completed": 0,
+              "errors": 0,
+              "timeouts": 0,
+              "flood_waits": 0,
+              "cache_hits": 0,
+              "cache_misses": 0,
+              "bytes_delivered": 0,
+              "slow_requests": 0,
+              "ewma_rtt_ms": 614.9
+            }
+          }
+        },
+        "rust_health_delta_total": {
+          "chunks_requested": 39,
+          "chunks_completed": 30,
+          "chunks_cancelled": 9,
+          "chunks_timed_out": 0,
+          "chunks_failed": 0,
+          "bytes_delivered": 15372988,
+          "cache_hits": 2,
+          "cache_misses": 74,
+          "dc_metrics_after": {
+            "5": {
+              "requests": 35,
+              "completed": 26,
+              "errors": 0,
+              "timeouts": 0,
+              "flood_waits": 0,
+              "cache_hits": 2,
+              "cache_misses": 37,
+              "bytes_delivered": 13275836,
+              "slow_requests": 0,
+              "ewma_rtt_ms": 273.8,
+              "min_rtt_ms": 94.6,
+              "max_rtt_ms": 966.9
+            },
+            "4": {
+              "requests": 34,
+              "completed": 22,
+              "errors": 0,
+              "timeouts": 0,
+              "flood_waits": 0,
+              "cache_hits": 0,
+              "cache_misses": 35,
+              "bytes_delivered": 11441479,
+              "slow_requests": 1,
+              "ewma_rtt_ms": 614.9,
+              "min_rtt_ms": 296.4,
+              "max_rtt_ms": 3506.8
+            }
+          },
+          "dc_metrics_delta": {
+            "5": {
+              "requests": 35,
+              "completed": 26,
+              "errors": 0,
+              "timeouts": 0,
+              "flood_waits": 0,
+              "cache_hits": 2,
+              "cache_misses": 37,
+              "bytes_delivered": 13275836,
+              "slow_requests": 0,
+              "ewma_rtt_ms": 273.8
+            },
+            "4": {
+              "requests": 0,
+              "completed": 0,
+              "errors": 0,
+              "timeouts": 0,
+              "flood_waits": 0,
+              "cache_hits": 0,
+              "cache_misses": 0,
+              "bytes_delivered": 0,
+              "slow_requests": 0,
+              "ewma_rtt_ms": 614.9
+            }
+          }
+        }
+      }
+    },
+    "C": {
+      "flags": {
+        "TPOTG_ADAPTIVE_STREAMING": "0",
+        "TPOTG_ADAPTIVE_TIMEOUT": "1"
+      },
+      "verified_process": {
+        "py_pid": 321663,
+        "py_adaptive_streaming": "0",
+        "rust_adaptive_timeout": true,
+        "active_accounts": 1
+      },
+      "cmc": {
+        "workload": "cmc",
+        "error": "RemoteProtocolError: peer closed connection without sending complete message body (received 1048576 bytes, expected 4194304)"
+      },
+      "control": {
+        "workload": "control",
+        "file_size_mb": 702.3,
+        "libvlc_cold": {
+          "available": true,
+          "events_ms": {
+            "init_ms": 6.55,
+            "opening_ms": 26.87,
+            "playing_ms": 3075.61,
+            "vout_ms": 3136.09,
+            "first_timeline_advance_ms": 3407.13
+          }
+        },
+        "sustained_4mb": {
+          "offset_mb": 104.0,
+          "bytes": 4194304,
+          "first_byte_ms": 625.42,
+          "total_ms": 2048.29,
+          "throughput_mbs": 1.953
+        },
+        "warm_head_ttfb_ms": {
+          "median": 21.44,
+          "p95": 21.5,
+          "samples": [
+            21.44,
+            21.5,
+            13.04
+          ]
+        },
+        "seek_fwd_ttfb_ms": {
+          "median": 398.45,
+          "p95": 690.7,
+          "samples": [
+            690.7,
+            398.45,
+            303.77
+          ]
+        },
+        "seek_back_ttfb_ms": {
+          "median": 331.55,
+          "p95": 525.05,
+          "samples": [
+            317.98,
+            525.05,
+            331.55
+          ]
+        },
+        "seek_rapid_ttfb_ms": {
+          "median": 273.19,
+          "p95": 322.93,
+          "samples": [
+            273.19,
+            322.93,
+            8.7
+          ]
+        },
+        "rust_health_delta_vlc": {
+          "chunks_requested": 23,
+          "chunks_completed": 14,
+          "chunks_cancelled": 9,
+          "chunks_timed_out": 0,
+          "chunks_failed": 0,
+          "bytes_delivered": 7117508,
+          "cache_hits": 1,
+          "cache_misses": 44,
+          "dc_metrics_after": {
+            "4": {
+              "requests": 22,
+              "completed": 8,
+              "errors": 0,
+              "timeouts": 0,
+              "flood_waits": 0,
+              "cache_hits": 0,
+              "cache_misses": 24,
+              "bytes_delivered": 3963064,
+              "slow_requests": 1,
+              "ewma_rtt_ms": 7523.1,
+              "min_rtt_ms": 1151.6,
+              "max_rtt_ms": 18513.7
+            },
+            "5": {
+              "requests": 21,
+              "completed": 12,
+              "errors": 0,
+              "timeouts": 0,
+              "flood_waits": 0,
+              "cache_hits": 1,
+              "cache_misses": 22,
+              "bytes_delivered": 6068932,
+              "slow_requests": 0,
+              "ewma_rtt_ms": 722.0,
+              "min_rtt_ms": 117.2,
+              "max_rtt_ms": 1031.8
+            }
+          },
+          "dc_metrics_delta": {
+            "4": {
+              "requests": 0,
+              "completed": 0,
+              "errors": 0,
+              "timeouts": 0,
+              "flood_waits": 0,
+              "cache_hits": 0,
+              "cache_misses": 0,
+              "bytes_delivered": 0,
+              "slow_requests": 0,
+              "ewma_rtt_ms": 7523.1
+            },
+            "5": {
+              "requests": 21,
+              "completed": 12,
+              "errors": 0,
+              "timeouts": 0,
+              "flood_waits": 0,
+              "cache_hits": 1,
+              "cache_misses": 22,
+              "bytes_delivered": 6068932,
+              "slow_requests": 0,
+              "ewma_rtt_ms": 722.0
+            }
+          }
+        },
+        "rust_health_delta_total": {
+          "chunks_requested": 39,
+          "chunks_completed": 30,
+          "chunks_cancelled": 9,
+          "chunks_timed_out": 0,
+          "chunks_failed": 0,
+          "bytes_delivered": 15506116,
+          "cache_hits": 1,
+          "cache_misses": 76,
+          "dc_metrics_after": {
+            "5": {
+              "requests": 37,
+              "completed": 28,
+              "errors": 0,
+              "timeouts": 0,
+              "flood_waits": 0,
+              "cache_hits": 1,
+              "cache_misses": 38,
+              "bytes_delivered": 14457540,
+              "slow_requests": 0,
+              "ewma_rtt_ms": 350.0,
+              "min_rtt_ms": 117.2,
+              "max_rtt_ms": 1031.8
+            },
+            "4": {
+              "requests": 22,
+              "completed": 8,
+              "errors": 0,
+              "timeouts": 0,
+              "flood_waits": 0,
+              "cache_hits": 0,
+              "cache_misses": 24,
+              "bytes_delivered": 3963064,
+              "slow_requests": 1,
+              "ewma_rtt_ms": 7523.1,
+              "min_rtt_ms": 1151.6,
+              "max_rtt_ms": 18513.7
+            }
+          },
+          "dc_metrics_delta": {
+            "5": {
+              "requests": 37,
+              "completed": 28,
+              "errors": 0,
+              "timeouts": 0,
+              "flood_waits": 0,
+              "cache_hits": 1,
+              "cache_misses": 38,
+              "bytes_delivered": 14457540,
+              "slow_requests": 0,
+              "ewma_rtt_ms": 350.0
+            },
+            "4": {
+              "requests": 0,
+              "completed": 0,
+              "errors": 0,
+              "timeouts": 0,
+              "flood_waits": 0,
+              "cache_hits": 0,
+              "cache_misses": 0,
+              "bytes_delivered": 0,
+              "slow_requests": 0,
+              "ewma_rtt_ms": 7523.1
+            }
+          }
+        }
+      }
+    },
+    "D": {
+      "flags": {
+        "TPOTG_ADAPTIVE_STREAMING": "1",
+        "TPOTG_ADAPTIVE_TIMEOUT": "1"
+      },
+      "verified_process": {
+        "py_pid": 322392,
+        "py_adaptive_streaming": "1",
+        "rust_adaptive_timeout": true,
+        "active_accounts": 1
+      },
+      "cmc": {
+        "workload": "cmc",
+        "file_size_mb": 712.9,
+        "libvlc_cold": {
+          "available": true,
+          "events_ms": {
+            "init_ms": 9.24,
+            "opening_ms": 29.6,
+            "playing_ms": 12459.01,
+            "vout_ms": 12539.58,
+            "first_timeline_advance_ms": 12723.7
+          }
+        },
+        "sustained_4mb": {
+          "offset_mb": 136.0,
+          "bytes": 4194304,
+          "first_byte_ms": 2144.73,
+          "total_ms": 19538.4,
+          "throughput_mbs": 0.205
+        },
+        "warm_head_ttfb_ms": {
+          "median": 13.65,
+          "p95": 31.91,
+          "samples": [
+            31.91,
+            13.65,
+            11.42
+          ]
+        },
+        "seek_fwd_ttfb_ms": {
+          "median": 2576.46,
+          "p95": 3007.59,
+          "samples": [
+            3007.59,
+            2576.46,
+            2437.91
+          ]
+        },
+        "seek_back_ttfb_ms": {
+          "median": 2674.4,
+          "p95": 3615.4,
+          "samples": [
+            2597.66,
+            2674.4,
+            3615.4
+          ]
+        },
+        "seek_rapid_ttfb_ms": {
+          "median": 3241.28,
+          "p95": 3851.85,
+          "samples": [
+            3241.28,
+            3851.85,
+            2677.06
+          ]
+        },
+        "rust_health_delta_vlc": {
+          "chunks_requested": 24,
+          "chunks_completed": 8,
+          "chunks_cancelled": 16,
+          "chunks_timed_out": 0,
+          "chunks_failed": 0,
+          "bytes_delivered": 4118257,
+          "cache_hits": 0,
+          "cache_misses": 48,
+          "dc_metrics_after": {
+            "4": {
+              "requests": 23,
+              "completed": 7,
+              "errors": 0,
+              "timeouts": 0,
+              "flood_waits": 0,
+              "cache_hits": 0,
+              "cache_misses": 24,
+              "bytes_delivered": 3593969,
+              "slow_requests": 0,
+              "ewma_rtt_ms": 2346.2,
+              "min_rtt_ms": 1150.1,
+              "max_rtt_ms": 4727.0
+            }
+          },
+          "dc_metrics_delta": {
+            "4": {
+              "requests": 23,
+              "completed": 7,
+              "errors": 0,
+              "timeouts": 0,
+              "flood_waits": 0,
+              "cache_hits": 0,
+              "cache_misses": 24,
+              "bytes_delivered": 3593969,
+              "slow_requests": 0,
+              "ewma_rtt_ms": 2346.2
+            }
+          }
+        },
+        "rust_health_delta_total": {
+          "chunks_requested": 41,
+          "chunks_completed": 25,
+          "chunks_cancelled": 16,
+          "chunks_timed_out": 0,
+          "chunks_failed": 0,
+          "bytes_delivered": 13031153,
+          "cache_hits": 0,
+          "cache_misses": 82,
+          "dc_metrics_after": {
+            "4": {
+              "requests": 40,
+              "completed": 24,
+              "errors": 0,
+              "timeouts": 0,
+              "flood_waits": 0,
+              "cache_hits": 0,
+              "cache_misses": 41,
+              "bytes_delivered": 12506865,
+              "slow_requests": 2,
+              "ewma_rtt_ms": 3156.3,
+              "min_rtt_ms": 1150.1,
+              "max_rtt_ms": 12268.2
+            }
+          },
+          "dc_metrics_delta": {
+            "4": {
+              "requests": 40,
+              "completed": 24,
+              "errors": 0,
+              "timeouts": 0,
+              "flood_waits": 0,
+              "cache_hits": 0,
+              "cache_misses": 41,
+              "bytes_delivered": 12506865,
+              "slow_requests": 2,
+              "ewma_rtt_ms": 3156.3
+            }
+          }
+        }
+      },
+      "control": {
+        "workload": "control",
+        "error": "RuntimeError: control sustained HTTP 404"
+      }
+    }
+  }
+}

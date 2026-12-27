@@ -1,0 +1,5 @@
+metric,n,min_ms,median_ms,p95_ms,max_ms,percentile_method
+live_initial_ttfb,0,0.0,0.0,0.0,0.0,nearest-rank
+live_forward_seek_ttfb,0,0.0,0.0,0.0,0.0,nearest-rank
+live_backward_seek_ttfb,0,0.0,0.0,0.0,0.0,nearest-rank
+live_rapid_seek_ttfb,0,0.0,0.0,0.0,0.0,nearest-rank

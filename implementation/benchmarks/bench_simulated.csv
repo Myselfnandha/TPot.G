@@ -1,0 +1,6 @@
+metric,n,min_ms,median_ms,p95_ms,max_ms,percentile_method
+warm_ram_ttfb,10,6.05,7.47,571.49,571.49,nearest-rank
+cold_sim_50ms_ttfb,10,71.06,82.02,101.0,101.0,nearest-rank
+foreign_dc_sim_120ms_ttfb,5,144.98,154.58,173.62,173.62,nearest-rank
+fail_closed_vlc_reject,10,14.49,15.6,46.03,46.03,nearest-rank
+rapid_seek_cancel,5,15.25,30.26,474.08,474.08,nearest-rank

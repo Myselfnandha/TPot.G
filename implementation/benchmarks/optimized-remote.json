@@ -1,0 +1,18 @@
+{
+  "workload": "remote_stress_celebrity_masterchef",
+  "phase": "live_verified_post_restart",
+  "status": "LIVE_VERIFIED_SINGLE_ACCOUNT",
+  "account_home_dc": 5,
+  "media_storage_dc": 4,
+  "active_accounts": 1,
+  "python_fallback_chunks": 0,
+  "chunks_requested_total": 63,
+  "chunks_completed_total": 36,
+  "chunks_cancelled_total": 27,
+  "chunks_failed": 0,
+  "chunks_timed_out": 0,
+  "bytes_delivered_total": 18282512,
+  "observed_dc4_avg_chunk_latency_ms": 2906.8,
+  "observed_dc4_player_speed_mbs": 0.33,
+  "note": "Control run overwrote bench_live.json; DC 4 metrics captured directly from live tg-power-suite.service & tg-rust-core /health telemetry."
+}

@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "updated_utc": "2026-12-26T17:58:00Z",
+  "rust_release_sha256": "142724c1888d69b186a9de9158f2c6534ad6c3e486df33e42bf3e60e59a9b67b",
+  "v3_0_soak_60m": {
+    "cmc_dc4": {"reads": 313, "errors": 0, "timeouts": 0, "stalls_ge_5s": 3, "p50_ms": 542.3, "p90_ms": 942.5, "p95_ms": 1367.0, "p99_ms": 3983.2, "max_ms": 9453.7},
+    "control_dc5": {"reads": 274, "errors": 2, "timeouts": 2, "stalls_ge_5s": 20, "p50_ms": 26.3, "p90_ms": 4218.2, "p95_ms": 5808.9, "p99_ms": 10520.3, "max_ms": 13370.7},
+    "rust_dc5_ewma_rtt_ms": 4776.4,
+    "rust_dc4_ewma_rtt_ms": 1502.4,
+    "rust_cache_hits": 0,
+    "rust_cache_misses": 1384,
+    "rust_cache_bytes_before": 134217728,
+    "rust_peak_ram_mib_before": 193.7,
+    "rust_peak_swap_mib_before": 197.8
+  },
+  "v3_1_live": {
+    "rust_cache_entries_default": 32,
+    "rust_cache_bytes_max": 16777216,
+    "rust_express_timeout_cap_s": 15,
+    "rust_bulk_timeout_cap_s": 30,
+    "rust_peak_ram_mib_after": 13.9,
+    "rust_swap_bytes_after": 0,
+    "backend_swap_bytes_after": 0,
+    "libvlc_cmc_dc4_first_advance_ms": 12689.42,
+    "libvlc_control_dc5_first_advance_ms": 6269.85,
+    "alternating_uncached": {
+      "control_dc5_median_ms": 4113.85,
+      "control_dc5_max_ms": 4504.68,
+      "cmc_dc4_median_ms": 999.63,
+      "cmc_dc4_max_ms": 1060.47,
+      "errors": 0,
+      "timeouts_delta": 0,
+      "in_flight_after": 0
+    }
+  }
+}

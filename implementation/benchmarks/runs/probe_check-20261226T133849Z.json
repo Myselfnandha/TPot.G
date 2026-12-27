@@ -1,0 +1,105 @@
+{
+  "mode": "live",
+  "workload": "probe_check",
+  "scenario": "warm",
+  "run_id": "probe_check-20261226T133849Z",
+  "iterations": 1,
+  "timestamp_utc": "2026-12-26T13:38:52Z",
+  "metrics": {
+    "live_initial_ttfb": {
+      "n": 1,
+      "min_ms": 2965.9,
+      "median_ms": 2965.9,
+      "p95_ms": 2965.9,
+      "max_ms": 2965.9,
+      "percentile_method": "nearest-rank",
+      "samples_ms": [
+        2965.9
+      ]
+    },
+    "live_forward_seek_ttfb": {
+      "n": 0,
+      "min_ms": 0.0,
+      "median_ms": 0.0,
+      "p95_ms": 0.0,
+      "max_ms": 0.0,
+      "percentile_method": "nearest-rank",
+      "samples_ms": []
+    },
+    "live_backward_seek_ttfb": {
+      "n": 0,
+      "min_ms": 0.0,
+      "median_ms": 0.0,
+      "p95_ms": 0.0,
+      "max_ms": 0.0,
+      "percentile_method": "nearest-rank",
+      "samples_ms": []
+    },
+    "live_rapid_seek_ttfb": {
+      "n": 0,
+      "min_ms": 0.0,
+      "median_ms": 0.0,
+      "p95_ms": 0.0,
+      "max_ms": 0.0,
+      "percentile_method": "nearest-rank",
+      "samples_ms": []
+    }
+  },
+  "delivered_throughput_mbs": {
+    "n": 1,
+    "median": 0.168,
+    "max": 0.168,
+    "samples": [
+      0.168
+    ]
+  },
+  "libvlc_events": {
+    "available": false,
+    "skipped": true
+  },
+  "rust_health_delta": {
+    "chunks_requested": 1,
+    "chunks_completed": 1,
+    "chunks_cancelled": 0,
+    "chunks_timed_out": 0,
+    "chunks_failed": 0,
+    "bytes_delivered": 524288,
+    "cache_hits": 0,
+    "cache_misses": 2,
+    "dc_metrics_after": {
+      "5": {
+        "requests": 1,
+        "completed": 1,
+        "errors": 0,
+        "timeouts": 0,
+        "flood_waits": 0,
+        "cache_hits": 0,
+        "cache_misses": 1,
+        "bytes_delivered": 524288,
+        "slow_requests": 0,
+        "ewma_rtt_ms": 2748.9,
+        "min_rtt_ms": 2748.9,
+        "max_rtt_ms": 2748.9
+      }
+    },
+    "dc_metrics_delta": {
+      "5": {
+        "requests": 1,
+        "completed": 1,
+        "errors": 0,
+        "timeouts": 0,
+        "flood_waits": 0,
+        "cache_hits": 0,
+        "cache_misses": 1,
+        "bytes_delivered": 524288,
+        "slow_requests": 0,
+        "ewma_rtt_ms": 2748.9
+      }
+    }
+  },
+  "bench_process_resources": {
+    "cpu_user_s": 0.133,
+    "cpu_sys_s": 0.009,
+    "max_rss_mb": 49.08
+  }
+}

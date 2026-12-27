@@ -1,0 +1,15 @@
+{
+  "repository": "TPot.G",
+  "version": "17.0.0",
+  "requirements": [
+    {"id": "R-01", "requirement": "Rust-only playback for VLC (no silent Telethon fallback)", "status": "BROKEN", "finding": "F-010", "evidence": "E2"},
+    {"id": "R-02", "requirement": "No unnecessary Chats destination on Android TV", "status": "VERIFIED", "finding": "F-007 (parked dead file only)", "evidence": "E2"},
+    {"id": "R-03", "requirement": "Seek cancellation propagation in Rust core", "status": "PARTIAL", "finding": "F-011, F-012", "evidence": "E2"},
+    {"id": "R-04", "requirement": "Loopback & scoped LAN device token security", "status": "VERIFIED", "evidence": "E2"},
+    {"id": "R-05", "requirement": "AES-256-GCM session vault encryption", "status": "VERIFIED", "evidence": "E2"},
+    {"id": "R-06", "requirement": "Sensitive data log redaction", "status": "VERIFIED", "evidence": "E2"},
+    {"id": "R-07", "requirement": "Android Phone external player auth parity with TV", "status": "BROKEN", "finding": "F-009", "evidence": "E2"},
+    {"id": "R-08", "requirement": "Dirty-working-tree guard on source_git self-updater", "status": "BROKEN", "finding": "F-018", "evidence": "E3"},
+    {"id": "R-09", "requirement": "4-ABI JNI contract integrity", "status": "VERIFIED", "evidence": "E2"}
+  ]
+}
