@@ -426,7 +426,8 @@ fun TvPlayerScreen(
             .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory, extractorsFactory))
             .build()
             .apply {
-                setSeekParameters(SeekParameters.CLOSEST_SYNC)
+                // Phase 4: EXACT seeking ensures accurate presentation timestamp instead of closest sync point
+                setSeekParameters(SeekParameters.EXACT)
                 trackSelectionParameters = trackSelectionParameters.buildUpon().apply {
                     if (savedAudioCodes.isNotEmpty()) setPreferredAudioLanguages(*savedAudioCodes.toTypedArray())
                     if (!savedSubEnabled || savedSubLabel.equals("Off", ignoreCase = true)) {
