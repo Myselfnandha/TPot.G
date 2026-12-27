@@ -13,7 +13,7 @@ from contextlib import aclosing
 from collections import defaultdict
 from typing import Optional, Dict, Any, Union, Tuple, Set, DefaultDict
 
-from fastapi import APIRouter, HTTPException, Request, Response, Depends
+from fastapi import APIRouter, HTTPException, Query, Request, Response, Depends
 from fastapi.responses import StreamingResponse
 from starlette.requests import ClientDisconnect
 from telethon import errors, utils
@@ -79,28 +79,40 @@ async def _cleanup_transmux_entry(entry: Any) -> None:
         proc, stop_ev, f_task, s_task = entry
     else:
         proc, stop_ev, f_task, s_task = entry, None, None, None
-    if stop_ev is not None:
-        stop_ev.set()
-    # kill + reap with short timeouts so a wedged ffmpeg doesn't stall shutdown
-    for t in (f_task, s_task):
-        if t is not None and not t.done():
-            t.cancel()
+    try:
+        if stop_ev is not None:
+            stop_ev.set()
+        # kill + reap with short timeouts so a wedged ffmpeg doesn't stall shutdown
+        for t in (f_task, s_task):
+            if t is not None and not t.done():
+                t.cancel()
+                try:
+                    await asyncio.wait_for(asyncio.shield(t), timeout=1.0)
+                except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+                    pass
+        if proc is not None:
+            if getattr(proc, "returncode", None) is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+                except Exception:
+                    pass
             try:
-                await asyncio.wait_for(asyncio.shield(t), timeout=1.0)
-            except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+                await asyncio.wait_for(asyncio.shield(proc.wait()), timeout=2.0)
+            except (asyncio.TimeoutError, ProcessLookupError, Exception):
                 pass
-    if proc is not None:
-        if getattr(proc, "returncode", None) is None:
+    finally:
+        # Ensure proc is reaped even if an unexpected exception propagates
+        if proc is not None and getattr(proc, "returncode", None) is None:
             try:
                 proc.kill()
-            except ProcessLookupError:
-                pass
             except Exception:
                 pass
-        try:
-            await asyncio.wait_for(asyncio.shield(proc.wait()), timeout=2.0)
-        except (asyncio.TimeoutError, ProcessLookupError, Exception):
-            pass
+            try:
+                await asyncio.wait_for(asyncio.shield(proc.wait()), timeout=1.0)
+            except Exception:
+                pass
 
 
 class StreamIteratorHandle:
@@ -1255,7 +1267,7 @@ async def handle_transmux_stream(
     ]
     if input_target != "pipe:0":
         if ss > 0:
-            cmd.extend(["-ss", str(ss), "-accurate_seek"])
+            cmd.extend(["-ss", str(ss), "-noaccurate_seek"])
         cmd.extend(["-i", input_target])
     elif ss > 0 and file_size > 0 and (request.url.hostname or "").lower() not in ("test", "testserver"):
         from urllib.parse import quote as _url_quote
@@ -1290,7 +1302,7 @@ async def handle_transmux_stream(
             "-multiple_requests", "1",
             "-headers", f"X-Playback-Session-Id: {transmux_sess_id}\r\n",
             "-ss", str(ss),
-            "-accurate_seek",
+            "-noaccurate_seek",
             "-i", input_target,
         ])
     else:
@@ -1303,6 +1315,7 @@ async def handle_transmux_stream(
         "-map", f"0:a:{audio}?",
         "-c:v", "copy",
         "-c:a", "aac",
+        "-af", "aresample=async=1:first_pts=0",
         "-b:a", "192k",
         "-ac", "2",
         "-avoid_negative_ts", "make_zero",
@@ -1717,7 +1730,14 @@ async def _probe_media_streams_impl(
 
 
 @router.get("/api/media/videos/{chat_id}", dependencies=[Depends(verify_auth)])
-async def get_chat_videos(chat_id: str, request: Request, limit: int = 250, offset_id: int = 0, force_refresh: bool = False):
+async def get_chat_videos(
+    chat_id: str,
+    request: Request,
+    limit: int = 250,
+    offset_id: int = 0,
+    force_refresh: bool = False,
+    topic_id: Optional[int] = Query(None, ge=1, description="Optional forum topic ID"),
+):
     """
     Fetches video archives from a Telegram channel, group, or Saved Messages for the Cinema tab.
     Delegates to CinemaCatalog deep module with Stale-While-Revalidate caching.
@@ -1731,7 +1751,15 @@ async def get_chat_videos(chat_id: str, request: Request, limit: int = 250, offs
     else:
         client = await TelegramClientManager.get_client()
         tenant_uid = None
-    return await cinema_catalog.get_videos(client, chat_id, limit, offset_id, force_refresh, user_id=tenant_uid)
+    return await cinema_catalog.get_videos(
+        client,
+        chat_id,
+        limit,
+        offset_id,
+        force_refresh,
+        user_id=tenant_uid,
+        topic_id=topic_id,
+    )
 
 
 @router.post("/api/proxy/trigger", dependencies=[Depends(verify_auth)])
