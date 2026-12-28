@@ -141,6 +141,7 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
@@ -151,8 +152,17 @@ import com.tgpowersuite.app.TgPowerApp
 import com.tgpowersuite.app.core.RustCoreBridge
 import com.tgpowersuite.app.core.TelemetryClient
 import com.tgpowersuite.app.data.CredentialStore
+import com.tgpowersuite.app.tv.player.AdaptiveLoadControl
+import com.tgpowersuite.app.tv.player.AdaptivePolicySnapshot
 import com.tgpowersuite.app.tv.player.AudioTrackCandidate
 import com.tgpowersuite.app.tv.player.AudioTrackPrefs
+import com.tgpowersuite.app.tv.player.PlaybackCoordinator
+import com.tgpowersuite.app.tv.player.RebufferCause
+import com.tgpowersuite.app.tv.player.RecoveryActionExecutor
+import com.tgpowersuite.app.tv.player.RecoveryRuntimeHooks
+import com.tgpowersuite.app.tv.player.RecoverySignals
+import com.tgpowersuite.app.tv.player.RecoveryState
+import com.tgpowersuite.app.tv.player.RecoveryStateMachine
 import com.tgpowersuite.app.tv.player.SeekAccumulator
 import com.tgpowersuite.app.tv.player.StreamAuthHeaders
 import com.tgpowersuite.app.tv.ui.components.TvActionButton
@@ -225,6 +235,10 @@ data class TvPlayerRequest(
     val resumePositionMs: Long = 0L,
     val fileSize: Long = 0L,
     val mimeType: String? = null,
+    /// Phase 3: playback session ID to correlate all requests within a playback session.
+    val sessionId: String? = null,
+    /// Phase 3: playback generation - incremented on every seek/resume to invalidate obsolete reads.
+    val generationId: Long = 0L,
 )
 
 val TvPlayerRequestSaver: Saver<TvPlayerRequest?, Bundle> = Saver(
@@ -240,6 +254,8 @@ val TvPlayerRequestSaver: Saver<TvPlayerRequest?, Bundle> = Saver(
                 putLong("resumePositionMs", req.resumePositionMs)
                 putLong("fileSize", req.fileSize)
                 putString("mimeType", req.mimeType)
+                putString("sessionId", req.sessionId)
+                putLong("generationId", req.generationId)
             }
         }
     },
@@ -254,6 +270,8 @@ val TvPlayerRequestSaver: Saver<TvPlayerRequest?, Bundle> = Saver(
             resumePositionMs = bundle.getLong("resumePositionMs"),
             fileSize = bundle.getLong("fileSize"),
             mimeType = bundle.getString("mimeType"),
+            sessionId = bundle.getString("sessionId"),
+            generationId = bundle.getLong("generationId", 0L),
         )
     },
 )
@@ -346,6 +364,37 @@ fun TvPlayerScreen(
         mutableStateOf(SubtitleStylePrefs.loadFrom(tvPrefs, defaultSizeSp = initialSubSizeSp))
     }
     val playbackStartElapsedMs = remember(request.streamUrl) { SystemClock.elapsedRealtime() }
+    val playbackCoordinator = remember(request.streamUrl) {
+        PlaybackCoordinator(
+            sessionId = request.sessionId?.takeIf { it.isNotBlank() }
+                ?: java.util.UUID.randomUUID().toString(),
+            adaptiveEnabled = false,
+            clockMs = { SystemClock.elapsedRealtime() },
+        )
+    }
+    val recoveryStateMachine = remember(request.streamUrl) { RecoveryStateMachine() }
+    var lastNetworkCondition by remember(request.streamUrl) { mutableStateOf("UNKNOWN") }
+    var lastTelegramErrorKind by remember(request.streamUrl) { mutableStateOf<String?>(null) }
+    var decoderErrorCount by remember(request.streamUrl) { mutableIntStateOf(0) }
+    var pendingRecoveryPolicyTrigger by remember(request.streamUrl) { mutableIntStateOf(0) }
+    var pendingRecoveryForceP0 by remember(request.streamUrl) { mutableStateOf(false) }
+    val adaptiveLoadControl = remember(request.streamUrl) {
+        val baseLoadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 20_000,
+                /* maxBufferMs = */ 60_000,
+                /* bufferForPlaybackMs = */ 2_500,
+                /* bufferForPlaybackAfterRebufferMs = */ 6_000,
+            )
+            .setTargetBufferBytes(48 * 1024 * 1024)
+            .setPrioritizeTimeOverSizeThresholds(false)
+            .build()
+        AdaptiveLoadControl(
+            delegate = baseLoadControl,
+            clockMs = { SystemClock.elapsedRealtime() },
+            initialAdaptiveEnabled = false,
+        )
+    }
 
     val player = remember(request.streamUrl, decoderMode) {
         val renderersFactory = DefaultRenderersFactory(context).apply {
@@ -396,16 +445,6 @@ fun TvPlayerScreen(
         val extractorsFactory = DefaultExtractorsFactory()
             .setConstantBitrateSeekingEnabled(isCbrFriendlyContainer)
             .setConstantBitrateSeekingAlwaysEnabled(false)
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                /* minBufferMs = */ 20_000,
-                /* maxBufferMs = */ 60_000,
-                /* bufferForPlaybackMs = */ 2_500,
-                /* bufferForPlaybackAfterRebufferMs = */ 6_000,
-            )
-            .setTargetBufferBytes(48 * 1024 * 1024)
-            .setPrioritizeTimeOverSizeThresholds(false)
-            .build()
         val savedAudioCodes = audioTrackPrefs.getPreferredLanguageCodes(mediaKey)
             .ifEmpty { resolvePrefLangCodes(tvPrefs.getString("audio_lang", null)) }
         val savedSubLabel = tvPrefs.getString("subtitle_lang", null)
@@ -421,7 +460,7 @@ fun TvPlayerScreen(
 
         ExoPlayer.Builder(context, renderersFactory)
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
-            .setLoadControl(loadControl)
+            .setLoadControl(adaptiveLoadControl)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory, extractorsFactory))
             .build()
@@ -511,7 +550,15 @@ fun TvPlayerScreen(
         val clamped = if (dur > 0L) targetMs.coerceIn(0L, dur) else targetMs.coerceAtLeast(0L)
         currentPosMs = clamped
         scrubTargetMs = clamped
+        val newGen = playbackCoordinator.recordSeekCommitted()
+        recoveryStateMachine.reset()
+        lastTelegramErrorKind = null
+        pendingRecoveryForceP0 = false
         player.seekTo(clamped)
+        // Track latest generation in coordinator before returning.
+        if (newGen > 0L) {
+            pendingRecoveryPolicyTrigger++
+        }
     }
 
     fun seekBySafe(deltaMs: Long) {
@@ -532,7 +579,12 @@ fun TvPlayerScreen(
         val target = seekAccumulator.flush() ?: return
         currentPosMs = target
         scrubTargetMs = target
+        playbackCoordinator.recordSeekCommitted()
+        recoveryStateMachine.reset()
+        lastTelegramErrorKind = null
+        pendingRecoveryForceP0 = false
         player.seekTo(target)
+        pendingRecoveryPolicyTrigger++
     }
 
     fun togglePlayPause() {
@@ -616,6 +668,65 @@ fun TvPlayerScreen(
         hudInteractionTick++
     }
 
+    val recoveryActionExecutor = remember(request.streamUrl, playbackCoordinator, recoveryStateMachine) {
+        RecoveryActionExecutor(
+            sessionId = playbackCoordinator.sessionId,
+            clockMs = { SystemClock.elapsedRealtime() },
+            initialGeneration = playbackCoordinator.generation,
+            hooks = object : RecoveryRuntimeHooks {
+                override fun onSuppressPrefetchAndPrioritizeP0(sessionId: String, generation: Long) {
+                    pendingRecoveryForceP0 = true
+                    pendingRecoveryPolicyTrigger++
+                }
+
+                override fun onRetryTelegramFetch(sessionId: String, generation: Long, cause: RebufferCause) {
+                    // Reuse existing retry path (preserves token refresh, resume position, and flood-wait).
+                    if (errorCooldownSeconds <= 0) {
+                        retryPlayback()
+                    }
+                }
+
+                override fun onEvaluateDecoderFallback(sessionId: String, generation: Long, decoderName: String?) {
+                    // Surface controlled diagnostic without recreating ExoPlayer automatically.
+                    TelemetryClient.track(
+                        context = context,
+                        event = "decoder_fallback_recommended",
+                        player = "media3",
+                        meta = buildMap {
+                            decoderName?.let { put("decoder", it) }
+                            put("decoder_mode", decoderMode.lowercase(Locale.ROOT))
+                        },
+                    )
+                }
+
+                override fun onWaitForRecoveryBuffer(sessionId: String, generation: Long) {
+                    // Allow AdaptiveLoadControl / DefaultLoadControl to keep buffering without restart.
+                }
+
+                override fun onResumeProgressivePrefetch(sessionId: String, generation: Long) {
+                    pendingRecoveryForceP0 = false
+                    pendingRecoveryPolicyTrigger++
+                }
+
+                override fun onHoldExhausted(sessionId: String, generation: Long, cause: RebufferCause?) {
+                    hudVisible = true
+                    TelemetryClient.track(
+                        context = context,
+                        event = "recovery_exhausted",
+                        player = "media3",
+                        meta = buildMap {
+                            cause?.let { put("cause", it.name.lowercase(Locale.ROOT)) }
+                        },
+                    )
+                }
+
+                override fun onCancelObsoleteRecovery(sessionId: String, obsoleteGeneration: Long) {
+                    pendingRecoveryForceP0 = false
+                }
+            },
+        )
+    }
+
     DisposableEffect(player) {
         val mediaSession = runCatching {
             MediaSession.Builder(context, player)
@@ -639,6 +750,7 @@ fun TvPlayerScreen(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_READY) {
+                    playbackCoordinator.recordPlaybackReady(player.isPlaying)
                     if (playbackError != null) {
                         playbackError = null
                     }
@@ -674,6 +786,21 @@ fun TvPlayerScreen(
                             decoderFallbackEnabled = true,
                             decoderMode = decoderMode,
                         ),
+                    )
+                }
+            }
+
+            override fun onRenderedFirstFrame() {
+                val nowMs = SystemClock.elapsedRealtime()
+                playbackCoordinator.recordFirstRenderedFrame(nowMs)
+                if (recoveryStateMachine.state != RecoveryState.NORMAL_PLAYBACK) {
+                    val decision = recoveryStateMachine.recordRecoveredFrame(nowMs)
+                    recoveryActionExecutor.execute(
+                        eventSessionId = playbackCoordinator.sessionId,
+                        eventGeneration = playbackCoordinator.generation,
+                        decision = decision,
+                        decoderName = playbackCoordinator.lastDecoderName,
+                        nowMs = nowMs,
                     )
                 }
             }
@@ -749,7 +876,12 @@ fun TvPlayerScreen(
                 seekRepeatSeen = false
                 playbackError = formatPlaybackError(error)
                 val httpCode = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+                val isRendererErr = error is ExoPlaybackException && error.type == ExoPlaybackException.TYPE_RENDERER
+                if (isRendererErr) {
+                    decoderErrorCount++
+                }
                 errorSuppressVlc = httpCode == 429 || httpCode == 401 || httpCode == 403
+                val nowMs = SystemClock.elapsedRealtime()
                 errorCooldownSeconds = if (httpCode == 429) {
                     val retryAfter = (error.cause as? HttpDataSource.InvalidResponseCodeException)
                         ?.headerFields
@@ -758,17 +890,86 @@ fun TvPlayerScreen(
                         ?.value
                         ?.firstOrNull()
                         ?.toLongOrNull()
-                    (retryAfter ?: 30L).toInt().coerceAtLeast(1)
+                    val clampedWait = (retryAfter ?: 30L).coerceAtLeast(1L)
+                    lastTelegramErrorKind = "flood_wait"
+                    recoveryActionExecutor.recordFloodWait(clampedWait, nowMs)
+                    clampedWait.toInt()
                 } else {
+                    lastTelegramErrorKind = when (httpCode) {
+                        502, 504 -> "timeout"
+                        503 -> "dc_disconnect"
+                        else -> null
+                    }
                     0
                 }
+                val errDecision = recoveryStateMachine.onSignals(
+                    RecoverySignals(
+                        sessionId = playbackCoordinator.sessionId,
+                        generation = playbackCoordinator.generation,
+                        positionMs = player.currentPosition.coerceAtLeast(0L),
+                        bufferAheadMs = PlaybackCoordinator.calculateBufferAheadMs(
+                            player.currentPosition,
+                            player.bufferedPosition,
+                            player.duration,
+                        ),
+                        hasStartedPlaying = playbackCoordinator.hasStartedPlaying,
+                        isBuffering = false,
+                        isLoading = player.isLoading,
+                        isSeeking = playbackCoordinator.isSeeking,
+                        isResuming = playbackCoordinator.isResuming,
+                        playWhenReady = player.playWhenReady,
+                        isEnded = player.playbackState == Player.STATE_ENDED,
+                        networkCondition = lastNetworkCondition,
+                        telegramErrorKind = lastTelegramErrorKind,
+                        decoderErrorCount = decoderErrorCount,
+                        audioUnderrunCount = playbackCoordinator.audioUnderrunCount,
+                        decoderName = playbackCoordinator.lastDecoderName,
+                        nowMs = nowMs,
+                    ),
+                )
+                recoveryActionExecutor.execute(
+                    eventSessionId = playbackCoordinator.sessionId,
+                    eventGeneration = playbackCoordinator.generation,
+                    decision = errDecision,
+                    decoderName = playbackCoordinator.lastDecoderName,
+                    nowMs = nowMs,
+                )
                 hudVisible = true
             }
         }
+        val analyticsListener = object : AnalyticsListener {
+            override fun onDroppedVideoFrames(
+                eventTime: AnalyticsListener.EventTime,
+                droppedFrames: Int,
+                elapsedMs: Long,
+            ) {
+                playbackCoordinator.recordDroppedFrames(droppedFrames)
+            }
+
+            override fun onVideoDecoderInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                decoderName: String,
+                initializedTimestampMs: Long,
+                initializationDurationMs: Long,
+            ) {
+                playbackCoordinator.recordDecoderInitialized(decoderName)
+            }
+
+            override fun onAudioUnderrun(
+                eventTime: AnalyticsListener.EventTime,
+                bufferSize: Int,
+                bufferSizeMs: Long,
+                elapsedSinceLastFeedMs: Long,
+            ) {
+                playbackCoordinator.recordAudioUnderrun()
+            }
+        }
         player.addListener(listener)
+        player.addAnalyticsListener(analyticsListener)
         onDispose {
             flushDebouncedSeek()
             saveProgressNow()
+            player.removeAnalyticsListener(analyticsListener)
             player.removeListener(listener)
             mediaSession?.release()
             player.release()
@@ -800,6 +1001,81 @@ fun TvPlayerScreen(
             val d = player.duration
             if (d > 0L && d != C.TIME_UNSET) totalDurationMs = d
             delay(350L)
+        }
+    }
+
+    // Periodically report PlaybackBufferSnapshot to Rust policy bridge (coalesced;
+    // halted when paused; off main thread; never recreates ExoPlayer).
+    LaunchedEffect(player, playbackCoordinator, pendingRecoveryPolicyTrigger) {
+        var lastAppliedSeq = 0L
+        var lastAppliedGen = 0L
+        while (true) {
+            delay(PlaybackCoordinator.DEFAULT_SAMPLE_INTERVAL_MS)
+            val nowMs = SystemClock.elapsedRealtime()
+            val paused = !player.playWhenReady
+            val forceSend = pendingRecoveryPolicyTrigger > 0
+            if (!forceSend && !playbackCoordinator.shouldSendSnapshot(nowMs = nowMs, isPaused = paused)) {
+                continue
+            }
+            val api = RustCoreBridge.apiClientOrNull() ?: continue
+            val baseSnapshot = playbackCoordinator.buildSnapshot(
+                positionMs = player.currentPosition,
+                bufferedPositionMs = player.bufferedPosition,
+                durationMs = player.duration,
+                playbackSpeed = player.playbackParameters.speed.toDouble(),
+                playWhenReady = player.playWhenReady,
+                isPlaying = player.isPlaying,
+                isLoading = player.isLoading,
+                isBuffering = player.playbackState == Player.STATE_BUFFERING,
+                nowMs = nowMs,
+            )
+            val snapshot = if (pendingRecoveryForceP0) {
+                baseSnapshot.copy(playbackState = com.tgpowersuite.app.tv.player.PlaybackPolicyMode.LOW_BUFFER)
+            } else {
+                baseSnapshot
+            }
+            val recDecision = recoveryStateMachine.onSignals(
+                RecoverySignals(
+                    sessionId = playbackCoordinator.sessionId,
+                    generation = playbackCoordinator.generation,
+                    positionMs = snapshot.playbackPositionMs,
+                    bufferAheadMs = snapshot.bufferAheadMs,
+                    hasStartedPlaying = playbackCoordinator.hasStartedPlaying,
+                    isBuffering = snapshot.isBuffering,
+                    isLoading = snapshot.isLoading,
+                    isSeeking = playbackCoordinator.isSeeking,
+                    isResuming = playbackCoordinator.isResuming,
+                    playWhenReady = player.playWhenReady,
+                    isEnded = player.playbackState == Player.STATE_ENDED,
+                    networkCondition = lastNetworkCondition,
+                    telegramErrorKind = lastTelegramErrorKind,
+                    decoderErrorCount = decoderErrorCount,
+                    audioUnderrunCount = playbackCoordinator.audioUnderrunCount,
+                    decoderName = playbackCoordinator.lastDecoderName,
+                    nowMs = nowMs,
+                ),
+            )
+            recoveryActionExecutor.execute(
+                eventSessionId = playbackCoordinator.sessionId,
+                eventGeneration = playbackCoordinator.generation,
+                decision = recDecision,
+                decoderName = playbackCoordinator.lastDecoderName,
+                nowMs = nowMs,
+            )
+            val response = withContext(Dispatchers.IO) {
+                runCatching { api.postPlaybackPolicy(snapshot) }.getOrNull()
+            } ?: continue
+            lastNetworkCondition = response.networkCondition
+            val validated = AdaptivePolicySnapshot.validate(
+                response = response,
+                expectedSessionId = playbackCoordinator.sessionId,
+                currentGeneration = lastAppliedGen,
+                currentSequence = lastAppliedSeq,
+                nowMs = SystemClock.elapsedRealtime(),
+            ) ?: continue
+            lastAppliedGen = validated.generation
+            lastAppliedSeq = validated.sequenceNumber
+            adaptiveLoadControl.updatePolicy(validated)
         }
     }
 
