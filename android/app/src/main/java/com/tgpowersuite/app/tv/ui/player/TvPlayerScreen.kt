@@ -157,6 +157,7 @@ import com.tgpowersuite.app.tv.player.AdaptivePolicySnapshot
 import com.tgpowersuite.app.tv.player.AudioTrackCandidate
 import com.tgpowersuite.app.tv.player.AudioTrackPrefs
 import com.tgpowersuite.app.tv.player.PlaybackCoordinator
+import com.tgpowersuite.app.tv.player.PlaybackPerfRecorder
 import com.tgpowersuite.app.tv.player.PlayerBackAction
 import com.tgpowersuite.app.tv.player.PlayerStatusBadge
 import com.tgpowersuite.app.tv.player.RebufferCause
@@ -376,6 +377,13 @@ fun TvPlayerScreen(
         )
     }
     val recoveryStateMachine = remember(request.streamUrl) { RecoveryStateMachine() }
+    val perfRecorder = remember(request.streamUrl) {
+        PlaybackPerfRecorder(
+            sessionId = playbackCoordinator.sessionId,
+            playStartedAtMs = playbackStartElapsedMs,
+            initialGenerationId = playbackCoordinator.generation,
+        )
+    }
     var lastNetworkCondition by remember(request.streamUrl) { mutableStateOf("UNKNOWN") }
     var lastTelegramErrorKind by remember(request.streamUrl) { mutableStateOf<String?>(null) }
     var decoderErrorCount by remember(request.streamUrl) { mutableIntStateOf(0) }
@@ -557,6 +565,7 @@ fun TvPlayerScreen(
         recoveryStateMachine.reset()
         lastTelegramErrorKind = null
         pendingRecoveryForceP0 = false
+        perfRecorder.recordSeekRequested(playbackCoordinator.sessionId, newGen, SystemClock.elapsedRealtime())
         player.seekTo(clamped)
         // Track latest generation in coordinator before returning.
         if (newGen > 0L) {
@@ -586,6 +595,7 @@ fun TvPlayerScreen(
         recoveryStateMachine.reset()
         lastTelegramErrorKind = null
         pendingRecoveryForceP0 = false
+        perfRecorder.recordSeekRequested(playbackCoordinator.sessionId, playbackCoordinator.generation, SystemClock.elapsedRealtime())
         player.seekTo(target)
         pendingRecoveryPolicyTrigger++
     }
@@ -796,6 +806,7 @@ fun TvPlayerScreen(
             override fun onRenderedFirstFrame() {
                 val nowMs = SystemClock.elapsedRealtime()
                 playbackCoordinator.recordFirstRenderedFrame(nowMs)
+                perfRecorder.recordFirstRenderedFrame(playbackCoordinator.sessionId, playbackCoordinator.generation, nowMs)
                 if (recoveryStateMachine.state != RecoveryState.NORMAL_PLAYBACK) {
                     val decision = recoveryStateMachine.recordRecoveredFrame(nowMs)
                     recoveryActionExecutor.execute(
@@ -947,6 +958,7 @@ fun TvPlayerScreen(
                 elapsedMs: Long,
             ) {
                 playbackCoordinator.recordDroppedFrames(droppedFrames)
+                perfRecorder.recordDroppedFrames(playbackCoordinator.sessionId, playbackCoordinator.generation, droppedFrames)
             }
 
             override fun onVideoDecoderInitialized(
@@ -956,6 +968,12 @@ fun TvPlayerScreen(
                 initializationDurationMs: Long,
             ) {
                 playbackCoordinator.recordDecoderInitialized(decoderName)
+                perfRecorder.recordDecoderInitialized(
+                    playbackCoordinator.sessionId,
+                    playbackCoordinator.generation,
+                    initializationDurationMs,
+                    SystemClock.elapsedRealtime(),
+                )
             }
 
             override fun onAudioUnderrun(
@@ -965,6 +983,7 @@ fun TvPlayerScreen(
                 elapsedSinceLastFeedMs: Long,
             ) {
                 playbackCoordinator.recordAudioUnderrun()
+                perfRecorder.recordAudioUnderrun(playbackCoordinator.sessionId, playbackCoordinator.generation)
             }
         }
         player.addListener(listener)
