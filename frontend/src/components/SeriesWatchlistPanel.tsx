@@ -166,6 +166,7 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
   const [previewVideo, setPreviewVideo] = useState<CinemaVideo | null>(null);
   const [busyActionId, setBusyActionId] = useState<string | null>(null);
   const [confirmDeleteRuleId, setConfirmDeleteRuleId] = useState<string | null>(null);
+  const [autoPlaylistLaunching, setAutoPlaylistLaunching] = useState(false);
   const [continueWatching, setContinueWatching] = useState<ContinueWatchingItem[]>([]);
   const [defaultPlayerPref, setDefaultPlayerPref] = useState<'vlc' | 'web'>(() =>
     readStorage('tg_player_pref', 'vlc') === 'web' ? 'web' : 'vlc'
@@ -773,6 +774,45 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
       addToast({ type: 'success', title: 'Opening in VLC', message: `${det.series_title} ${det.episode_label} (${det.quality_label})` });
     } catch (err: any) {
       addToast({ type: 'error', title: 'VLC Error', message: err.message });
+    }
+  };
+
+  const handleLaunchAutoPlaylist = async () => {
+    if (!activeShow || !activeRule) return;
+    try {
+      setAutoPlaylistLaunching(true);
+      const currentSeasonNum =
+        activeSeasons[activeShow.id] ?? activeShow.seasons[0]?.seasonNumber ?? 1;
+      const currentSeason =
+        activeShow.seasons.find((s) => s.seasonNumber === currentSeasonNum) || activeShow.seasons[0] || null;
+      if (!currentSeason?.episodes?.length) {
+        addToast({ type: 'error', title: 'Auto Playlist', message: `No episodes found for ${activeShow.title}.` });
+        return;
+      }
+      const unwatched = currentSeason.episodes.filter((d) => (d.status ?? 'detected') !== 'watched');
+      unwatched.sort((a, b) => (a.episode_start || 0) - (b.episode_start || 0));
+      if (!unwatched.length) {
+        addToast({ type: 'info', title: 'Auto Playlist', message: `All ${currentSeason.label} episodes already watched.` });
+        return;
+      }
+      const items: CinemaVideo[] = unwatched.map((d) => ({
+        chat_id: d.chat_id,
+        message_id: d.message_id,
+        filename: d.filename,
+        series_name: d.series_title,
+        season: d.season,
+        episode: d.episode_start,
+        file_size: d.file_size || 0,
+        size: d.file_size || 0,
+        playback_seconds: 0,
+        title: d.episode_label,
+      }));
+      await api.launchVlcBatch(items, `${activeShow.title} — ${currentSeason.label}`);
+      addToast({ type: 'success', title: 'Auto Playlist → VLC', message: `${unwatched.length} episode(s) queued for ${activeShow.title}` });
+    } catch (err: any) {
+      addToast({ type: 'error', title: 'VLC Error', message: err?.message || 'Failed to launch VLC playlist' });
+    } finally {
+      setAutoPlaylistLaunching(false);
     }
   };
 
@@ -2028,6 +2068,17 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                           >
                             <RefreshCw className={`w-3.5 h-3.5 ${scanning ? 'animate-spin' : ''}`} />
                             <span>Check Now</span>
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={autoPlaylistLaunching || busyActionId !== null || !activeRule}
+                            onClick={() => void handleLaunchAutoPlaylist()}
+                            className="h-8 px-3 text-xs gap-1.5 font-medium cursor-pointer"
+                            title="Queue all unwatched episodes of current season to VLC"
+                          >
+                            <Play className={`w-3 h-3 ${autoPlaylistLaunching ? 'animate-pulse' : ''}`} />
+                            <span>Auto Playlist</span>
                           </Button>
                           {activeRule && (
                             <>

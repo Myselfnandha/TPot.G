@@ -1009,13 +1009,14 @@ class StreamEngine:
                             break
 
                 if last_rust_err:
-                    logger.info(
-                        f"STREAM [{clean_name}] Rust chunk fallback at {target_offset:,} "
-                        f"(tried {len(rust_candidates)} account(s)): {last_rust_err}"
+                    logger.warning(
+                        f"STREAM [{clean_name}] Rust failed at {target_offset:,} "
+                        f"(tried {len(rust_candidates)} account(s)): {last_rust_err} — "
+                        f"falling back to Telethon so playback continues"
                     )
 
-            if is_media_player:
-                reason = last_rust_err or ("rust core disabled for tenant" if not rust_allowed else "rust core unavailable")
+            if is_media_player and not rust_allowed:
+                reason = "rust core disabled for tenant"
                 raise RustOnlyPlaybackError(
                     f"Rust-only VLC playback failed (no Telethon fallback): {reason}"
                 )
