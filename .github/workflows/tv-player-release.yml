@@ -1,0 +1,322 @@
+name: TV Player Engine Release
+
+on:
+  push:
+    tags:
+      - 'tv-player-v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. tv-player-v17.13.0)'
+        required: false
+        default: 'tv-player-v17.13.0'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tv-player-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  verify:
+    name: Verify Rust Core & Android TV Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /usr/local/lib/android/sdk/ndk/28.2.13676358
+          key: android-ndk-28.2.13676358-${{ runner.os }}
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0 ndk;28.2.13676358'
+      - run: |
+          NDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME}}/ndk/28.2.13676358"
+          echo "ANDROID_NDK_HOME=${NDK_DIR}" >> "${GITHUB_ENV}"
+          echo "ANDROID_NDK_ROOT=${NDK_DIR}" >> "${GITHUB_ENV}"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: clippy, rustfmt
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: android/tg_core_rust
+          cache-on-failure: true
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: verify-jni-cache
+        with:
+          path: android/app/src/main/jniLibs/arm64-v8a
+          key: jni-android-arm64-v8a-${{ hashFiles('android/tg_core_rust/src/**', 'android/tg_core_rust/Cargo.toml', 'android/tg_core_rust/Cargo.lock') }}
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2
+        if: steps.verify-jni-cache.outputs.cache-hit != 'true'
+        with:
+          tool: cargo-ndk
+      - working-directory: android/tg_core_rust
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked --all-targets
+          mkdir -p ../../perf-artifacts
+          cargo test --locked --test phase10_perf_harness -- --nocapture | sed -n 's/^PHASE10_REPORT_JSON=//p' > ../../perf-artifacts/phase10_host_report.json
+          python3 -c 'import json, os; p="../../perf-artifacts/phase10_host_report.json"; d=json.load(open(p)); d["ci_commit_sha"]=os.environ.get("GITHUB_SHA","unknown"); d["ci_tier"]="host_mock_no_tv_device"; json.dump(d, open(p,"w"), indent=2)'
+      - working-directory: android/tg_core_rust
+        if: steps.verify-jni-cache.outputs.cache-hit != 'true'
+        run: cargo ndk -t arm64-v8a -P 26 -o ../app/src/main/jniLibs build --release
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-read-only: false
+      - working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:compileTvDebugKotlin :app:testTvDebugUnitTest --parallel --max-workers=4 --build-cache --configuration-cache --no-daemon -Dorg.gradle.jvmargs="-Xmx4g -XX:+UseParallelGC -Dcom.android.tools.r8.threadCount=4"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: tv-player-perf-and-tests-${{ github.sha }}
+          retention-days: 14
+          if-no-files-found: warn
+          path: |
+            perf-artifacts/phase10_host_report.json
+            android/app/build/test-results/testTvDebugUnitTest/
+
+  resolve-version:
+    name: Resolve TV Player Version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.ver.outputs.tag }}
+      ver: ${{ steps.ver.outputs.ver }}
+      version_code: ${{ steps.ver.outputs.version_code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: ver
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" == refs/tags/tv-player-v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [ -n "${INPUT_TAG:-}" ]; then
+            TAG="${INPUT_TAG}"
+          else
+            TAG="tv-player-v17.13.0"
+          fi
+          VER="${TAG#tv-player-v}"
+          VERSION_CODE="$(python3 -c 'import sys; sys.path.insert(0, "scripts"); from bump_version import compute_version_code; print(compute_version_code(sys.argv[1]))' "${VER}")"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "ver=${VER}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "Resolved TV player release: ${TAG} (${VER}, versionCode=${VERSION_CODE})"
+
+  build-jni:
+    name: Build TV Rust JNI (${{ matrix.abi }})
+    needs: [resolve-version]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            target: aarch64-linux-android
+          - abi: armeabi-v7a
+            target: armv7-linux-androideabi
+          - abi: x86_64
+            target: x86_64-linux-android
+          - abi: x86
+            target: i686-linux-android
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: jni-cache
+        with:
+          path: android/app/src/main/jniLibs/${{ matrix.abi }}
+          key: jni-android-${{ matrix.abi }}-${{ hashFiles('android/tg_core_rust/src/**', 'android/tg_core_rust/Cargo.toml', 'android/tg_core_rust/Cargo.lock') }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.jni-cache.outputs.cache-hit != 'true'
+        with:
+          path: /usr/local/lib/android/sdk/ndk/28.2.13676358
+          key: android-ndk-28.2.13676358-${{ runner.os }}
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        if: steps.jni-cache.outputs.cache-hit != 'true'
+        with:
+          packages: 'ndk;28.2.13676358'
+      - if: steps.jni-cache.outputs.cache-hit != 'true'
+        run: |
+          NDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME}}/ndk/28.2.13676358"
+          echo "ANDROID_NDK_HOME=${NDK_DIR}" >> "${GITHUB_ENV}"
+          echo "ANDROID_NDK_ROOT=${NDK_DIR}" >> "${GITHUB_ENV}"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        if: steps.jni-cache.outputs.cache-hit != 'true'
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: steps.jni-cache.outputs.cache-hit != 'true'
+        with:
+          workspaces: android/tg_core_rust
+          key: android-${{ matrix.abi }}
+          cache-on-failure: true
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2
+        if: steps.jni-cache.outputs.cache-hit != 'true'
+        with:
+          tool: cargo-ndk,sccache
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.jni-cache.outputs.cache-hit != 'true'
+        with:
+          path: ~/.cache/sccache
+          key: sccache-android-${{ matrix.abi }}-${{ hashFiles('android/tg_core_rust/Cargo.lock') }}
+          restore-keys: sccache-android-${{ matrix.abi }}-
+      - working-directory: android/tg_core_rust
+        if: steps.jni-cache.outputs.cache-hit != 'true'
+        env:
+          RUSTC_WRAPPER: sccache
+        run: |
+          cargo ndk -t ${{ matrix.abi }} -P 26 -o ../app/src/main/jniLibs build --release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tv-jni-${{ matrix.abi }}
+          path: android/app/src/main/jniLibs/
+          if-no-files-found: error
+          retention-days: 1
+
+  package-tv:
+    name: Package Android TV APK (Universal)
+    needs: [build-jni, resolve-version]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: tv-jni-*
+          path: android/app/src/main/jniLibs/
+          merge-multiple: true
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-read-only: false
+      - name: Configure Signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYSTORE_OUT="${RUNNER_TEMP}/release.keystore"
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] && [ -n "${ANDROID_KEY_ALIAS:-}" ] && [ -n "${ANDROID_KEY_PASSWORD:-}" ]; then
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '\r\n ' | base64 --decode > "${KEYSTORE_OUT}"
+            echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_OUT}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEYSTORE_PASSWORD=${ANDROID_KEYSTORE_PASSWORD}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEY_ALIAS=${ANDROID_KEY_ALIAS}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEY_PASSWORD=${ANDROID_KEY_PASSWORD}" >> "${GITHUB_ENV}"
+          else
+            echo "Notice: Using ephemeral CI signing keystore for TV player prerelease."
+            EPHEMERAL_PASS="$(openssl rand -hex 24)"
+            echo "::add-mask::${EPHEMERAL_PASS}"
+            keytool -genkeypair \
+              -keystore "${KEYSTORE_OUT}" \
+              -storetype PKCS12 \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 365 \
+              -alias "tgpowersuite-tv-ci" \
+              -storepass "${EPHEMERAL_PASS}" \
+              -keypass "${EPHEMERAL_PASS}" \
+              -dname "CN=T.pot.g TV Player CI, OU=AndroidTV, O=T.pot.g, C=US"
+            echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_OUT}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEYSTORE_PASSWORD=${EPHEMERAL_PASS}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEY_ALIAS=tgpowersuite-tv-ci" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEY_PASSWORD=${EPHEMERAL_PASS}" >> "${GITHUB_ENV}"
+          fi
+      - working-directory: android
+        run: |
+          chmod +x gradlew
+          VER="${{ needs.resolve-version.outputs.ver }}"
+          VC="${{ needs.resolve-version.outputs.version_code }}"
+          ./gradlew :app:assembleTvRelease \
+            -PTPOT_ABI=arm64-v8a,armeabi-v7a,x86_64,x86 \
+            -PVERSION_CODE=${VC} \
+            -PVERSION_NAME="${VER}" \
+            -PTPOT_FAST_RELEASE=true \
+            --parallel --max-workers=4 --build-cache --configuration-cache --no-daemon \
+            -Dorg.gradle.jvmargs="-Xmx4g -XX:+UseParallelGC -Dcom.android.tools.r8.threadCount=4"
+      - run: |
+          set -euo pipefail
+          VER="${{ needs.resolve-version.outputs.ver }}"
+          mkdir -p dist
+          APK_PATH="android/app/build/outputs/apk/tv/release/app-tv-release.apk"
+          test -s "${APK_PATH}"
+          "${ANDROID_SDK_ROOT:-${ANDROID_HOME}}/build-tools/35.0.0/apksigner" verify --print-certs "${APK_PATH}"
+          python3 android/scripts/verify_apk_abis.py "${APK_PATH}"
+          OUT_NAME="TPot.G-${VER}-android-tv-player-engine-universal.apk"
+          cp "${APK_PATH}" "dist/${OUT_NAME}"
+          rm -f "${RUNNER_TEMP}/release.keystore"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tv-player-release-apk
+          path: dist/TPot.G-*-android-tv-player-engine-universal.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-tv-release:
+    name: Publish Separate TV Player GitHub Release
+    runs-on: ubuntu-latest
+    needs: [verify, resolve-version, package-tv]
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: release-artifacts/
+          pattern: tv-player-release-apk
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: perf-artifacts/
+          pattern: tv-player-perf-and-tests-*
+          merge-multiple: true
+      - name: Generate Checksums
+        env:
+          VER: ${{ needs.resolve-version.outputs.ver }}
+        run: |
+          set -euo pipefail
+          APK="release-artifacts/TPot.G-${VER}-android-tv-player-engine-universal.apk"
+          test -s "${APK}"
+          (cd release-artifacts && sha256sum TPot.G-*-android-tv-player-engine-universal.apk > SHA256SUMS-tv-player.txt)
+          cat release-artifacts/SHA256SUMS-tv-player.txt
+      - name: Create Separate Prerelease GitHub Release
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve-version.outputs.tag }}
+          VER: ${{ needs.resolve-version.outputs.ver }}
+        run: |
+          set -euo pipefail
+          NOTES="Separate Android TV Player Engine prerelease (Phases 0–14.3). AdaptiveLoadControl and AdaptiveScheduler remain disabled by default. Host/emulator tests do not certify physical TV HDR/Dolby Vision/HDMI passthrough."
+          if ! gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release create "${TAG}" \
+              --title "TPot.G TV Player Engine ${TAG}" \
+              --target "${GITHUB_SHA}" \
+              --prerelease \
+              --notes "${NOTES}"
+          fi
+          gh release upload "${TAG}" \
+            "release-artifacts/TPot.G-${VER}-android-tv-player-engine-universal.apk" \
+            "release-artifacts/SHA256SUMS-tv-player.txt" \
+            --clobber
+          if [ -f "perf-artifacts/phase10_host_report.json" ]; then
+            gh release upload "${TAG}" "perf-artifacts/phase10_host_report.json" --clobber
+          fi

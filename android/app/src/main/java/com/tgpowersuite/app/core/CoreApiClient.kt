@@ -4,6 +4,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import com.tgpowersuite.app.tv.player.AdaptivePolicyRecommendationDto
+import com.tgpowersuite.app.tv.player.PlaybackBufferSnapshot
+import com.tgpowersuite.app.tv.player.PlaybackPolicyResponse
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -181,6 +184,10 @@ data class CoreStreamUrl(
     val url: String,
     val sizeBytes: Long,
     val mimeType: String,
+    /// Phase 3: playback session ID to correlate requests within a playback session.
+    val sessionId: String? = null,
+    /// Phase 3: playback generation - incremented on every seek/resume to invalidate obsolete reads.
+    val generationId: Long = 0L,
 )
 
 data class CoreTask(
@@ -598,6 +605,8 @@ class CoreApiClient(
         chatId: Long,
         messageId: Long,
         filename: String? = null,
+        sessionId: String? = null,
+        generationId: Long = 0L,
     ): CoreStreamUrl = withContext(Dispatchers.IO) {
         val body = JSONObject()
             .put("chat_id", chatId)
@@ -605,11 +614,19 @@ class CoreApiClient(
         if (!filename.isNullOrBlank()) {
             body.put("filename", filename)
         }
+        if (!sessionId.isNullOrBlank()) {
+            body.put("session_id", sessionId)
+        }
+        if (generationId > 0) {
+            body.put("generation_id", generationId)
+        }
         val json = requestJson("POST", "/v1/stream/url", body)
         CoreStreamUrl(
             url = json.getString("url"),
             sizeBytes = json.optSafeLong("size_bytes", 0L),
             mimeType = json.optSafeString("mime_type", "application/octet-stream"),
+            sessionId = json.optNullableString("session_id"),
+            generationId = json.optSafeLong("generation_id", 0L),
         )
     }
 
@@ -651,6 +668,73 @@ class CoreApiClient(
         val json = requestJson("POST", "/v1/cache/clear", JSONObject())
         json.optSafeLong("freed_bytes", 0L)
     }
+
+    /**
+     * Phase 6.5 — Posts an Android `PlaybackBufferSnapshot` to the local Rust
+     * policy bridge (`POST /v1/playback/policy`) and returns the typed policy
+     * recommendation without mutating Media3 `LoadControl`.
+     */
+    suspend fun postPlaybackPolicy(snapshot: PlaybackBufferSnapshot): PlaybackPolicyResponse =
+        withContext(Dispatchers.IO) {
+            val body = JSONObject()
+                .put("playback_session_id", snapshot.playbackSessionId)
+                .put("playback_generation", snapshot.playbackGeneration)
+                .put("sequence_number", snapshot.sequenceNumber)
+                .put("playback_position_ms", snapshot.playbackPositionMs)
+                .put("buffered_position_ms", snapshot.bufferedPositionMs)
+                .put("buffer_ahead_ms", snapshot.bufferAheadMs)
+                .put("playback_speed", snapshot.playbackSpeed)
+                .put("playback_state", snapshot.playbackState.name)
+                .put("is_playing", snapshot.isPlaying)
+                .put("is_loading", snapshot.isLoading)
+                .put("is_buffering", snapshot.isBuffering)
+                .put("rebuffer_count", snapshot.rebufferCount)
+                .put("dropped_frames", snapshot.droppedFrames)
+                .put("decoder_stall_count", snapshot.decoderstallCount)
+                .put("observed_at_monotonic_ms", snapshot.observedAtMonotonicMs)
+            snapshot.declaredBitrateBps?.let { body.put("declared_bitrate_bps", it) }
+            snapshot.observedConsumptionBps?.let { body.put("observed_consumption_bps", it) }
+            snapshot.observedConsumptionWindowMs?.let { body.put("observed_consumption_window_ms", it) }
+
+            val json = requestJson("POST", "/v1/playback/policy", body, readTimeoutMs = 5_000)
+            val recObj = json.optJSONObject("recommendation")
+            val rec = recObj?.let {
+                AdaptivePolicyRecommendationDto(
+                    effectiveMode = it.optSafeString("effective_mode", "NORMAL"),
+                    startupBufferTargetMs = it.optSafeLong("startup_buffer_target_ms", 2_000L),
+                    rebufferRecoveryTargetMs = it.optSafeLong("rebuffer_recovery_target_ms", 5_000L),
+                    normalBufferTargetMs = it.optSafeLong("normal_buffer_target_ms", 20_000L),
+                    maxBufferTargetMs = it.optSafeLong("max_buffer_target_ms", 60_000L),
+                    prefetchPageDepth = it.optSafeInt("prefetch_page_depth", 0),
+                    recommendedConcurrency = it.optSafeInt("recommended_concurrency", 1),
+                    requestTimeoutSecs = it.optSafeLong("request_timeout_secs", 12L),
+                    recoveryMode = it.optSafeString("recovery_mode", "NONE"),
+                    criticalPriority = it.optSafeInt("critical_priority", 1),
+                    confidence = it.optSafeString("confidence", "LOW"),
+                    confidenceScore = it.optSafeDouble("confidence_score", 0.0),
+                    bandwidthHeadroomRatio = if (!it.has("bandwidth_headroom_ratio") || it.isNull("bandwidth_headroom_ratio")) {
+                        null
+                    } else {
+                        it.optDouble("bandwidth_headroom_ratio")
+                    },
+                    estimatedTimeToExhaustionMs = if (!it.has("estimated_time_to_exhaustion_ms") || it.isNull("estimated_time_to_exhaustion_ms")) {
+                        null
+                    } else {
+                        it.optLong("estimated_time_to_exhaustion_ms")
+                    },
+                )
+            }
+            PlaybackPolicyResponse(
+                accepted = json.optBoolean("accepted", false),
+                playbackSessionId = json.optSafeString("playback_session_id", snapshot.playbackSessionId),
+                playbackGeneration = json.optSafeLong("playback_generation", snapshot.playbackGeneration),
+                sequenceNumber = json.optSafeLong("sequence_number", snapshot.sequenceNumber),
+                adaptiveSchedulerEnabled = json.optBoolean("adaptive_scheduler_enabled", false),
+                schedulerApplied = json.optBoolean("scheduler_applied", false),
+                networkCondition = json.optSafeString("network_condition", "UNKNOWN"),
+                recommendation = rec,
+            )
+        }
 
     suspend fun fetchLibraryFromBackend(
         lanUrl: String,

@@ -11,6 +11,45 @@ pub const MAX_ERROR_LOGS: usize = 50;
 const MAX_LOG_MSG_LEN: usize = 512;
 const MAX_STACK_LEN: usize = 2048;
 
+/// Bounded rolling sample window size for true percentile calculations.
+pub const DEFAULT_SAMPLE_WINDOW: usize = 128;
+/// Bounded rolling outcome window size for failure-rate estimation.
+pub const DEFAULT_OUTCOME_WINDOW: usize = 32;
+/// Maximum number of per-DC or per-account isolated estimators retained.
+pub const MAX_DC_ESTIMATORS: usize = 16;
+pub const MAX_ACCOUNT_ESTIMATORS: usize = 16;
+/// Samples older than this are flagged as stale so policy falls back to conservative defaults.
+pub const STALE_SAMPLE_THRESHOLD_SECS: u64 = 30;
+/// Minimum dwell time before transitioning between network conditions.
+pub const DEFAULT_MIN_DWELL_SECS: u64 = 5;
+/// EWMA smoothing factor for throughput, latency, and jitter.
+const ESTIMATOR_ALPHA: f64 = 0.25;
+/// Minimum samples before initial network condition classification locks in.
+const MIN_CLASSIFY_SAMPLES: u64 = 3;
+/// Consecutive healthy classifications required to leave `RECOVERING`.
+const RECOVERY_STREAK_REQUIRED: u32 = 3;
+/// Consecutive degraded/changed classifications required to switch profile.
+const TRANSITION_STREAK_REQUIRED: u32 = 2;
+
+// Classification thresholds (MB/s = bytes/sec / (1024*1024)):
+// - POOR: < 0.75 MB/s (6 Mbps), RTT > 3500ms, or >= 35% failure rate.
+// - UNSTABLE: 15-35% failure rate, or jitter >= 250ms and >= 60% of EWMA RTT,
+//   or heavy tail (p95 > 4000ms while EWMA < 2500ms).
+// - EXCELLENT: >= 6.0 MB/s (48 Mbps), RTT <= 600ms, jitter <= 180ms, < 5% failures.
+// - GOOD: healthy baseline between POOR/UNSTABLE and EXCELLENT.
+pub const THRESHOLD_POOR_THROUGHPUT_MBS: f64 = 0.75;
+pub const THRESHOLD_EXCELLENT_THROUGHPUT_MBS: f64 = 6.0;
+pub const THRESHOLD_POOR_RTT_MS: f64 = 3_500.0;
+pub const THRESHOLD_EXCELLENT_RTT_MS: f64 = 600.0;
+pub const THRESHOLD_EXCELLENT_JITTER_MS: f64 = 180.0;
+pub const THRESHOLD_UNSTABLE_JITTER_MS: f64 = 250.0;
+pub const THRESHOLD_UNSTABLE_JITTER_RATIO: f64 = 0.60;
+pub const THRESHOLD_POOR_FAILURE_RATE: f64 = 0.35;
+pub const THRESHOLD_UNSTABLE_FAILURE_RATE: f64 = 0.15;
+pub const THRESHOLD_EXCELLENT_FAILURE_RATE: f64 = 0.05;
+pub const THRESHOLD_HEAVY_TAIL_P95_MS: f64 = 4_000.0;
+pub const THRESHOLD_HEAVY_TAIL_EWMA_CEIL_MS: f64 = 2_500.0;
+
 const BLOCKED_META_KEYS: &[&str] = &[
     "token",
     "bot_token",
@@ -109,6 +148,613 @@ pub struct TelemetryEvent {
     pub message: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum NetworkCondition {
+    /// Insufficient or stale samples — not yet verified.
+    #[default]
+    Unknown,
+    Excellent,
+    Good,
+    Unstable,
+    Poor,
+    Recovering,
+}
+
+/// Bounded rolling window for true nearest-rank / interpolated percentile
+/// calculation. Never derived from EWMA.
+#[derive(Clone, Debug)]
+pub struct RollingWindow {
+    samples: VecDeque<f64>,
+    capacity: usize,
+}
+
+impl RollingWindow {
+    pub fn new(capacity: usize) -> Self {
+        let cap = capacity.max(1);
+        Self {
+            samples: VecDeque::with_capacity(cap),
+            capacity: cap,
+        }
+    }
+
+    pub fn push(&mut self, value: f64) {
+        if !value.is_finite() || value < 0.0 {
+            return;
+        }
+        while self.samples.len() >= self.capacity {
+            self.samples.pop_front();
+        }
+        self.samples.push_back(value);
+    }
+
+    pub fn len(&self) -> usize {
+        self.samples.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.samples.is_empty()
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// Computes linear-interpolated percentile for `p` in `[0.0, 100.0]`.
+    pub fn percentile(&self, p: f64) -> Option<f64> {
+        if self.samples.is_empty() {
+            return None;
+        }
+        let mut sorted: Vec<f64> = self.samples.iter().copied().collect();
+        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let clamped_p = p.clamp(0.0, 100.0) / 100.0;
+        let idx = clamped_p * (sorted.len() - 1) as f64;
+        let lo = idx.floor() as usize;
+        let hi = idx.ceil() as usize;
+        if lo == hi {
+            Some(sorted[lo])
+        } else {
+            let frac = idx - lo as f64;
+            Some(sorted[lo] + frac * (sorted[hi] - sorted[lo]))
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct ThroughputSnapshot {
+    /// Smoothed network throughput in bytes per second (excludes cache hits).
+    pub ewma_bps: f64,
+    /// Smoothed network throughput in MiB/s (`ewma_bps / (1024 * 1024)`).
+    pub ewma_mbs: f64,
+    /// 50th percentile raw throughput in bytes per second.
+    pub p50_bps: f64,
+    /// 95th percentile raw throughput in bytes per second.
+    pub p95_bps: f64,
+    /// 99th percentile raw throughput in bytes per second.
+    pub p99_bps: f64,
+    /// Most recent raw throughput sample in bytes per second.
+    pub last_bps: f64,
+    /// Total cumulative network fetches recorded.
+    pub samples: u64,
+    /// Number of raw samples currently retained in the rolling percentile window.
+    pub window_sample_count: usize,
+}
+
+/// EWMA-based network throughput estimator with bounded rolling percentiles.
+/// Callers must pass **network bytes only** (excluding RAM/disk/singleflight
+/// cache hits).
+#[derive(Clone, Debug)]
+pub struct ThroughputEstimator {
+    alpha: f64,
+    ewma_bps: f64,
+    last_bps: f64,
+    samples: u64,
+    window: RollingWindow,
+}
+
+impl Default for ThroughputEstimator {
+    fn default() -> Self {
+        Self::new(DEFAULT_SAMPLE_WINDOW, ESTIMATOR_ALPHA)
+    }
+}
+
+impl ThroughputEstimator {
+    pub fn new(window_capacity: usize, alpha: f64) -> Self {
+        Self {
+            alpha: alpha.clamp(0.01, 1.0),
+            ewma_bps: 0.0,
+            last_bps: 0.0,
+            samples: 0,
+            window: RollingWindow::new(window_capacity),
+        }
+    }
+
+    /// Records one completed Telegram network fetch.
+    /// `bytes` must exclude cache-hit deliveries. Zero-byte fetches are ignored.
+    pub fn record_fetch(&mut self, bytes: usize, duration_ms: u64) {
+        if bytes == 0 {
+            return;
+        }
+        let secs = (duration_ms.max(1) as f64) / 1000.0;
+        let raw_bps = (bytes as f64) / secs;
+        self.record_bps(raw_bps);
+    }
+
+    pub fn record_bps(&mut self, raw_bps: f64) {
+        if !raw_bps.is_finite() || raw_bps <= 0.0 {
+            return;
+        }
+        let dampened = if self.samples >= MIN_CLASSIFY_SAMPLES && self.ewma_bps > 0.0 {
+            let lo = (self.ewma_bps / 3.0).max(1.0);
+            let hi = (self.ewma_bps * 3.0).max(1024.0);
+            raw_bps.clamp(lo, hi)
+        } else {
+            raw_bps
+        };
+        if self.samples == 0 {
+            self.ewma_bps = dampened;
+        } else {
+            self.ewma_bps = self.alpha * dampened + (1.0 - self.alpha) * self.ewma_bps;
+        }
+        self.last_bps = raw_bps;
+        self.samples += 1;
+        // Rolling window retains actual raw samples so P50/P95/P99 reflect real spread.
+        self.window.push(raw_bps);
+    }
+
+    pub fn ewma_bps(&self) -> f64 {
+        self.ewma_bps
+    }
+
+    pub fn ewma_mbs(&self) -> f64 {
+        self.ewma_bps / (1024.0 * 1024.0)
+    }
+
+    pub fn samples(&self) -> u64 {
+        self.samples
+    }
+
+    pub fn window_len(&self) -> usize {
+        self.window.len()
+    }
+
+    pub fn snapshot(&self) -> ThroughputSnapshot {
+        let round1 = |v: f64| (v * 10.0).round() / 10.0;
+        ThroughputSnapshot {
+            ewma_bps: round1(self.ewma_bps),
+            ewma_mbs: ((self.ewma_mbs()) * 1000.0).round() / 1000.0,
+            p50_bps: round1(self.window.percentile(50.0).unwrap_or(0.0)),
+            p95_bps: round1(self.window.percentile(95.0).unwrap_or(0.0)),
+            p99_bps: round1(self.window.percentile(99.0).unwrap_or(0.0)),
+            last_bps: round1(self.last_bps),
+            samples: self.samples,
+            window_sample_count: self.window.len(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct LatencySnapshot {
+    pub ewma_ms: f64,
+    pub jitter_ms: f64,
+    pub p50_ms: f64,
+    pub p95_ms: f64,
+    pub p99_ms: f64,
+    pub last_ms: u64,
+    pub queue_wait_ewma_ms: f64,
+    pub queue_wait_p50_ms: f64,
+    pub queue_wait_p95_ms: f64,
+    pub queue_wait_p99_ms: f64,
+    pub samples: u64,
+    /// Number of raw network RTT samples currently in the rolling percentile window.
+    pub network_sample_count: usize,
+    /// Number of raw queue-wait samples currently in the rolling percentile window.
+    pub queue_wait_sample_count: usize,
+}
+
+/// EWMA-based network RTT and jitter estimator, keeping queue waiting time
+/// strictly separate from network wire latency.
+#[derive(Clone, Debug)]
+pub struct LatencyEstimator {
+    alpha: f64,
+    ewma_ms: f64,
+    jitter_ms: f64,
+    last_ms: u64,
+    samples: u64,
+    network_window: RollingWindow,
+    queue_wait_ewma_ms: f64,
+    queue_wait_samples: u64,
+    queue_wait_window: RollingWindow,
+}
+
+impl Default for LatencyEstimator {
+    fn default() -> Self {
+        Self::new(DEFAULT_SAMPLE_WINDOW, ESTIMATOR_ALPHA)
+    }
+}
+
+impl LatencyEstimator {
+    pub fn new(window_capacity: usize, alpha: f64) -> Self {
+        Self {
+            alpha: alpha.clamp(0.01, 1.0),
+            ewma_ms: 0.0,
+            jitter_ms: 0.0,
+            last_ms: 0,
+            samples: 0,
+            network_window: RollingWindow::new(window_capacity),
+            queue_wait_ewma_ms: 0.0,
+            queue_wait_samples: 0,
+            queue_wait_window: RollingWindow::new(window_capacity),
+        }
+    }
+
+    /// Records pure MTProto network RPC latency (excluding semaphore/pacer wait).
+    pub fn record_network_latency_ms(&mut self, elapsed_ms: u64) {
+        let raw = elapsed_ms as f64;
+        // Match existing DcRttState outlier damping so one extreme spike does
+        // not corrupt EWMA.
+        let dampened = if self.samples >= MIN_CLASSIFY_SAMPLES && self.ewma_ms > 0.0 {
+            raw.min((self.ewma_ms * 3.0).max(5_000.0))
+        } else {
+            raw
+        };
+        if self.samples == 0 {
+            self.ewma_ms = dampened;
+            self.jitter_ms = 0.0;
+        } else {
+            let diff = (dampened - self.ewma_ms).abs();
+            self.jitter_ms = self.alpha * diff + (1.0 - self.alpha) * self.jitter_ms;
+            self.ewma_ms = self.alpha * dampened + (1.0 - self.alpha) * self.ewma_ms;
+        }
+        self.last_ms = elapsed_ms;
+        self.samples += 1;
+        self.network_window.push(raw);
+    }
+
+    /// Records local semaphore/pacer queue waiting duration separately from wire RTT.
+    pub fn record_queue_wait_ms(&mut self, wait_ms: u64) {
+        let raw = wait_ms as f64;
+        if self.queue_wait_samples == 0 {
+            self.queue_wait_ewma_ms = raw;
+        } else {
+            self.queue_wait_ewma_ms =
+                self.alpha * raw + (1.0 - self.alpha) * self.queue_wait_ewma_ms;
+        }
+        self.queue_wait_samples += 1;
+        self.queue_wait_window.push(raw);
+    }
+
+    pub fn ewma_ms(&self) -> f64 {
+        self.ewma_ms
+    }
+
+    pub fn jitter_ms(&self) -> f64 {
+        self.jitter_ms
+    }
+
+    pub fn samples(&self) -> u64 {
+        self.samples
+    }
+
+    pub fn window_len(&self) -> usize {
+        self.network_window.len()
+    }
+
+    pub fn snapshot(&self) -> LatencySnapshot {
+        let round1 = |v: f64| (v * 10.0).round() / 10.0;
+        LatencySnapshot {
+            ewma_ms: round1(self.ewma_ms),
+            jitter_ms: round1(self.jitter_ms),
+            p50_ms: round1(self.network_window.percentile(50.0).unwrap_or(0.0)),
+            p95_ms: round1(self.network_window.percentile(95.0).unwrap_or(0.0)),
+            p99_ms: round1(self.network_window.percentile(99.0).unwrap_or(0.0)),
+            last_ms: self.last_ms,
+            queue_wait_ewma_ms: round1(self.queue_wait_ewma_ms),
+            queue_wait_p50_ms: round1(self.queue_wait_window.percentile(50.0).unwrap_or(0.0)),
+            queue_wait_p95_ms: round1(self.queue_wait_window.percentile(95.0).unwrap_or(0.0)),
+            queue_wait_p99_ms: round1(self.queue_wait_window.percentile(99.0).unwrap_or(0.0)),
+            samples: self.samples,
+            network_sample_count: self.network_window.len(),
+            queue_wait_sample_count: self.queue_wait_window.len(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct NetworkEstimate {
+    pub condition: NetworkCondition,
+    pub failure_rate: f64,
+    pub transitions: u64,
+    /// Whether the estimator has enough non-stale samples to trust `condition`.
+    pub is_stale: bool,
+    /// Milliseconds since the last network sample (None if no sample yet).
+    pub last_sample_age_ms: Option<u64>,
+    pub throughput: ThroughputSnapshot,
+    pub latency: LatencySnapshot,
+}
+
+/// Combined throughput + latency + failure-rate estimator with hysteresis
+/// and minimum dwell time to prevent oscillation between network profiles.
+#[derive(Clone, Debug)]
+pub struct NetworkEstimator {
+    pub throughput: ThroughputEstimator,
+    pub latency: LatencyEstimator,
+    outcomes: VecDeque<bool>,
+    outcome_capacity: usize,
+    condition: NetworkCondition,
+    initialized: bool,
+    min_dwell: std::time::Duration,
+    last_transition: Instant,
+    last_sample_at: Option<Instant>,
+    pending_condition: Option<NetworkCondition>,
+    pending_streak: u32,
+    transitions: u64,
+}
+
+impl Default for NetworkEstimator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl NetworkEstimator {
+    pub fn new() -> Self {
+        Self::with_config(
+            DEFAULT_SAMPLE_WINDOW,
+            DEFAULT_OUTCOME_WINDOW,
+            std::time::Duration::from_secs(DEFAULT_MIN_DWELL_SECS),
+        )
+    }
+
+    pub fn with_config(
+        sample_window: usize,
+        outcome_window: usize,
+        min_dwell: std::time::Duration,
+    ) -> Self {
+        let out_cap = outcome_window.max(1);
+        Self {
+            throughput: ThroughputEstimator::new(sample_window, ESTIMATOR_ALPHA),
+            latency: LatencyEstimator::new(sample_window, ESTIMATOR_ALPHA),
+            outcomes: VecDeque::with_capacity(out_cap),
+            outcome_capacity: out_cap,
+            condition: NetworkCondition::Unknown,
+            initialized: false,
+            min_dwell,
+            last_transition: Instant::now(),
+            last_sample_at: None,
+            pending_condition: None,
+            pending_streak: 0,
+            transitions: 0,
+        }
+    }
+
+    pub fn record_network_success(&mut self, bytes: usize, network_latency_ms: u64) {
+        self.record_network_success_at(bytes, network_latency_ms, Instant::now());
+    }
+
+    pub fn record_network_success_at(
+        &mut self,
+        bytes: usize,
+        network_latency_ms: u64,
+        now: Instant,
+    ) {
+        self.throughput.record_fetch(bytes, network_latency_ms);
+        self.latency.record_network_latency_ms(network_latency_ms);
+        self.last_sample_at = Some(now);
+        self.push_outcome(true);
+        self.evaluate_condition_at(now);
+    }
+
+    pub fn record_queue_wait(&mut self, wait_ms: u64) {
+        self.latency.record_queue_wait_ms(wait_ms);
+    }
+
+    pub fn record_failure(&mut self) {
+        self.record_failure_at(Instant::now());
+    }
+
+    pub fn record_failure_at(&mut self, now: Instant) {
+        self.last_sample_at = Some(now);
+        self.push_outcome(false);
+        self.evaluate_condition_at(now);
+    }
+
+    fn push_outcome(&mut self, ok: bool) {
+        while self.outcomes.len() >= self.outcome_capacity {
+            self.outcomes.pop_front();
+        }
+        self.outcomes.push_back(ok);
+    }
+
+    pub fn failure_rate(&self) -> f64 {
+        if self.outcomes.is_empty() {
+            return 0.0;
+        }
+        let fails = self.outcomes.iter().filter(|ok| !**ok).count();
+        (fails as f64) / (self.outcomes.len() as f64)
+    }
+
+    pub fn condition(&self) -> NetworkCondition {
+        self.condition
+    }
+
+    pub fn transitions(&self) -> u64 {
+        self.transitions
+    }
+
+    /// Raw instantaneous classification before hysteresis.
+    pub fn classify_raw(&self) -> NetworkCondition {
+        let total_events = self.outcomes.len() as u64;
+        if total_events < MIN_CLASSIFY_SAMPLES {
+            return NetworkCondition::Unknown;
+        }
+
+        let failure_rate = self.failure_rate();
+        let ewma_mbs = self.throughput.ewma_mbs();
+        let ewma_rtt = self.latency.ewma_ms();
+        let jitter = self.latency.jitter_ms();
+        let p95_rtt = self.latency.network_window.percentile(95.0).unwrap_or(0.0);
+        let has_tput = self.throughput.samples() > 0;
+        let has_rtt = self.latency.samples() > 0;
+
+        if failure_rate >= THRESHOLD_POOR_FAILURE_RATE
+            || (has_tput && ewma_mbs < THRESHOLD_POOR_THROUGHPUT_MBS)
+            || (has_rtt && ewma_rtt > THRESHOLD_POOR_RTT_MS)
+        {
+            return NetworkCondition::Poor;
+        }
+
+        let jitter_ratio = if ewma_rtt > 0.0 {
+            jitter / ewma_rtt
+        } else {
+            0.0
+        };
+        let high_jitter = jitter >= THRESHOLD_UNSTABLE_JITTER_MS
+            && jitter_ratio >= THRESHOLD_UNSTABLE_JITTER_RATIO;
+        let heavy_tail = has_rtt
+            && p95_rtt > THRESHOLD_HEAVY_TAIL_P95_MS
+            && ewma_rtt < THRESHOLD_HEAVY_TAIL_EWMA_CEIL_MS;
+
+        if failure_rate >= THRESHOLD_UNSTABLE_FAILURE_RATE || high_jitter || heavy_tail {
+            return NetworkCondition::Unstable;
+        }
+
+        if has_tput
+            && has_rtt
+            && ewma_mbs >= THRESHOLD_EXCELLENT_THROUGHPUT_MBS
+            && ewma_rtt <= THRESHOLD_EXCELLENT_RTT_MS
+            && jitter <= THRESHOLD_EXCELLENT_JITTER_MS
+            && failure_rate < THRESHOLD_EXCELLENT_FAILURE_RATE
+        {
+            return NetworkCondition::Excellent;
+        }
+
+        NetworkCondition::Good
+    }
+
+    pub fn evaluate_condition_at(&mut self, now: Instant) -> NetworkCondition {
+        if (self.outcomes.len() as u64) < MIN_CLASSIFY_SAMPLES {
+            return self.condition;
+        }
+
+        let raw = self.classify_raw();
+        if !self.initialized {
+            self.condition = raw;
+            self.initialized = true;
+            self.last_transition = now;
+            self.pending_condition = None;
+            self.pending_streak = 0;
+            return self.condition;
+        }
+
+        if raw == self.condition {
+            self.pending_condition = None;
+            self.pending_streak = 0;
+            return self.condition;
+        }
+
+        if self.pending_condition == Some(raw) {
+            self.pending_streak = self.pending_streak.saturating_add(1);
+        } else {
+            self.pending_condition = Some(raw);
+            self.pending_streak = 1;
+        }
+
+        let dwell_elapsed = now.duration_since(self.last_transition) >= self.min_dwell;
+        if !dwell_elapsed {
+            return self.condition;
+        }
+
+        let improving_from_degraded =
+            matches!(
+                self.condition,
+                NetworkCondition::Poor | NetworkCondition::Unstable
+            ) && matches!(raw, NetworkCondition::Good | NetworkCondition::Excellent);
+
+        if improving_from_degraded {
+            if self.pending_streak >= TRANSITION_STREAK_REQUIRED {
+                self.condition = NetworkCondition::Recovering;
+                self.last_transition = now;
+                self.pending_condition = None;
+                self.pending_streak = 0;
+                self.transitions += 1;
+            }
+            return self.condition;
+        }
+
+        if self.condition == NetworkCondition::Recovering {
+            let is_healthy = matches!(raw, NetworkCondition::Good | NetworkCondition::Excellent);
+            if is_healthy {
+                if self.pending_streak >= RECOVERY_STREAK_REQUIRED {
+                    self.condition = raw;
+                    self.last_transition = now;
+                    self.pending_condition = None;
+                    self.pending_streak = 0;
+                    self.transitions += 1;
+                }
+            } else if self.pending_streak >= TRANSITION_STREAK_REQUIRED {
+                self.condition = raw;
+                self.last_transition = now;
+                self.pending_condition = None;
+                self.pending_streak = 0;
+                self.transitions += 1;
+            }
+            return self.condition;
+        }
+
+        if self.pending_streak >= TRANSITION_STREAK_REQUIRED {
+            self.condition = raw;
+            self.last_transition = now;
+            self.pending_condition = None;
+            self.pending_streak = 0;
+            self.transitions += 1;
+        }
+        self.condition
+    }
+
+    pub fn is_stale_at(&self, now: Instant) -> bool {
+        match self.last_sample_at {
+            None => true,
+            Some(t) => {
+                now.saturating_duration_since(t)
+                    >= std::time::Duration::from_secs(STALE_SAMPLE_THRESHOLD_SECS)
+            }
+        }
+    }
+
+    pub fn snapshot(&self) -> NetworkEstimate {
+        self.snapshot_at(Instant::now())
+    }
+
+    pub fn snapshot_at(&self, now: Instant) -> NetworkEstimate {
+        let is_stale = self.is_stale_at(now);
+        let last_sample_age_ms = self
+            .last_sample_at
+            .map(|t| now.saturating_duration_since(t).as_millis() as u64);
+        let condition = if is_stale || (self.outcomes.len() as u64) < MIN_CLASSIFY_SAMPLES {
+            NetworkCondition::Unknown
+        } else {
+            self.condition
+        };
+        NetworkEstimate {
+            condition,
+            failure_rate: (self.failure_rate() * 1000.0).round() / 1000.0,
+            transitions: self.transitions,
+            is_stale,
+            last_sample_age_ms,
+            throughput: self.throughput.snapshot(),
+            latency: self.latency.snapshot(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct NetworkEstimatorSnapshot {
+    pub global: NetworkEstimate,
+    pub per_dc: BTreeMap<i32, NetworkEstimate>,
+    pub per_account: BTreeMap<usize, NetworkEstimate>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct TelemetryMetrics {
     pub uptime_secs: u64,
@@ -133,6 +779,7 @@ pub struct TelemetryMetrics {
     pub active_streams: usize,
     pub per_dc: Vec<DcTelemetry>,
     pub recent_errors: Vec<TelemetryEvent>,
+    pub network: NetworkEstimatorSnapshot,
 }
 
 pub struct ActiveStreamGuard {
@@ -154,6 +801,9 @@ struct MutableTelemetry {
     recent_errors: VecDeque<TelemetryEvent>,
     context_info: VecDeque<TelemetryContextInfo>,
     logs: VecDeque<TelemetryLogEntry>,
+    network_estimator: NetworkEstimator,
+    dc_estimators: BTreeMap<i32, NetworkEstimator>,
+    account_estimators: BTreeMap<usize, NetworkEstimator>,
 }
 
 pub struct TelemetryStore {
@@ -777,13 +1427,28 @@ impl TelemetryStore {
     }
 
     pub fn record_chunk_success(&self, dc_id: i32, bytes: usize, latency_ms: u64) {
+        self.record_chunk_success_for_slot(None, dc_id, bytes, latency_ms, None);
+    }
+
+    /// Records a completed Telegram network fetch (never cache hits!) with
+    /// optional account `slot` isolation and separated `queue_wait_ms`.
+    pub fn record_chunk_success_for_slot(
+        &self,
+        slot: Option<usize>,
+        dc_id: i32,
+        bytes: usize,
+        network_latency_ms: u64,
+        queue_wait_ms: Option<u64>,
+    ) {
         let bytes_u64 = bytes as u64;
         self.chunks_served.fetch_add(1, Ordering::Relaxed);
         self.bytes_delivered.fetch_add(bytes_u64, Ordering::Relaxed);
         self.total_latency_ms
-            .fetch_add(latency_ms, Ordering::Relaxed);
-        self.last_latency_ms.store(latency_ms, Ordering::Relaxed);
+            .fetch_add(network_latency_ms, Ordering::Relaxed);
+        self.last_latency_ms
+            .store(network_latency_ms, Ordering::Relaxed);
 
+        let now = Instant::now();
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let entry = inner.per_dc.entry(dc_id).or_insert_with(|| DcTelemetry {
             dc_id,
@@ -791,9 +1456,79 @@ impl TelemetryStore {
         });
         entry.chunks_served += 1;
         entry.bytes_delivered += bytes_u64;
-        entry.total_latency_ms += latency_ms;
-        entry.last_latency_ms = latency_ms;
+        entry.total_latency_ms += network_latency_ms;
+        entry.last_latency_ms = network_latency_ms;
         entry.recompute_avg();
+
+        inner
+            .network_estimator
+            .record_network_success_at(bytes, network_latency_ms, now);
+        if let Some(wait) = queue_wait_ms {
+            inner.network_estimator.record_queue_wait(wait);
+        }
+
+        if inner.dc_estimators.contains_key(&dc_id) || inner.dc_estimators.len() < MAX_DC_ESTIMATORS
+        {
+            let est = inner.dc_estimators.entry(dc_id).or_default();
+            est.record_network_success_at(bytes, network_latency_ms, now);
+            if let Some(wait) = queue_wait_ms {
+                est.record_queue_wait(wait);
+            }
+        }
+
+        if let Some(s) = slot {
+            if inner.account_estimators.contains_key(&s)
+                || inner.account_estimators.len() < MAX_ACCOUNT_ESTIMATORS
+            {
+                let est = inner.account_estimators.entry(s).or_default();
+                est.record_network_success_at(bytes, network_latency_ms, now);
+                if let Some(wait) = queue_wait_ms {
+                    est.record_queue_wait(wait);
+                }
+            }
+        }
+    }
+
+    pub fn record_request_failure(&self, slot: Option<usize>, dc_id: i32) {
+        let now = Instant::now();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.network_estimator.record_failure_at(now);
+        if inner.dc_estimators.contains_key(&dc_id) || inner.dc_estimators.len() < MAX_DC_ESTIMATORS
+        {
+            inner
+                .dc_estimators
+                .entry(dc_id)
+                .or_default()
+                .record_failure_at(now);
+        }
+        if let Some(s) = slot {
+            if inner.account_estimators.contains_key(&s)
+                || inner.account_estimators.len() < MAX_ACCOUNT_ESTIMATORS
+            {
+                inner
+                    .account_estimators
+                    .entry(s)
+                    .or_default()
+                    .record_failure_at(now);
+            }
+        }
+    }
+
+    pub fn network_snapshot(&self) -> NetworkEstimatorSnapshot {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        NetworkEstimatorSnapshot {
+            global: inner.network_estimator.snapshot(),
+            per_dc: inner
+                .dc_estimators
+                .iter()
+                .map(|(k, v)| (*k, v.snapshot()))
+                .collect(),
+            per_account: inner
+                .account_estimators
+                .iter()
+                .map(|(k, v)| (*k, v.snapshot()))
+                .collect(),
+        }
     }
 
     pub fn record_retry(&self, dc_id: i32) {
@@ -814,6 +1549,10 @@ impl TelemetryStore {
             ..DcTelemetry::default()
         });
         entry.timeouts += 1;
+        inner.network_estimator.record_failure();
+        if let Some(est) = inner.dc_estimators.get_mut(&dc_id) {
+            est.record_failure();
+        }
         Self::push_event(&mut inner.recent_errors, dc_id, "timeout", message);
     }
 
@@ -860,6 +1599,15 @@ impl TelemetryStore {
         });
         entry.flood_waits += 1;
         entry.last_flood_wait_secs = wait_secs;
+        inner.network_estimator.record_failure();
+        if inner.dc_estimators.contains_key(&dc_id) || inner.dc_estimators.len() < MAX_DC_ESTIMATORS
+        {
+            inner
+                .dc_estimators
+                .entry(dc_id)
+                .or_default()
+                .record_failure();
+        }
         Self::push_event(
             &mut inner.recent_errors,
             dc_id,
@@ -876,6 +1624,15 @@ impl TelemetryStore {
             ..DcTelemetry::default()
         });
         entry.errors += 1;
+        inner.network_estimator.record_failure();
+        if inner.dc_estimators.contains_key(&dc_id) || inner.dc_estimators.len() < MAX_DC_ESTIMATORS
+        {
+            inner
+                .dc_estimators
+                .entry(dc_id)
+                .or_default()
+                .record_failure();
+        }
         Self::push_event(&mut inner.recent_errors, dc_id, kind, message);
     }
 
@@ -1030,6 +1787,19 @@ impl TelemetryStore {
             active_streams: self.active_streams.load(Ordering::Relaxed),
             per_dc: inner.per_dc.values().cloned().collect(),
             recent_errors: inner.recent_errors.iter().cloned().collect(),
+            network: NetworkEstimatorSnapshot {
+                global: inner.network_estimator.snapshot(),
+                per_dc: inner
+                    .dc_estimators
+                    .iter()
+                    .map(|(k, v)| (*k, v.snapshot()))
+                    .collect(),
+                per_account: inner
+                    .account_estimators
+                    .iter()
+                    .map(|(k, v)| (*k, v.snapshot()))
+                    .collect(),
+            },
         }
     }
 }
@@ -1186,5 +1956,259 @@ mod tests {
                 .len(),
             MAX_CONTEXT_INFO_LOGS
         );
+    }
+
+    #[test]
+    fn test_rolling_window_percentile_correctness_and_bounds() {
+        let mut w = RollingWindow::new(10);
+        assert_eq!(w.percentile(50.0), None);
+        for v in 1..=20 {
+            w.push(v as f64);
+        }
+        // Bounded to the last 10 values: 11..=20.
+        assert_eq!(w.len(), 10);
+        assert_eq!(w.capacity(), 10);
+        assert!((w.percentile(0.0).unwrap() - 11.0).abs() < 1e-9);
+        assert!((w.percentile(50.0).unwrap() - 15.5).abs() < 1e-9);
+        assert!((w.percentile(95.0).unwrap() - 19.55).abs() < 1e-9);
+        assert!((w.percentile(100.0).unwrap() - 20.0).abs() < 1e-9);
+        // Invalid/negative samples are ignored.
+        w.push(f64::NAN);
+        w.push(-5.0);
+        assert_eq!(w.len(), 10);
+    }
+
+    #[test]
+    fn test_fast_stable_network_classified_excellent() {
+        let mut est = NetworkEstimator::with_config(64, 32, std::time::Duration::from_secs(5));
+        let t0 = Instant::now();
+        // 8 MB/s (512 KiB in 64 ms), low RTT, zero jitter, zero failures.
+        for i in 0..10 {
+            est.record_network_success_at(
+                524_288,
+                64,
+                t0 + std::time::Duration::from_millis(i * 100),
+            );
+        }
+        let snap = est.snapshot();
+        assert_eq!(snap.condition, NetworkCondition::Excellent);
+        assert!(snap.throughput.ewma_mbs >= THRESHOLD_EXCELLENT_THROUGHPUT_MBS);
+        assert!(snap.latency.ewma_ms <= THRESHOLD_EXCELLENT_RTT_MS);
+        assert!(snap.latency.jitter_ms < 5.0);
+        assert_eq!(snap.failure_rate, 0.0);
+    }
+
+    #[test]
+    fn test_slow_stable_network_classified_poor() {
+        let mut est = NetworkEstimator::with_config(64, 32, std::time::Duration::from_secs(5));
+        let t0 = Instant::now();
+        // 512 KiB in 2000 ms => ~0.25 MB/s (< 0.75 MB/s).
+        for i in 0..8 {
+            est.record_network_success_at(524_288, 2_000, t0 + std::time::Duration::from_secs(i));
+        }
+        let snap = est.snapshot();
+        assert_eq!(snap.condition, NetworkCondition::Poor);
+        assert!(snap.throughput.ewma_mbs < THRESHOLD_POOR_THROUGHPUT_MBS);
+        assert!(snap.latency.jitter_ms < 1.0);
+    }
+
+    #[test]
+    fn test_sudden_bandwidth_reduction_ignores_single_outlier_then_adapts() {
+        let mut est = NetworkEstimator::with_config(64, 32, std::time::Duration::from_secs(5));
+        let t0 = Instant::now();
+        for i in 0..6 {
+            est.record_network_success_at(
+                524_288,
+                60,
+                t0 + std::time::Duration::from_millis(i * 100),
+            );
+        }
+        assert_eq!(est.condition(), NetworkCondition::Excellent);
+
+        // One sudden slow fetch must NOT immediately flip the profile.
+        est.record_network_success_at(524_288, 4_000, t0 + std::time::Duration::from_secs(2));
+        assert_eq!(est.condition(), NetworkCondition::Excellent);
+
+        // Sustained slow fetches after dwell time eventually converge to Poor.
+        for i in 0..20 {
+            est.record_network_success_at(
+                524_288,
+                4_000,
+                t0 + std::time::Duration::from_secs(6 + i),
+            );
+        }
+        assert_eq!(est.condition(), NetworkCondition::Poor);
+    }
+
+    #[test]
+    fn test_high_latency_and_jitter_classified_unstable() {
+        let mut est = NetworkEstimator::with_config(64, 32, std::time::Duration::from_secs(2));
+        let t0 = Instant::now();
+        // Alternating 150ms and 1800ms keeps EWMA moderate while driving high jitter.
+        for i in 0..12 {
+            let rtt = if i % 2 == 0 { 150 } else { 1_800 };
+            let bytes = 524_288 * 2;
+            est.record_network_success_at(bytes, rtt, t0 + std::time::Duration::from_secs(i));
+        }
+        let snap = est.snapshot();
+        assert_eq!(snap.condition, NetworkCondition::Unstable);
+        assert!(snap.latency.jitter_ms >= THRESHOLD_UNSTABLE_JITTER_MS);
+    }
+
+    #[test]
+    fn test_intermittent_failures_classify_unstable_then_poor() {
+        let mut est = NetworkEstimator::with_config(64, 20, std::time::Duration::from_secs(2));
+        let t0 = Instant::now();
+        // 512 KiB in 64 ms => 8.0 MB/s (>= 6.0 MB/s Excellent threshold).
+        for i in 0..10 {
+            est.record_network_success_at(
+                524_288,
+                64,
+                t0 + std::time::Duration::from_millis(i * 50),
+            );
+        }
+        assert_eq!(est.condition(), NetworkCondition::Excellent);
+
+        // 3 failures out of 13 => ~23% failure rate => Unstable after dwell.
+        for i in 0..3 {
+            est.record_failure_at(t0 + std::time::Duration::from_secs(3 + i));
+        }
+        assert_eq!(est.condition(), NetworkCondition::Unstable);
+
+        // Heavy failures drive failure_rate >= 35% => Poor after dwell.
+        for i in 0..6 {
+            est.record_failure_at(t0 + std::time::Duration::from_secs(8 + i));
+        }
+        assert_eq!(est.condition(), NetworkCondition::Poor);
+    }
+
+    #[test]
+    fn test_network_recovery_uses_recovering_state_and_hysteresis() {
+        let mut est = NetworkEstimator::with_config(64, 16, std::time::Duration::from_secs(3));
+        let t0 = Instant::now();
+        for i in 0..6 {
+            est.record_network_success_at(
+                524_288,
+                3_000,
+                t0 + std::time::Duration::from_millis(i * 100),
+            );
+        }
+        assert_eq!(est.condition(), NetworkCondition::Poor);
+
+        // Fast fetches begin: during dwell, stay Poor.
+        for i in 0..6 {
+            est.record_network_success_at(
+                524_288,
+                50,
+                t0 + std::time::Duration::from_millis(1_000 + i * 100),
+            );
+        }
+        assert_eq!(est.condition(), NetworkCondition::Poor);
+
+        // After dwell, transition into RECOVERING (not directly to Excellent/Good).
+        let mut saw_recovering = false;
+        for i in 0..10 {
+            let cond = est.record_and_get(524_288, 50, t0 + std::time::Duration::from_secs(4 + i));
+            if cond == NetworkCondition::Recovering {
+                saw_recovering = true;
+            }
+        }
+        assert!(saw_recovering, "must pass through RECOVERING state");
+        // After sustained dwell + streak, promotes out of RECOVERING.
+        for i in 0..8 {
+            est.record_network_success_at(524_288, 50, t0 + std::time::Duration::from_secs(15 + i));
+        }
+        assert!(matches!(
+            est.condition(),
+            NetworkCondition::Good | NetworkCondition::Excellent
+        ));
+    }
+
+    impl NetworkEstimator {
+        fn record_and_get(
+            &mut self,
+            bytes: usize,
+            network_latency_ms: u64,
+            now: Instant,
+        ) -> NetworkCondition {
+            self.record_network_success_at(bytes, network_latency_ms, now);
+            self.condition()
+        }
+    }
+
+    #[test]
+    fn test_cache_hits_excluded_and_dc_account_isolation() {
+        let store = TelemetryStore::new();
+        // Cache hits must NOT contribute to network throughput or RTT samples.
+        for _ in 0..100 {
+            store.record_ram_hit();
+            store.record_disk_hit();
+            store.record_singleflight_hit();
+        }
+        let snap0 = store.network_snapshot();
+        assert_eq!(snap0.global.throughput.samples, 0);
+        assert_eq!(snap0.global.latency.samples, 0);
+
+        // DC 1 on slot 0 is fast; DC 4 on slot 1 is slow; queue wait tracked separately.
+        for _ in 0..6 {
+            store.record_chunk_success_for_slot(Some(0), 1, 524_288, 60, Some(15));
+            store.record_chunk_success_for_slot(Some(1), 4, 524_288, 2_500, Some(400));
+        }
+
+        let snap = store.network_snapshot();
+        assert_eq!(snap.per_dc.len(), 2);
+        assert_eq!(snap.per_account.len(), 2);
+        assert_eq!(snap.per_dc[&1].condition, NetworkCondition::Excellent);
+        assert_eq!(snap.per_dc[&4].condition, NetworkCondition::Poor);
+        assert!((snap.per_dc[&1].latency.ewma_ms - 60.0).abs() < 1.0);
+        assert!((snap.per_dc[&1].latency.queue_wait_ewma_ms - 15.0).abs() < 1.0);
+        assert!((snap.per_dc[&4].latency.ewma_ms - 2_500.0).abs() < 1.0);
+        assert!((snap.per_dc[&4].latency.queue_wait_ewma_ms - 400.0).abs() < 1.0);
+        assert_eq!(snap.per_account[&0].condition, NetworkCondition::Excellent);
+        assert_eq!(snap.per_account[&1].condition, NetworkCondition::Poor);
+    }
+
+    #[test]
+    fn test_concurrent_estimator_updates_and_memory_bounds() {
+        let store = Arc::new(TelemetryStore::new());
+        let mut handles = Vec::new();
+        for t in 0..8usize {
+            let st = Arc::clone(&store);
+            handles.push(std::thread::spawn(move || {
+                for i in 0..50u64 {
+                    let dc = ((t % 3) + 1) as i32;
+                    st.record_chunk_success_for_slot(Some(t), dc, 524_288, 80 + (i % 50), Some(10));
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let snap = store.network_snapshot();
+        assert_eq!(snap.global.throughput.samples, 400);
+        assert_eq!(snap.global.latency.samples, 400);
+        assert_eq!(snap.per_dc.len(), 3);
+        assert_eq!(snap.per_account.len(), 8);
+
+        // Verify rolling windows stay bounded even after > DEFAULT_SAMPLE_WINDOW updates.
+        let inner = store.inner.lock().unwrap();
+        assert_eq!(
+            inner.network_estimator.throughput.window_len(),
+            DEFAULT_SAMPLE_WINDOW
+        );
+        assert_eq!(
+            inner.network_estimator.latency.window_len(),
+            DEFAULT_SAMPLE_WINDOW
+        );
+        assert!(inner.network_estimator.outcomes.len() <= DEFAULT_OUTCOME_WINDOW);
+
+        // Verify DC/account estimator map caps are enforced.
+        drop(inner);
+        for d in 100..150 {
+            store.record_chunk_success_for_slot(Some(d as usize), d, 1024, 100, None);
+        }
+        let inner = store.inner.lock().unwrap();
+        assert!(inner.dc_estimators.len() <= MAX_DC_ESTIMATORS);
+        assert!(inner.account_estimators.len() <= MAX_ACCOUNT_ESTIMATORS);
     }
 }

@@ -27,6 +27,10 @@ use subtle::ConstantTimeEq;
 use tokio::sync::RwLock;
 
 use crate::cache::{DiskLruCache, RamRingCache, CHUNK_PAGE_SIZE};
+use crate::policy::{
+    AdaptivePlaybackPolicy, AdaptivePolicyRecommendation, MediaConsumptionEstimator,
+    PlaybackBufferSnapshot, PlaybackState, PolicyConfidence,
+};
 use crate::range::{parse_http_range, RangeOutcome};
 use crate::safety::{extract_flood_wait_secs, AntiBanPacer};
 use crate::session::{
@@ -58,6 +62,10 @@ const FILENAME_ENCODE_SET: &AsciiSet = &CONTROLS
 const EPHEMERAL_STREAM_TOKEN_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 const MAX_EPHEMERAL_STREAM_TOKENS: usize = 256;
 
+/// Phase 2: initial Telegram read for startup. Small enough to return the first
+/// slice promptly, while a full 512 KB page is still prefetched behind it.
+const CHUNK_STARTUP_CHUNK_BYTES: usize = 128 * 1024;
+
 #[derive(Clone, Debug)]
 pub struct EphemeralStreamToken {
     pub chat_id: i64,
@@ -71,11 +79,38 @@ pub struct ApiConfig {
     pub api_hash: String,
 }
 
+pub const MAX_PLAYBACK_SESSIONS: usize = 16;
+
+pub struct SessionCoordinatorState {
+    pub last_generation: u64,
+    pub last_sequence: u64,
+    pub last_buffer: PlaybackBufferSnapshot,
+    pub consumption: MediaConsumptionEstimator,
+    pub policy: AdaptivePlaybackPolicy,
+    pub last_recommendation: Option<AdaptivePolicyRecommendation>,
+    pub last_updated: std::time::Instant,
+}
+
+impl Default for SessionCoordinatorState {
+    fn default() -> Self {
+        Self {
+            last_generation: 0,
+            last_sequence: 0,
+            last_buffer: PlaybackBufferSnapshot::default(),
+            consumption: MediaConsumptionEstimator::default(),
+            policy: AdaptivePlaybackPolicy::default(),
+            last_recommendation: None,
+            last_updated: std::time::Instant::now(),
+        }
+    }
+}
+
 pub struct AppState {
     pub files_dir: PathBuf,
     pub auth_token: String,
     pub stream_token: String,
     pub ephemeral_stream_tokens: std::sync::Mutex<HashMap<String, EphemeralStreamToken>>,
+    pub playback_sessions: std::sync::Mutex<HashMap<String, SessionCoordinatorState>>,
     pub bound_port: AtomicU16,
     pub api_config: RwLock<Option<ApiConfig>>,
     pub pool: Arc<MultiAccountPool>,
@@ -269,6 +304,7 @@ pub fn build_app_state(
         auth_token,
         stream_token,
         ephemeral_stream_tokens: std::sync::Mutex::new(HashMap::new()),
+        playback_sessions: std::sync::Mutex::new(HashMap::new()),
         bound_port: AtomicU16::new(0),
         api_config: RwLock::new(None),
         pool,
@@ -302,6 +338,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/thumb/{chatId}/{messageId}", get(thumb_handler))
         .route("/chat_photo/{chatId}", get(chat_photo_handler))
         .route("/stream/url", post(stream_url_handler))
+        .route("/playback/policy", post(playback_policy_handler))
         .route("/upload/start", post(upload_start_handler))
         .route("/upload/cancel", post(upload_cancel_handler))
         .route("/tasks", get(tasks_list_handler))
@@ -2747,6 +2784,10 @@ struct StreamUrlRequest {
     chat_id: i64,
     message_id: i32,
     filename: Option<String>,
+    /// Phase 3: playback session ID to correlate all requests within a playback session.
+    session_id: Option<String>,
+    /// Phase 3: playback generation - incremented on every seek/resume to invalidate obsolete reads.
+    generation_id: Option<u64>,
 }
 
 async fn ensure_media_meta(
@@ -2849,20 +2890,29 @@ async fn stream_url_handler(
     let port = state.bound_port.load(Ordering::Relaxed);
     let encoded_name = utf8_percent_encode(&meta.filename, FILENAME_ENCODE_SET).to_string();
     let url = format!(
-        "http://127.0.0.1:{port}/stream/ephemeral/{}/{}/{}?st={}",
-        meta.chat_id, meta.message_id, encoded_name, st
+        "http://127.0.0.1:{port}/stream/ephemeral/{}/{}/{}?st={}&session_id={}&generation_id={}",
+        meta.chat_id,
+        meta.message_id,
+        encoded_name,
+        st,
+        req.session_id.as_deref().unwrap_or(""),
+        req.generation_id.unwrap_or(0),
     );
 
     Ok(Json(serde_json::json!({
         "url": url,
         "size_bytes": meta.size_bytes,
         "mime_type": meta.mime_type,
+        "session_id": req.session_id,
+        "generation_id": req.generation_id,
     })))
 }
 
 #[derive(Deserialize, Default)]
 struct StreamProxyQuery {
     st: Option<String>,
+    session_id: Option<String>,
+    generation_id: Option<u64>,
 }
 
 fn build_stream_error_response(err_str: &str) -> Response {
@@ -2896,6 +2946,18 @@ async fn stream_proxy_handler(
         return StatusCode::FORBIDDEN.into_response();
     }
     let _active_stream = state.telemetry.track_active_stream();
+
+    // Phase 3: record session/generation propagation for telemetry.
+    if let Some(sid) = &query.session_id {
+        state
+            .telemetry
+            .record_info("stream", &format!("session {sid}"));
+    }
+    if let Some(gid) = query.generation_id {
+        state
+            .telemetry
+            .record_info("stream", &format!("generation {gid}"));
+    }
 
     let meta = match ensure_media_meta(&state, chat_id, message_id, None).await {
         Ok(m) => m,
@@ -2959,32 +3021,61 @@ async fn stream_proxy_handler(
     let page_sz = CHUNK_PAGE_SIZE as u64;
     let is_small_probe = content_length <= page_sz * 2;
     let first_page_offset = start - (start % page_sz);
-    // Fetch the initial page before committing 200/206 headers so upstream failures
-    // return proper 429/502 responses instead of truncated 0-byte bodies.
-    let first_page_bytes = match state
-        .stream_engine
-        .fetch_page(&state.pool, &meta, first_page_offset as i64, true)
-        .await
-    {
-        Ok(b) => b,
-        Err(err_str) => return build_stream_error_response(&err_str),
+    // Phase 2: for large media, fetch only a small startup chunk so the first
+    // HTTP slice is not held back by a full 512 KB Telegram page. Gaps are
+    // filled from the partial-page cache or Telegram in small chunks. Small
+    // probes (<2 pages) keep the full-page fast path.
+    let (first_buf, first_buf_origin) = if is_small_probe {
+        let bytes = match state
+            .stream_engine
+            .fetch_page(&state.pool, &meta, first_page_offset as i64, true)
+            .await
+        {
+            Ok(b) => b,
+            Err(err_str) => return build_stream_error_response(&err_str),
+        };
+        (bytes, first_page_offset)
+    } else {
+        let startup_slice_end = (start + CHUNK_STARTUP_CHUNK_BYTES as u64 - 1).min(end);
+        let bytes = match state
+            .stream_engine
+            .fetch_range(
+                &state.pool,
+                &meta,
+                start.try_into().expect("range start fits i64"),
+                (startup_slice_end + 1)
+                    .try_into()
+                    .expect("range end fits i64"),
+                page_sz as i64,
+            )
+            .await
+        {
+            Ok(b) => b,
+            Err(err_str) => return build_stream_error_response(&err_str),
+        };
+        (bytes, start)
     };
-    if first_page_bytes.is_empty() {
+    if first_buf.is_empty() {
         return build_stream_error_response(&format!(
             "Empty page returned at offset {start} before stream end {end}"
         ));
     }
-    let first_in_page_start = (start - first_page_offset) as usize;
-    if first_in_page_start >= first_page_bytes.len() {
+    if start < first_buf_origin {
         return build_stream_error_response(&format!(
-            "Short page ({} bytes) at page_offset {first_page_offset} for cursor {start} (end {end})",
-            first_page_bytes.len()
+            "Buffer origin {first_buf_origin} past cursor {start} (end {end})"
         ));
     }
-    let first_page_end_abs = first_page_offset + (first_page_bytes.len() as u64) - 1;
-    let first_slice_end_abs = end.min(first_page_end_abs);
-    let first_in_page_end = (first_slice_end_abs - first_page_offset + 1) as usize;
-    let first_slice = first_page_bytes.slice(first_in_page_start..first_in_page_end);
+    let first_in_buf_start = (start - first_buf_origin) as usize;
+    if first_in_buf_start >= first_buf.len() {
+        return build_stream_error_response(&format!(
+            "Short page ({} bytes) at origin {first_buf_origin} for cursor {start} (end {end})",
+            first_buf.len()
+        ));
+    }
+    let first_buf_end_abs = first_buf_origin + (first_buf.len() as u64) - 1;
+    let first_slice_end_abs = end.min(first_buf_end_abs);
+    let first_in_buf_end = (first_slice_end_abs - first_buf_origin + 1) as usize;
+    let first_slice = first_buf.slice(first_in_buf_start..first_in_buf_end);
     let initial_next_cur = first_slice_end_abs + 1;
 
     if !is_small_probe && initial_next_cur <= end {
@@ -3026,12 +3117,26 @@ async fn stream_proxy_handler(
             return Ok::<Option<(Bytes, StreamCursor)>, std::io::Error>(None);
         }
         let page_offset = st.cur - (st.cur % st.page_sz);
-        let page_bytes = match st
-            .state
-            .stream_engine
-            .fetch_page(&st.state.pool, &st.meta, page_offset as i64, false)
-            .await
-        {
+        let page_end_abs = st.end.min(page_offset + st.page_sz - 1);
+        let buf_origin = st.cur;
+        let range_start_i64 = buf_origin.try_into().expect("range start fits i64");
+        let range_end_i64 = (page_end_abs + 1).try_into().expect("range end fits i64");
+        let expected_len = (page_end_abs - buf_origin + 1) as usize;
+        // Phase 2: fetch `[st.cur, page_end_abs]` explicitly so the returned
+        // buffer origin is `st.cur`, avoiding page-relative offset confusion.
+        let fetch_page_bytes = || async {
+            st.state
+                .stream_engine
+                .fetch_range(
+                    &st.state.pool,
+                    &st.meta,
+                    range_start_i64,
+                    range_end_i64,
+                    st.page_sz as i64,
+                )
+                .await
+        };
+        let page_bytes = match fetch_page_bytes().await {
             Ok(bytes) => bytes,
             Err(first_err) => {
                 let is_non_retryable = first_err.contains("FLOOD_WAIT_")
@@ -3044,43 +3149,22 @@ async fn stream_proxy_handler(
                     return Err(std::io::Error::other(first_err));
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                st.state
-                    .stream_engine
-                    .fetch_page(&st.state.pool, &st.meta, page_offset as i64, false)
-                    .await
-                    .map_err(std::io::Error::other)?
+                fetch_page_bytes().await.map_err(std::io::Error::other)?
             }
         };
 
-        if page_bytes.is_empty() {
+        if page_bytes.len() != expected_len {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::UnexpectedEof,
                 format!(
-                    "Empty page returned at offset {} before stream end {}",
-                    st.cur, st.end
-                ),
-            ));
-        }
-
-        let in_page_start = (st.cur - page_offset) as usize;
-        if in_page_start >= page_bytes.len() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::UnexpectedEof,
-                format!(
-                    "Short page ({} bytes) at page_offset {} for cursor {} (end {})",
+                    "Short buffer ({} bytes, expected {expected_len}) at origin {buf_origin} (end {})",
                     page_bytes.len(),
-                    page_offset,
-                    st.cur,
                     st.end
                 ),
             ));
         }
-        let page_end_abs = page_offset + (page_bytes.len() as u64) - 1;
-        let slice_end_abs = st.end.min(page_end_abs);
-        let in_page_end = (slice_end_abs - page_offset + 1) as usize;
 
-        let slice = page_bytes.slice(in_page_start..in_page_end);
-        let next_cur = slice_end_abs + 1;
+        let next_cur = buf_origin + (page_bytes.len() as u64);
         st.cur = next_cur;
 
         if !st.is_small_probe && next_cur <= st.end {
@@ -3094,12 +3178,236 @@ async fn stream_proxy_handler(
             }
         }
 
-        Ok(Some((slice, st)))
+        Ok(Some((page_bytes, st)))
     });
 
     builder
         .body(Body::from_stream(byte_stream))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+#[derive(Deserialize)]
+struct PlaybackPolicyRequest {
+    playback_session_id: String,
+    playback_generation: u64,
+    sequence_number: u64,
+    playback_position_ms: u64,
+    buffered_position_ms: u64,
+    buffer_ahead_ms: u64,
+    #[serde(default = "default_playback_speed")]
+    playback_speed: f64,
+    #[serde(default)]
+    playback_state: String,
+    #[serde(default)]
+    is_playing: bool,
+    #[serde(default)]
+    is_loading: bool,
+    #[serde(default)]
+    is_buffering: bool,
+    #[serde(default)]
+    rebuffer_count: u32,
+    #[serde(default)]
+    dropped_frames: u32,
+    #[serde(default)]
+    decoder_stall_count: u32,
+    declared_bitrate_bps: Option<u64>,
+    observed_consumption_bps: Option<u64>,
+    observed_consumption_window_ms: Option<u64>,
+    /// Strictly Android-local monotonic timestamp; never compared to Rust Instant.
+    #[serde(default)]
+    #[allow(dead_code)]
+    observed_at_monotonic_ms: u64,
+}
+
+fn default_playback_speed() -> f64 {
+    1.0
+}
+
+fn parse_playback_state(raw: &str, is_playing: bool) -> PlaybackState {
+    match raw.trim().to_ascii_uppercase().as_str() {
+        "INITIAL_STARTUP" => PlaybackState::InitialStartup,
+        "NORMAL" => PlaybackState::Normal,
+        "LOW_BUFFER" => PlaybackState::LowBuffer,
+        "HIGH_BITRATE" => PlaybackState::HighBitrate,
+        "NETWORK_DEGRADATION" => PlaybackState::NetworkDegradation,
+        "SEVERE_INTERRUPTION" => PlaybackState::SevereInterruption,
+        "RECOVERY" => PlaybackState::Recovery,
+        "PAUSED" => PlaybackState::Paused,
+        "RESUMING" => PlaybackState::Resuming,
+        "SEEKING" => PlaybackState::Seeking,
+        _ if !is_playing => PlaybackState::Paused,
+        _ => PlaybackState::Normal,
+    }
+}
+
+/// Aggregates recommendations from all active (non-stale, non-paused) playback
+/// sessions so a single session never unilaterally takes over the shared global
+/// scheduler, and a paused session cannot suppress another active session.
+fn aggregate_session_recommendation(
+    sessions: &HashMap<String, SessionCoordinatorState>,
+    now: std::time::Instant,
+) -> Option<AdaptivePolicyRecommendation> {
+    let stale_after = std::time::Duration::from_secs(crate::telemetry::STALE_SAMPLE_THRESHOLD_SECS);
+    let fresh_recs: Vec<&AdaptivePolicyRecommendation> = sessions
+        .values()
+        .filter(|s| now.saturating_duration_since(s.last_updated) < stale_after)
+        .filter_map(|s| s.last_recommendation.as_ref())
+        .collect();
+    if fresh_recs.is_empty() {
+        return None;
+    }
+    let non_paused: Vec<&AdaptivePolicyRecommendation> = fresh_recs
+        .iter()
+        .copied()
+        .filter(|r| r.effective_mode != PlaybackState::Paused)
+        .collect();
+    let pool = if non_paused.is_empty() {
+        fresh_recs
+    } else {
+        non_paused
+    };
+    let mut agg = pool[0].clone();
+    for rec in &pool[1..] {
+        agg.critical_priority = agg.critical_priority.min(rec.critical_priority);
+        agg.prefetch_page_depth = agg.prefetch_page_depth.min(rec.prefetch_page_depth);
+        agg.recommended_concurrency = agg.recommended_concurrency.min(rec.recommended_concurrency);
+    }
+    Some(agg)
+}
+
+async fn playback_policy_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<PlaybackPolicyRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let session_id = req.playback_session_id.trim();
+    if session_id.is_empty() || session_id.len() > 128 {
+        return Err(api_err(
+            StatusCode::BAD_REQUEST,
+            "INVALID_SESSION_ID",
+            "playback_session_id must be 1..=128 characters",
+        ));
+    }
+
+    let now = std::time::Instant::now();
+    let net_snap = state.telemetry.network_snapshot().global;
+    let sched_snap = state.stream_engine.scheduler_snapshot();
+    let requested_state = parse_playback_state(&req.playback_state, req.is_playing);
+
+    let (rec, agg_for_scheduler) = {
+        let mut sessions = state
+            .playback_sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        if !sessions.contains_key(session_id) && sessions.len() >= MAX_PLAYBACK_SESSIONS {
+            if let Some(oldest_key) = sessions
+                .iter()
+                .min_by_key(|(_, s)| s.last_updated)
+                .map(|(k, _)| k.clone())
+            {
+                sessions.remove(&oldest_key);
+            }
+        }
+
+        let entry = sessions.entry(session_id.to_string()).or_default();
+        if req.playback_generation < entry.last_generation {
+            return Err(api_err(
+                StatusCode::CONFLICT,
+                "STALE_GENERATION",
+                "playback_generation is older than the session's current generation",
+            ));
+        }
+        if req.playback_generation == entry.last_generation
+            && entry.last_sequence > 0
+            && req.sequence_number <= entry.last_sequence
+        {
+            return Err(api_err(
+                StatusCode::CONFLICT,
+                "STALE_SEQUENCE",
+                "sequence_number must be strictly greater than the last accepted snapshot",
+            ));
+        }
+
+        entry.last_generation = req.playback_generation;
+        entry.last_sequence = req.sequence_number;
+        entry.last_updated = now;
+        entry.last_buffer = PlaybackBufferSnapshot {
+            position_ms: req.playback_position_ms,
+            buffered_ms: req.buffered_position_ms,
+            buffer_ahead_ms: req.buffer_ahead_ms,
+            is_buffering: req.is_buffering,
+            is_loading: req.is_loading,
+            rebuffer_count: req.rebuffer_count,
+            decoder_stall_count: req.decoder_stall_count,
+        };
+        if let Some(declared) = req.declared_bitrate_bps {
+            entry
+                .consumption
+                .set_declared_bitrate_bits_per_sec(Some(declared));
+        }
+        entry.consumption.set_playback_speed(req.playback_speed);
+        if let (Some(bps), Some(win_ms)) = (
+            req.observed_consumption_bps,
+            req.observed_consumption_window_ms,
+        ) {
+            if bps > 0 && win_ms > 0 {
+                let est_bytes = ((bps as f64) * (win_ms as f64 / 1000.0)).round() as usize;
+                entry
+                    .consumption
+                    .record_consumption(est_bytes.max(1), win_ms, req.playback_speed);
+            }
+        }
+        if req.rebuffer_count > 0 {
+            entry.consumption.record_rebuffer();
+        }
+        if req.decoder_stall_count > 0 {
+            entry.consumption.record_decoder_stall();
+        }
+        let cons_snap = entry.consumption.snapshot();
+        let rec = entry.policy.evaluate_at(
+            &net_snap,
+            &entry.last_buffer,
+            &cons_snap,
+            &sched_snap,
+            requested_state,
+            now,
+        );
+        entry.last_recommendation = Some(rec.clone());
+        let agg = aggregate_session_recommendation(&sessions, now);
+        let _ = req.dropped_frames;
+        (rec, agg)
+    };
+
+    let adaptive_enabled = state.stream_engine.is_adaptive_scheduler_enabled();
+    let should_apply = adaptive_enabled
+        && (rec.confidence != PolicyConfidence::Low
+            || matches!(
+                rec.effective_mode,
+                PlaybackState::SevereInterruption
+                    | PlaybackState::LowBuffer
+                    | PlaybackState::Seeking
+            ));
+    let scheduler_applied = if should_apply {
+        if let Some(agg) = agg_for_scheduler.as_ref() {
+            state.stream_engine.apply_policy_recommendation(agg);
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+
+    Ok(Json(serde_json::json!({
+        "accepted": true,
+        "playback_session_id": session_id,
+        "playback_generation": req.playback_generation,
+        "sequence_number": req.sequence_number,
+        "adaptive_scheduler_enabled": adaptive_enabled,
+        "scheduler_applied": scheduler_applied,
+        "network_condition": net_snap.condition,
+        "recommendation": rec,
+    })))
 }
 
 #[derive(Deserialize)]
@@ -3810,6 +4118,104 @@ mod tests {
             map_mtproto_err(&state, 0, "DIALOGS_FAILED", "TIMEOUT".to_string()).await;
         assert_eq!(non_flood_status, StatusCode::BAD_GATEWAY);
 
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn test_playback_policy_endpoint_auth_validation_isolation_and_gate() {
+        let base = std::env::temp_dir().join(format!(
+            "tg_core_policy_http_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let token = "test_core_token_policy".to_string();
+        let state = build_app_state(
+            base.join("files"),
+            base.join("cache"),
+            32,
+            token.clone(),
+            [0x77u8; 32],
+        )
+        .unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let router = build_router(Arc::clone(&state));
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let post = |tok: &str, body: &str| {
+            format!(
+                "POST /v1/playback/policy HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Core-Token: {tok}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        };
+
+        // 1. Auth required
+        let r_unauth = send_raw_http(port, &post("wrong", r#"{"playback_session_id":"s1","playback_generation":1,"sequence_number":1,"playback_position_ms":0,"buffered_position_ms":0,"buffer_ahead_ms":0}"#)).await;
+        assert!(r_unauth.starts_with("HTTP/1.1 401"));
+
+        // 2. Empty session_id rejected
+        let r_bad = send_raw_http(port, &post(&token, r#"{"playback_session_id":"  ","playback_generation":1,"sequence_number":1,"playback_position_ms":0,"buffered_position_ms":0,"buffer_ahead_ms":0}"#)).await;
+        assert!(r_bad.starts_with("HTTP/1.1 400"));
+        assert!(r_bad.contains("INVALID_SESSION_ID"));
+
+        // 3. Valid snapshot with adaptive scheduler disabled -> scheduler_applied=false
+        let body_a1 = r#"{"playback_session_id":"sess-A","playback_generation":1,"sequence_number":1,"playback_position_ms":1000,"buffered_position_ms":15000,"buffer_ahead_ms":14000,"playback_speed":1.0,"playback_state":"NORMAL","is_playing":true,"is_loading":true,"is_buffering":false,"rebuffer_count":0,"dropped_frames":0,"decoder_stall_count":0,"observed_consumption_bps":1000000,"observed_consumption_window_ms":1000,"observed_at_monotonic_ms":100}"#;
+        let r_a1 = send_raw_http(port, &post(&token, body_a1)).await;
+        assert!(r_a1.starts_with("HTTP/1.1 200"));
+        assert!(r_a1.contains("\"accepted\":true"));
+        assert!(r_a1.contains("\"scheduler_applied\":false"));
+
+        // 4. Out-of-order / duplicate sequence rejected
+        let r_dup = send_raw_http(port, &post(&token, body_a1)).await;
+        assert!(r_dup.starts_with("HTTP/1.1 409"));
+        assert!(r_dup.contains("STALE_SEQUENCE"));
+
+        // 5. Higher generation succeeds and resets sequence check
+        let body_a2 = r#"{"playback_session_id":"sess-A","playback_generation":2,"sequence_number":1,"playback_position_ms":30000,"buffered_position_ms":30000,"buffer_ahead_ms":0,"playback_speed":1.0,"playback_state":"SEEKING","is_playing":false,"is_loading":true,"is_buffering":true,"rebuffer_count":0,"dropped_frames":0,"decoder_stall_count":0,"observed_at_monotonic_ms":200}"#;
+        let r_a2 = send_raw_http(port, &post(&token, body_a2)).await;
+        assert!(r_a2.starts_with("HTTP/1.1 200"));
+        assert!(r_a2.contains("\"effective_mode\":\"SEEKING\""));
+
+        // 6. Older generation rejected
+        let body_stale_gen = r#"{"playback_session_id":"sess-A","playback_generation":1,"sequence_number":99,"playback_position_ms":1000,"buffered_position_ms":15000,"buffer_ahead_ms":14000,"playback_speed":1.0,"playback_state":"NORMAL","is_playing":true,"is_loading":true,"is_buffering":false,"rebuffer_count":0,"dropped_frames":0,"decoder_stall_count":0,"observed_at_monotonic_ms":250}"#;
+        let r_stale = send_raw_http(port, &post(&token, body_stale_gen)).await;
+        assert!(r_stale.starts_with("HTTP/1.1 409"));
+        assert!(r_stale.contains("STALE_GENERATION"));
+
+        // 7. Second simultaneous session is isolated (independent gen/seq)
+        let body_b1 = r#"{"playback_session_id":"sess-B","playback_generation":1,"sequence_number":1,"playback_position_ms":5000,"buffered_position_ms":25000,"buffer_ahead_ms":20000,"playback_speed":1.0,"playback_state":"NORMAL","is_playing":true,"is_loading":true,"is_buffering":false,"rebuffer_count":0,"dropped_frames":0,"decoder_stall_count":0,"observed_at_monotonic_ms":300}"#;
+        let r_b1 = send_raw_http(port, &post(&token, body_b1)).await;
+        assert!(r_b1.starts_with("HTTP/1.1 200"));
+        assert!(r_b1.contains("\"playback_session_id\":\"sess-B\""));
+
+        // 8. When adaptive scheduler enabled, urgent/confident policy applies safely
+        //    and aggregated prefetch depth honors Session A's SEEKING (0 prefetch).
+        state.stream_engine.set_adaptive_scheduler_enabled(true);
+        let body_b2 = r#"{"playback_session_id":"sess-B","playback_generation":1,"sequence_number":2,"playback_position_ms":6000,"buffered_position_ms":26000,"buffer_ahead_ms":20000,"playback_speed":1.0,"playback_state":"NORMAL","is_playing":true,"is_loading":true,"is_buffering":false,"rebuffer_count":0,"dropped_frames":0,"decoder_stall_count":0,"observed_at_monotonic_ms":400}"#;
+        // Feed fresh network samples so confidence is Medium/High
+        for _ in 0..10 {
+            state
+                .telemetry
+                .record_chunk_success_for_slot(Some(0), 1, 524_288, 60, Some(5));
+        }
+        let r_b2 = send_raw_http(port, &post(&token, body_b2)).await;
+        assert!(r_b2.starts_with("HTTP/1.1 200"));
+        assert!(r_b2.contains("\"scheduler_applied\":true"));
+        assert_eq!(
+            state
+                .stream_engine
+                .adaptive_scheduler
+                .effective_prefetch_depth(),
+            0
+        );
+
+        srv.abort();
         let _ = std::fs::remove_dir_all(&base);
     }
 }

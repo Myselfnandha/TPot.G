@@ -71,6 +71,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -92,6 +93,7 @@ import com.tgpowersuite.app.data.CredentialStore
 import com.tgpowersuite.app.service.ExternalPlayerLauncher
 import com.tgpowersuite.app.tv.ui.auth.TvAuthGateScreen
 import com.tgpowersuite.app.tv.ui.components.LocalTvLastFocus
+import com.tgpowersuite.app.tv.ui.components.TvBrandLogo
 import com.tgpowersuite.app.tv.ui.components.TvFixedCanvas
 import com.tgpowersuite.app.tv.ui.components.TvIconButton
 import com.tgpowersuite.app.tv.ui.components.TvLastFocusHolder
@@ -103,6 +105,7 @@ import com.tgpowersuite.app.tv.ui.components.TvUpdateBadgePill
 import com.tgpowersuite.app.tv.ui.components.TvUpdatePromptDialog
 import com.tgpowersuite.app.tv.ui.components.requestFocusWithRetry
 import com.tgpowersuite.app.tv.ui.models.TvAccountBadge
+import com.tgpowersuite.app.tv.ui.models.TvMediaItem
 import com.tgpowersuite.app.tv.ui.player.TvPlayerRequest
 import com.tgpowersuite.app.tv.ui.player.TvPlayerRequestSaver
 import com.tgpowersuite.app.tv.ui.player.TvPlayerScreen
@@ -110,6 +113,7 @@ import com.tgpowersuite.app.tv.ui.screens.LocalTvBackHandler
 import com.tgpowersuite.app.tv.ui.screens.LocalTvOnResume
 import com.tgpowersuite.app.tv.ui.screens.TvCinemaScreen
 import com.tgpowersuite.app.tv.ui.screens.TvSettingsScreen
+import com.tgpowersuite.app.tv.ui.screens.findNextEpisode
 import com.tgpowersuite.app.tv.ui.theme.LocalTPotPalette
 import com.tgpowersuite.app.tv.ui.theme.TPotTheme
 import com.tgpowersuite.app.tv.ui.theme.TPotThemeMode
@@ -126,6 +130,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
+import java.util.UUID
 import kotlin.math.roundToInt
 
 /**
@@ -470,6 +476,35 @@ fun TvAppShell(
         mutableStateOf<TvPlayerRequest?>(null)
     }
     var needsStreamRefresh by remember { mutableStateOf(playerRequest != null) }
+    var loadedChatVideos by remember { mutableStateOf<List<TvMediaItem>>(emptyList()) }
+    var nextEpisodeJob by remember { mutableStateOf<Job?>(null) }
+    var showBootAnim by remember { mutableStateOf(true) }
+    val bootProgress = remember { Animatable(0f) }
+
+    LaunchedEffect(Unit) {
+        delay(280L)
+        bootProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = 550, easing = FastOutSlowInEasing),
+        )
+        showBootAnim = false
+    }
+
+    // Registered before renderContent()/overlays so child LocalTvBackHandler overlays win LIFO Back dispatch.
+    BackHandler(enabled = gateState is GateState.Ready && playerRequest == null && !updateController.showPrompt && activeTab != TvNavTab.CINEMA) {
+        if (BuildConfig.DEBUG) {
+            Log.d("TvFocusTrace", "tab_back_to_cinema from=$activeTab")
+        }
+        activeTab = TvNavTab.CINEMA
+        uiPrefs.edit().putString("active_tab", TvNavTab.CINEMA.name).apply()
+    }
+
+    LaunchedEffect(playerRequest == null) {
+        if (playerRequest == null) {
+            nextEpisodeJob?.cancel()
+            nextEpisodeJob = null
+        }
+    }
 
     fun playOrFallbackToMedia3(msg: CoreMessage, streamUrl: String, resumePositionMs: Long = 0L) {
         val title = msg.media?.filename?.takeIf { it.isNotBlank() }
@@ -499,33 +534,7 @@ fun TvAppShell(
     }
 
     fun playByEnginePreference(req: TvPlayerRequest) {
-        if (creds.tvPlayerEngine == CredentialStore.TV_ENGINE_EXTERNAL) {
-            val fakeMsg = CoreMessage(
-                chatId = req.chatId,
-                messageId = req.messageId,
-                senderName = "",
-                text = req.title,
-                date = 0L,
-                links = emptyList(),
-                media = CoreMedia(
-                    kind = "video",
-                    filename = req.title,
-                    mimeType = req.mimeType ?: "video/mp4",
-                    sizeBytes = req.fileSize,
-                    durationSecs = req.durationSec,
-                    width = 0,
-                    height = 0,
-                    dcId = 0,
-                    docId = 0L,
-                    accessHash = 0L,
-                    fileRefB64 = "",
-                    hasThumb = false,
-                ),
-            )
-            playOrFallbackToMedia3(fakeMsg, req.streamUrl, req.resumePositionMs)
-        } else {
-            playerRequest = req
-        }
+        playerRequest = req
     }
 
     TPotTheme(mode = effectiveTheme) {
@@ -670,12 +679,12 @@ fun TvAppShell(
 
                                 val focusManager = LocalFocusManager.current
                                 val recoverFocus: () -> Boolean = {
-                                    if (lastFocusHolder.restore(isFocused = { shellHasFocus })) {
+                                    if (lastFocusHolder.restore()) {
                                         true
                                     } else {
                                         val focusedHeader = runCatching {
                                             activeHeaderFocus.requestFocus()
-                                            shellHasFocus
+                                            true
                                         }.getOrDefault(false)
                                         if (focusedHeader) {
                                             true
@@ -707,7 +716,7 @@ fun TvAppShell(
                                         withFrameNanos { }
                                         delay(300L)
                                         if (!shellHasFocus) {
-                                            if (!lastFocusHolder.restore(isFocused = { shellHasFocus })) {
+                                            if (!lastFocusHolder.restoreWithRetry(attempts = 3, delayMs = 40L, isFocused = { shellHasFocus })) {
                                                 if (!requestFocusWithRetry(activeHeaderFocus, isFocused = { shellHasFocus })) {
                                                     runCatching { focusManager.moveFocus(FocusDirection.Next) }
                                                 }
@@ -798,6 +807,9 @@ fun TvAppShell(
                                                 onRegisterDownFromHeader = { handler ->
                                                     onDownToCinema = handler
                                                 },
+                                                onVideosChanged = { videos ->
+                                                    loadedChatVideos = videos
+                                                },
                                                 sessionVm = sessionVm,
                                             )
                                         }
@@ -831,6 +843,7 @@ fun TvAppShell(
                                                     onRegisterDownFromHeader = { handler ->
                                                         onDownToSettings = handler
                                                     },
+                                                    headerFocusRequester = activeHeaderFocus,
                                                 )
                                             }
                                         }
@@ -939,20 +952,46 @@ fun TvAppShell(
                 }
             }
 
-            BackHandler(enabled = gateState is GateState.Ready && activePlayer == null && !updateController.showPrompt && activeTab != TvNavTab.CINEMA) {
-                if (BuildConfig.DEBUG) {
-                    Log.d("TvFocusTrace", "tab_back_to_cinema from=$activeTab")
-                }
-                activeTab = TvNavTab.CINEMA
-                uiPrefs.edit().putString("active_tab", TvNavTab.CINEMA.name).apply()
-            }
-
             if (shouldUseFixedCanvas) {
                 TvFixedCanvas(overscanPadding = 0.dp) {
                     renderContent()
                 }
             } else {
                 renderContent()
+            }
+
+            if (showBootAnim) {
+                val t = bootProgress.value
+                val scrimAlpha = (1f - t).coerceIn(0f, 1f)
+                val scale = 1.8f + (1f - 1.8f) * t
+                val targetX = with(baseDensity) { (-(maxWidth / 2) + 88.dp).toPx() }
+                val targetY = with(baseDensity) { (-(maxHeight / 2) + 28.dp).toPx() }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(50f)
+                        .focusProperties { canFocus = false },
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { alpha = scrimAlpha }
+                            .background(p.bgRoot),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .graphicsLayer {
+                                translationX = targetX * t
+                                translationY = targetY * t
+                                scaleX = scale
+                                scaleY = scale
+                                alpha = (1f - (t * 0.25f)).coerceIn(0f, 1f)
+                            },
+                    ) {
+                        TvBrandLogo()
+                    }
+                }
             }
 
             BackHandler(enabled = activePlayer == null && updateController.showPrompt) {
@@ -1041,9 +1080,83 @@ fun TvAppShell(
             }
 
             if (gateState is GateState.Ready && activePlayer != null && !needsStreamRefresh) {
+                val nextEpisode = remember(activePlayer.chatId, activePlayer.messageId, activePlayer.title, loadedChatVideos) {
+                    findNextEpisode(
+                        currentChatId = activePlayer.chatId,
+                        currentMessageId = activePlayer.messageId,
+                        currentTitle = activePlayer.title,
+                        items = loadedChatVideos,
+                    )
+                }
+                val nextEpisodeLabel = nextEpisode?.episodeInfo?.let { ep ->
+                    String.format(Locale.US, "Next: S%02dE%02d", ep.season, ep.episode)
+                }
+                val onPlayNextEpisode: (() -> Unit)? = if (nextEpisode != null) {
+                    {
+                        if (nextEpisodeJob?.isActive != true) {
+                            val currentReq = activePlayer
+                            val target = nextEpisode
+                            val newSessionId = UUID.randomUUID().toString()
+                            val newGenerationId = currentReq.generationId + 1L
+                            nextEpisodeJob = updateScope.launch {
+                                val result = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        val api = TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = true).getOrThrow()
+                                        api.getStreamUrl(
+                                            chatId = target.chatId,
+                                            messageId = target.messageId,
+                                            filename = target.filename.takeIf { it.isNotBlank() },
+                                            sessionId = newSessionId,
+                                            generationId = newGenerationId,
+                                        )
+                                    }
+                                }
+                                result.onSuccess { stream ->
+                                    val stillActive = playerRequest
+                                    if (stillActive != null &&
+                                        stillActive.chatId == currentReq.chatId &&
+                                        stillActive.messageId == currentReq.messageId
+                                    ) {
+                                        playerRequest = TvPlayerRequest(
+                                            title = target.title,
+                                            streamUrl = stream.url,
+                                            chatId = target.chatId,
+                                            messageId = target.messageId,
+                                            durationSec = target.durationSecs,
+                                            resumePositionMs = 0L,
+                                            fileSize = target.sizeBytes,
+                                            mimeType = stream.mimeType.takeIf { it.isNotBlank() },
+                                            sessionId = newSessionId,
+                                            generationId = newGenerationId,
+                                            accountSlot = currentReq.accountSlot,
+                                        )
+                                    }
+                                }.onFailure { err ->
+                                    if (err is CancellationException) throw err
+                                    val msg = when {
+                                        err is CoreApiException && err.isAuthRevoked -> {
+                                            sessionVm.evaluateStartupGate()
+                                            "Session expired. Please sign in again."
+                                        }
+                                        err is CoreApiException && err.isFloodWait -> {
+                                            val waitSec = (err.retryAfterSeconds ?: 30L).coerceAtLeast(1L)
+                                            "Rate limited by Telegram. Wait ${waitSec}s before retrying."
+                                        }
+                                        else -> "Failed to load next episode: ${err.message ?: err::class.java.simpleName}"
+                                    }
+                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    null
+                }
                 TvPlayerScreen(
                     request = activePlayer,
                     onClose = { playerRequest = null },
+                    nextEpisodeLabel = nextEpisodeLabel,
+                    onPlayNextEpisode = onPlayNextEpisode,
                     onOpenExternalVlc = { resumeMs ->
                         val fakeMsg = CoreMessage(
                             chatId = activePlayer.chatId,

@@ -206,7 +206,12 @@ fun TvSettingsContent(
     telemetryMetrics: List<Pair<String, String>> = emptyList(),
     onEnterSystem: () -> Unit = {},
     onRegisterDownFromHeader: ((() -> Boolean)?) -> Unit = {},
+    headerFocusRequester: FocusRequester? = null,
     secondaryAccountCount: Int = 0,
+    secondaryAccounts: List<Pair<Int, String>> = emptyList(),
+    canAddSecondaryAccount: Boolean = false,
+    onAddSecondaryAccount: (() -> Unit)? = null,
+    onRemoveSecondaryAccount: ((Int) -> Unit)? = null,
 ) {
     val p = LocalTPotPalette.current
     val lastFocus = LocalTvLastFocus.current
@@ -246,16 +251,11 @@ fun TvSettingsContent(
         }
     }
 
-    val externalPlayerFocus = remember { FocusRequester() }
     val preferredExternalPlayerFocus = remember { FocusRequester() }
     val decoderFocus = remember { FocusRequester() }
     val subtitleSizeFocus = remember { FocusRequester() }
     val audioFocus = remember { FocusRequester() }
     val subtitleFocus = remember { FocusRequester() }
-
-    LaunchedEffect(Unit) {
-        requestFocusWithRetry(categoryRequesters[category.ordinal])
-    }
 
     LaunchedEffect(category) {
         if (category == TvSettingsCategory.SYSTEM) {
@@ -277,6 +277,7 @@ fun TvSettingsContent(
     var audioLang by remember(initialAudioLang) { mutableStateOf(initialAudioLang) }
     var subtitleLang by remember(initialSubtitleLang) { mutableStateOf(initialSubtitleLang) }
     val logoutFocus = remember { FocusRequester() }
+    val addAccountFocus = remember { FocusRequester() }
     val clearCacheFocus = remember { FocusRequester() }
     val resetPrefsFocus = remember { FocusRequester() }
     val checkUpdateFocus = remember { FocusRequester() }
@@ -307,6 +308,7 @@ fun TvSettingsContent(
             val target = pendingReturnFocus
             pendingReturnFocus = null
             if (target != null) {
+                repeat(2) { withFrameNanos { } }
                 val restored = requestFocusWithRetry(target)
                 if (!restored) {
                     requestFocusWithRetry(categoryRequesters[category.ordinal])
@@ -386,6 +388,12 @@ fun TvSettingsContent(
                         }
                     }
                     val categoryShape = RoundedCornerShape(999.dp)
+                    val solidWhiteFocus = focused && p.isDark
+                    val chipContentColor = when {
+                        solidWhiteFocus -> Color(0xFF0A0F14)
+                        selected -> p.textPrimary
+                        else -> p.textSecondary
+                    }
                     Row(
                         modifier = chipModifier
                             .onFocusChanged {
@@ -398,13 +406,21 @@ fun TvSettingsContent(
                                 focused = focused,
                                 pressed = pressed,
                                 shape = categoryShape,
-                                scaleFactor = TvTokens.FocusScale,
+                                scaleFactor = 1.06f,
                                 baseBorderWidth = if (selected) 1.dp else 0.dp,
                                 baseBorderColor = if (selected) p.borderSubtle else Color.Transparent,
-                                elevation = 0.dp,
-                                applyBackgroundTint = true,
+                                focusedBorderColor = if (p.isDark) Color.White else p.accentBright,
+                                elevation = if (solidWhiteFocus) 8.dp else 0.dp,
+                                applyBackgroundTint = !solidWhiteFocus,
                             )
-                            .background(if (selected) p.bgSurfaceAlt else Color.Transparent, categoryShape)
+                            .background(
+                                when {
+                                    solidWhiteFocus -> Color(0xFFEDF2F7)
+                                    selected -> p.bgSurfaceAlt
+                                    else -> Color.Transparent
+                                },
+                                categoryShape,
+                            )
                             .clickable(interactionSource = interaction, indication = null) { category = cat }
                             .padding(horizontal = 14.dp, vertical = 9.dp)
                             .semantics(mergeDescendants = true) {},
@@ -414,14 +430,14 @@ fun TvSettingsContent(
                         Icon(
                             cat.icon,
                             contentDescription = cat.label,
-                            tint = if (selected) p.textPrimary else p.textSecondary,
+                            tint = chipContentColor,
                             modifier = Modifier.size(16.dp),
                         )
                         Text(
                             text = cat.label,
-                            color = if (selected) p.textPrimary else p.textSecondary,
+                            color = chipContentColor,
                             fontSize = 13.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Medium,
                             maxLines = 1,
                         )
                     }
@@ -437,7 +453,11 @@ fun TvSettingsContent(
                         items(TvSettingsCategory.entries, key = { it.name }) { cat ->
                             renderCategoryChip(
                                 cat,
-                                Modifier.focusRequester(categoryRequesters[cat.ordinal]),
+                                Modifier
+                                    .focusRequester(categoryRequesters[cat.ordinal])
+                                    .focusProperties {
+                                        up = headerFocusRequester ?: FocusRequester.Default
+                                    },
                             )
                         }
                     }
@@ -464,7 +484,7 @@ fun TvSettingsContent(
                                         .fillMaxWidth()
                                         .focusRequester(categoryRequesters[idx])
                                         .focusProperties {
-                                            up = if (idx > 0) categoryRequesters[idx - 1] else FocusRequester.Default
+                                            up = if (idx > 0) categoryRequesters[idx - 1] else (headerFocusRequester ?: FocusRequester.Default)
                                             down = if (idx < TvSettingsCategory.entries.lastIndex) categoryRequesters[idx + 1] else FocusRequester.Cancel
                                             left = FocusRequester.Cancel
                                             right = FocusRequester.Default
@@ -515,23 +535,11 @@ fun TvSettingsContent(
                                 item {
                                     SettingsGroupCard {
                                         SettingsRow(
-                                            title = "External player",
-                                            description = "Launch videos in an external player (VLC, MX Player, etc.) instead of the built-in TV player.",
-                                            badgeText = if (useExternalPlayer) "External" else "Built-in",
-                                            badgeBg = if (useExternalPlayer) p.accentDim else p.bgSurfaceAlt,
-                                            badgeFg = if (useExternalPlayer) p.accentBright else p.textSecondary,
-                                            modifier = Modifier.focusRequester(externalPlayerFocus),
-                                            onClick = { onToggleExternalPlayer(!useExternalPlayer) },
-                                        ) {
-                                            TvFocusSwitch(checked = useExternalPlayer)
-                                        }
-                                        SettingsDivider()
-                                        SettingsRow(
                                             title = "Preferred external player",
                                             description = if (availableExternalPlayers.isEmpty()) {
                                                 "No external players detected on this TV. Uses Android system chooser."
                                             } else {
-                                                "Player app launched when External player is enabled."
+                                                "Player app used when opening a video externally. Auto opens the system chooser."
                                             },
                                             modifier = Modifier.focusRequester(preferredExternalPlayerFocus),
                                             onClick = {
@@ -671,22 +679,6 @@ fun TvSettingsContent(
                                         }
                                     }
                                 }
-                                item {
-                                    SettingsGroupCard {
-                                        SettingsRow(
-                                            title = "Adaptive buffering",
-                                            description = "Streaming prefetch and seek cancellation are tuned automatically by the Rust MTProto core.",
-                                            badgeText = "Auto",
-                                            badgeBg = p.accentDim,
-                                            badgeFg = p.accentBright,
-                                        ) {
-                                            TvSettingsValuePill(
-                                                value = "Adaptive",
-                                                showChevron = false,
-                                            )
-                                        }
-                                    }
-                                }
                             }
 
                             TvSettingsCategory.ACCOUNTS -> {
@@ -732,16 +724,61 @@ fun TvSettingsContent(
                                         SettingsDivider()
                                         SettingsRow(
                                             title = "Additional accounts",
-                                            description = if (secondaryAccountCount > 0) {
-                                                "$secondaryAccountCount secondary account(s) synced from core. Logging out will sign out all accounts on this TV."
-                                            } else {
-                                                "Only the primary authorized account is active on this TV. Additional account login is not yet available on Android TV."
-                                            },
+                                            description = "Connect secondary Telegram accounts (slots 1–3) to speed up high-bitrate streaming in parallel via MultiAccountPool.",
                                             badgeText = if (secondaryAccountCount > 0) "$secondaryAccountCount extra" else "Primary only",
-                                            badgeBg = p.bgSurfaceAlt,
-                                            badgeFg = p.textSecondary,
+                                            badgeBg = if (secondaryAccountCount > 0) p.accentDim else p.bgSurfaceAlt,
+                                            badgeFg = if (secondaryAccountCount > 0) p.accentBright else p.textSecondary,
                                         ) {
-                                            TvSettingsValuePill(value = "${1 + secondaryAccountCount} connected")
+                                            if (canAddSecondaryAccount && onAddSecondaryAccount != null) {
+                                                TvSecondaryButton(
+                                                    label = "Add account",
+                                                    modifier = Modifier.focusRequester(addAccountFocus),
+                                                    onClick = onAddSecondaryAccount,
+                                                    compact = true,
+                                                )
+                                            } else {
+                                                TvSettingsValuePill(
+                                                    value = "${1 + secondaryAccountCount} connected",
+                                                    showChevron = false,
+                                                )
+                                            }
+                                        }
+                                        secondaryAccounts.forEach { (slot, summary) ->
+                                            val removeFocus = remember(slot) { FocusRequester() }
+                                            SettingsDivider()
+                                            SettingsRow(
+                                                title = "Slot $slot",
+                                                description = summary,
+                                                badgeText = "Secondary",
+                                                badgeBg = p.accentDim,
+                                                badgeFg = p.accentBright,
+                                            ) {
+                                                TvSecondaryButton(
+                                                    label = "Remove",
+                                                    icon = Icons.Rounded.Delete,
+                                                    modifier = Modifier.focusRequester(removeFocus),
+                                                    onClick = {
+                                                        activeDrawer = TvSettingsDrawerSpec(
+                                                            title = "Remove Slot $slot account?",
+                                                            returnFocus = removeFocus,
+                                                            options = listOf(
+                                                                TvDrawerOption(
+                                                                    label = "Cancel",
+                                                                    selected = true,
+                                                                    onSelect = {},
+                                                                ),
+                                                                TvDrawerOption(
+                                                                    label = "Remove",
+                                                                    selected = false,
+                                                                    onSelect = { onRemoveSecondaryAccount?.invoke(slot) },
+                                                                ),
+                                                            ),
+                                                        )
+                                                    },
+                                                    compact = true,
+                                                    accentColor = p.danger,
+                                                )
+                                            }
                                         }
                                     }
                                 }
