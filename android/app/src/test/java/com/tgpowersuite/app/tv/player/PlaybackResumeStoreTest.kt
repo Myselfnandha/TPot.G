@@ -134,4 +134,28 @@ class PlaybackResumeStoreTest {
         dir.deleteRecursively()
         corruptDir.deleteRecursively()
     }
+
+    @Test
+    fun trackDescriptorMatchingHandlesExactLanguageAndMissingTrackFallback() {
+        val savedAudio = StableTrackDescriptor(
+            language = "eng",
+            label = "English 5.1",
+            mimeType = "audio/eac3",
+            channelCount = 6,
+        )
+        val candidates = listOf(
+            StableTrackDescriptor(language = "tam", label = "Tamil", mimeType = "audio/aac", channelCount = 2),
+            StableTrackDescriptor(language = "eng", label = "English Stereo", mimeType = "audio/aac", channelCount = 2),
+            StableTrackDescriptor(language = "eng", label = "English 5.1", mimeType = "audio/eac3", channelCount = 6),
+        )
+        assertEquals(2, savedAudio.findBestMatchIndex(candidates))
+
+        // Language-only fallback when label/mime changed across repack.
+        val langOnly = StableTrackDescriptor(language = "eng", label = "Old Label", mimeType = "audio/dts")
+        assertEquals(1, langOnly.findBestMatchIndex(candidates))
+
+        // Missing saved track returns null safely so default track stays active.
+        val missing = StableTrackDescriptor(language = "jpn", label = "Japanese")
+        assertNull(missing.findBestMatchIndex(candidates))
+    }
 }

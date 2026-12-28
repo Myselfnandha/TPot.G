@@ -21,6 +21,52 @@ data class StableTrackDescriptor(
         if (channelCount > 0) put("channelCount", channelCount)
     }
 
+    /**
+     * Finds the best matching track index in [candidates] across player recreation
+     * without relying on unstable Media3 track-group indices.
+     *
+     * Priority:
+     * 1. Exact language + label + mimeType (and channelCount when specified).
+     * 2. Exact language + mimeType.
+     * 3. Exact language.
+     * 4. Exact label (when language is unavailable).
+     * Returns `null` if no candidate matches (caller safely keeps default track).
+     */
+    fun findBestMatchIndex(candidates: List<StableTrackDescriptor>): Int? {
+        if (candidates.isEmpty()) return null
+        val normLang = language?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        val normLabel = label?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        val normMime = mimeType?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+
+        var bestIdx = -1
+        var bestScore = 0
+        candidates.forEachIndexed { idx, cand ->
+            val cLang = cand.language?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            val cLabel = cand.label?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            val cMime = cand.mimeType?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+
+            val langMatch = normLang != null && cLang == normLang
+            val labelMatch = normLabel != null && cLabel == normLabel
+            val mimeMatch = normMime != null && cMime == normMime
+            val chMatch = channelCount > 0 && cand.channelCount == channelCount
+
+            val score = when {
+                langMatch && labelMatch && mimeMatch && chMatch -> 100
+                langMatch && labelMatch && mimeMatch -> 90
+                langMatch && labelMatch -> 70
+                langMatch && mimeMatch -> 60
+                langMatch -> 40
+                normLang == null && labelMatch -> 30
+                else -> 0
+            }
+            if (score > bestScore) {
+                bestScore = score
+                bestIdx = idx
+            }
+        }
+        return if (bestIdx >= 0) bestIdx else null
+    }
+
     companion object {
         fun fromJson(obj: JSONObject?): StableTrackDescriptor? {
             if (obj == null) return null

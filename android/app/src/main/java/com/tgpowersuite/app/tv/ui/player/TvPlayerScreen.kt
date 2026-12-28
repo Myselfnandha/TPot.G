@@ -158,6 +158,8 @@ import com.tgpowersuite.app.tv.player.AudioTrackCandidate
 import com.tgpowersuite.app.tv.player.AudioTrackPrefs
 import com.tgpowersuite.app.tv.player.PlaybackCoordinator
 import com.tgpowersuite.app.tv.player.PlaybackPerfRecorder
+import com.tgpowersuite.app.tv.player.PlaybackResumeState
+import com.tgpowersuite.app.tv.player.PlaybackResumeStore
 import com.tgpowersuite.app.tv.player.PlayerBackAction
 import com.tgpowersuite.app.tv.player.PlayerStatusBadge
 import com.tgpowersuite.app.tv.player.RebufferCause
@@ -167,7 +169,10 @@ import com.tgpowersuite.app.tv.player.RecoverySignals
 import com.tgpowersuite.app.tv.player.RecoveryState
 import com.tgpowersuite.app.tv.player.RecoveryStateMachine
 import com.tgpowersuite.app.tv.player.SeekAccumulator
+import com.tgpowersuite.app.tv.player.StableTrackDescriptor
 import com.tgpowersuite.app.tv.player.StreamAuthHeaders
+import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 import com.tgpowersuite.app.tv.player.TvPlayerOverlayState
 import com.tgpowersuite.app.tv.ui.components.TvActionButton
 import com.tgpowersuite.app.tv.ui.components.TvBadge
@@ -362,6 +367,31 @@ fun TvPlayerScreen(
         AudioTrackPrefs.buildMediaKey(request.chatId, request.messageId)
             ?: AudioTrackPrefs.buildUrlMediaKey(request.streamUrl)
     }
+    // Phase 13: durable atomic resume store keyed by stable media identity (excludes file_reference/secrets).
+    val resumeStore = remember(context) {
+        PlaybackResumeStore(File(context.filesDir, "playback_resume"))
+    }
+    val stableMediaIdentity = remember(request.chatId, request.messageId, request.fileSize) {
+        PlaybackResumeState.buildStableMediaIdentity(request.chatId, request.messageId, request.fileSize)
+    }
+    val resumePlan = remember(resumeStore, stableMediaIdentity) {
+        resumeStore.resolveResumePlan(
+            expectedMediaIdentity = stableMediaIdentity,
+            remoteMetadataAvailable = request.fileSize > 0L || request.durationSec > 0,
+        )
+    }
+    val initialResumePositionMs = remember(request.resumePositionMs, resumePlan) {
+        when {
+            request.resumePositionMs > 2_000L -> request.resumePositionMs
+            resumePlan.valid && resumePlan.targetPositionMs > 2_000L -> resumePlan.targetPositionMs
+            else -> 0L
+        }
+    }
+    val resumeStateVersion = remember(stableMediaIdentity) { AtomicLong(0L) }
+    val lastRenderedPosRef = remember(stableMediaIdentity) { AtomicLong(initialResumePositionMs) }
+    val resumeSelectedAudio = remember(stableMediaIdentity) { mutableStateOf(resumePlan.audioTrack) }
+    val resumeSelectedSubtitle = remember(stableMediaIdentity) { mutableStateOf(resumePlan.subtitleTrack) }
+    val resumeSubtitlesEnabled = remember(stableMediaIdentity) { mutableStateOf(resumePlan.subtitlesEnabled) }
     val decoderMode = remember(request.streamUrl) { credentialStore.tvDecoderMode }
     val initialSubSizeSp = remember(request.streamUrl) { credentialStore.tvSubtitleSizeSp }
     var subtitleStyle by remember(request.streamUrl, initialSubSizeSp) {
@@ -478,18 +508,32 @@ fun TvPlayerScreen(
             .apply {
                 // Phase 4: EXACT seeking ensures accurate presentation timestamp instead of closest sync point
                 setSeekParameters(SeekParameters.EXACT)
+                if (resumePlan.valid && resumePlan.playbackSpeed != 1.0f) {
+                    playbackParameters = PlaybackParameters(resumePlan.playbackSpeed.coerceIn(0.25f, 4.0f))
+                }
                 trackSelectionParameters = trackSelectionParameters.buildUpon().apply {
-                    if (savedAudioCodes.isNotEmpty()) setPreferredAudioLanguages(*savedAudioCodes.toTypedArray())
-                    if (!savedSubEnabled || savedSubLabel.equals("Off", ignoreCase = true)) {
+                    val prefAudioCodes = if (savedAudioCodes.isNotEmpty()) {
+                        savedAudioCodes
+                    } else {
+                        listOfNotNull(resumePlan.audioTrack?.language)
+                    }
+                    if (prefAudioCodes.isNotEmpty()) setPreferredAudioLanguages(*prefAudioCodes.toTypedArray())
+                    val effectiveSubEnabled = if (resumePlan.valid) resumePlan.subtitlesEnabled else savedSubEnabled
+                    val prefSubCodes = if (savedSubCodes.isNotEmpty()) {
+                        savedSubCodes
+                    } else {
+                        listOfNotNull(resumePlan.subtitleTrack?.language)
+                    }
+                    if (!effectiveSubEnabled || savedSubLabel.equals("Off", ignoreCase = true) && !resumePlan.valid) {
                         setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                     } else {
                         setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                        if (savedSubCodes.isNotEmpty()) setPreferredTextLanguages(*savedSubCodes.toTypedArray())
+                        if (prefSubCodes.isNotEmpty()) setPreferredTextLanguages(*prefSubCodes.toTypedArray())
                     }
                 }.build()
                 setMediaItem(mediaItem)
-                if (request.resumePositionMs > 2_000L) {
-                    seekTo(request.resumePositionMs)
+                if (initialResumePositionMs > 2_000L) {
+                    seekTo(initialResumePositionMs)
                 }
                 prepare()
                 playWhenReady = true
@@ -499,18 +543,20 @@ fun TvPlayerScreen(
     var isPlaying by remember { mutableStateOf(false) }
     var playWhenReadyState by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
-    var currentPosMs by remember { mutableLongStateOf(request.resumePositionMs) }
+    var currentPosMs by remember { mutableLongStateOf(initialResumePositionMs) }
     var bufferedPosMs by remember { mutableLongStateOf(0L) }
     var totalDurationMs by remember { mutableLongStateOf((request.durationSec * 1000L).coerceAtLeast(0L)) }
     var isScrubbing by remember { mutableStateOf(false) }
-    var scrubTargetMs by remember { mutableLongStateOf(request.resumePositionMs) }
+    var scrubTargetMs by remember { mutableLongStateOf(initialResumePositionMs) }
     val seekAccumulator = remember(request.streamUrl) { SeekAccumulator(debounceMs = 260L) }
     var seekFlushTick by remember { mutableIntStateOf(0) }
     var seekRepeatSeen by remember { mutableStateOf(false) }
     var seekHoldFromHidden by remember { mutableStateOf(false) }
     var hudVisible by remember { mutableStateOf(true) }
     var hudInteractionTick by remember { mutableIntStateOf(0) }
-    var playbackSpeed by remember { mutableFloatStateOf(1f) }
+    var playbackSpeed by remember {
+        mutableFloatStateOf(if (resumePlan.valid) resumePlan.playbackSpeed.coerceIn(0.25f, 4.0f) else 1f)
+    }
     var showQuality by remember { mutableStateOf(false) }
     var showSpeed by remember { mutableStateOf(false) }
     var showAudioDialog by remember { mutableStateOf(false) }
@@ -555,6 +601,39 @@ fun TvPlayerScreen(
         }
     }
 
+    fun buildTrackDescriptor(opt: TrackOption): StableTrackDescriptor {
+        val fmt = opt.group.getTrackFormat(opt.trackIndex)
+        return StableTrackDescriptor(
+            language = fmt.language,
+            label = fmt.label ?: opt.label,
+            mimeType = fmt.sampleMimeType ?: fmt.codecs,
+            channelCount = fmt.channelCount.coerceAtLeast(0),
+        )
+    }
+
+    fun persistResumeSnapshot(committedPosMs: Long, force: Boolean) {
+        if (committedPosMs < 0L) return
+        val dur = effectiveDurationMs()
+        val snapshot = PlaybackResumeState(
+            chatId = request.chatId,
+            messageId = request.messageId,
+            mediaIdentity = stableMediaIdentity,
+            lastCommittedPositionMs = committedPosMs,
+            lastRenderedPositionMs = lastRenderedPosRef.get().coerceAtLeast(0L),
+            durationMs = dur,
+            playbackSpeed = playbackSpeed.coerceIn(0.25f, 4.0f),
+            audioTrack = resumeSelectedAudio.value,
+            subtitleTrack = resumeSelectedSubtitle.value,
+            subtitlesEnabled = resumeSubtitlesEnabled.value,
+            updatedAtMs = System.currentTimeMillis(),
+            stateVersion = resumeStateVersion.incrementAndGet(),
+            generationId = playbackCoordinator.generation,
+        )
+        playerProgressIoScope.launch {
+            runCatching { resumeStore.persist(snapshot, force = force) }
+        }
+    }
+
     fun seekToSafe(targetMs: Long) {
         seekAccumulator.cancel()
         val dur = effectiveDurationMs()
@@ -567,6 +646,7 @@ fun TvPlayerScreen(
         pendingRecoveryForceP0 = false
         perfRecorder.recordSeekRequested(playbackCoordinator.sessionId, newGen, SystemClock.elapsedRealtime())
         player.seekTo(clamped)
+        persistResumeSnapshot(clamped, force = true)
         // Track latest generation in coordinator before returning.
         if (newGen > 0L) {
             pendingRecoveryPolicyTrigger++
@@ -597,6 +677,7 @@ fun TvPlayerScreen(
         pendingRecoveryForceP0 = false
         perfRecorder.recordSeekRequested(playbackCoordinator.sessionId, playbackCoordinator.generation, SystemClock.elapsedRealtime())
         player.seekTo(target)
+        persistResumeSnapshot(target, force = true)
         pendingRecoveryPolicyTrigger++
     }
 
@@ -658,6 +739,7 @@ fun TvPlayerScreen(
     fun saveProgressNow() {
         val (pos, dur) = snapshotPosAndDur()
         persistProgress(pos, dur)
+        persistResumeSnapshot(pos, force = true)
     }
 
     fun retryPlayback() {
@@ -805,6 +887,7 @@ fun TvPlayerScreen(
 
             override fun onRenderedFirstFrame() {
                 val nowMs = SystemClock.elapsedRealtime()
+                lastRenderedPosRef.set(player.currentPosition.coerceAtLeast(0L))
                 playbackCoordinator.recordFirstRenderedFrame(nowMs)
                 perfRecorder.recordFirstRenderedFrame(playbackCoordinator.sessionId, playbackCoordinator.generation, nowMs)
                 if (recoveryStateMachine.state != RecoveryState.NORMAL_PLAYBACK) {
@@ -822,6 +905,9 @@ fun TvPlayerScreen(
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
                 playWhenReadyState = player.playWhenReady
+                if (!playing && !player.playWhenReady) {
+                    saveProgressNow()
+                }
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -845,19 +931,51 @@ fun TvPlayerScreen(
                             )
                         }
                         val preferred = audioTrackPrefs.resolvePreferredTrack(candidates, mediaKey)
-                        if (preferred != null) {
+                        val matchOpt = if (preferred != null) {
                             val matchIdx = candidates.indexOfFirst { it.id == preferred.id }
-                            val matchOpt = audioOpts.getOrNull(matchIdx)
-                            if (matchOpt != null && !matchOpt.selected) {
+                            audioOpts.getOrNull(matchIdx)
+                        } else if (resumePlan.valid && resumePlan.audioTrack != null) {
+                            val descriptors = audioOpts.map(::buildTrackDescriptor)
+                            resumePlan.audioTrack.findBestMatchIndex(descriptors)?.let { audioOpts.getOrNull(it) }
+                        } else {
+                            null
+                        }
+                        if (matchOpt != null && !matchOpt.selected) {
+                            player.trackSelectionParameters = player.trackSelectionParameters
+                                .buildUpon()
+                                .setOverrideForType(
+                                    TrackSelectionOverride(
+                                        matchOpt.group.mediaTrackGroup,
+                                        matchOpt.trackIndex,
+                                    ),
+                                )
+                                .build()
+                            resumeSelectedAudio.value = buildTrackDescriptor(matchOpt)
+                        } else {
+                            audioOpts.firstOrNull { it.selected }?.let {
+                                resumeSelectedAudio.value = buildTrackDescriptor(it)
+                            }
+                        }
+                    }
+                    if (resumePlan.valid) {
+                        val subOpts = extractTracks(tracks, C.TRACK_TYPE_TEXT)
+                        if (resumePlan.subtitlesEnabled && resumePlan.subtitleTrack != null && subOpts.isNotEmpty()) {
+                            val subDescriptors = subOpts.map(::buildTrackDescriptor)
+                            val subMatch = resumePlan.subtitleTrack.findBestMatchIndex(subDescriptors)
+                                ?.let { subOpts.getOrNull(it) }
+                            if (subMatch != null && !subMatch.selected) {
                                 player.trackSelectionParameters = player.trackSelectionParameters
                                     .buildUpon()
+                                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                                     .setOverrideForType(
                                         TrackSelectionOverride(
-                                            matchOpt.group.mediaTrackGroup,
-                                            matchOpt.trackIndex,
+                                            subMatch.group.mediaTrackGroup,
+                                            subMatch.trackIndex,
                                         ),
                                     )
                                     .build()
+                                resumeSelectedSubtitle.value = buildTrackDescriptor(subMatch)
+                                resumeSubtitlesEnabled.value = true
                             }
                         }
                     }
@@ -1018,6 +1136,10 @@ fun TvPlayerScreen(
             if (!isScrubbing && !seekAccumulator.hasPending()) {
                 val pos = player.currentPosition.coerceAtLeast(0L)
                 currentPosMs = pos
+                if (player.isPlaying) {
+                    lastRenderedPosRef.set(pos)
+                    persistResumeSnapshot(pos, force = false)
+                }
             }
             bufferedPosMs = player.bufferedPosition.coerceAtLeast(0L)
             val d = player.duration
@@ -1865,6 +1987,7 @@ fun TvPlayerScreen(
                 TvActionButton("${speed}×", {
                     player.playbackParameters = PlaybackParameters(speed)
                     playbackSpeed = speed
+                    persistResumeSnapshot(currentPosMs, force = true)
                     hudInteractionTick++
                     showSpeed = false
                 }, if (i == 0) first else Modifier.fillMaxWidth(), primary = playbackSpeed == speed)
@@ -1906,6 +2029,8 @@ fun TvPlayerScreen(
                     formatLangPrefName(fmt.language)?.let { prefName ->
                         tvPrefs.edit().putString("audio_lang", prefName).apply()
                     }
+                    resumeSelectedAudio.value = buildTrackDescriptor(opt)
+                    persistResumeSnapshot(currentPosMs, force = true)
                     hudInteractionTick++
                     showAudioDialog = false
                 },
@@ -1935,6 +2060,9 @@ fun TvPlayerScreen(
                         .putBoolean("subtitle_enabled", true)
                         .putString("subtitle_lang", prefName)
                         .apply()
+                    resumeSelectedSubtitle.value = buildTrackDescriptor(opt)
+                    resumeSubtitlesEnabled.value = true
+                    persistResumeSnapshot(currentPosMs, force = true)
                     hudInteractionTick++
                     showSubtitleDialog = false
                 },
@@ -1947,6 +2075,9 @@ fun TvPlayerScreen(
                         .putBoolean("subtitle_enabled", false)
                         .putString("subtitle_lang", "Off")
                         .apply()
+                    resumeSelectedSubtitle.value = null
+                    resumeSubtitlesEnabled.value = false
+                    persistResumeSnapshot(currentPosMs, force = true)
                     hudInteractionTick++
                     showSubtitleDialog = false
                 },
