@@ -8,6 +8,121 @@ use std::time::UNIX_EPOCH;
 pub const CHUNK_PAGE_SIZE: usize = 512 * 1024;
 pub const DEFAULT_RAM_CACHE_BYTES: usize = 32 * 1024 * 1024;
 pub const DEFAULT_DISK_CACHE_MAX_MB: u64 = 512;
+pub const DISK_CACHE_VERSION: u32 = 2;
+
+/// Stable media cache identity. Deliberately excludes temporary Telegram
+/// `file_reference` tokens, auth keys, or session secrets so file-reference
+/// refresh never unnecessarily invalidates valid cached pages.
+/// Scoped by `account_slot` so media from different Telegram accounts cannot mix.
+#[derive(Hash, PartialEq, Eq, Clone, Copy, Debug)]
+pub struct CacheIdentity {
+    pub account_slot: usize,
+    pub dc_id: i32,
+    pub doc_id: i64,
+    pub size_bytes: u64,
+}
+
+impl CacheIdentity {
+    pub fn new(account_slot: usize, dc_id: i32, doc_id: i64, size_bytes: u64) -> Self {
+        Self {
+            account_slot,
+            dc_id,
+            doc_id,
+            size_bytes,
+        }
+    }
+
+    pub fn matches_page(&self, key: &PageKey) -> bool {
+        self.dc_id == key.dc_id && self.doc_id == key.doc_id
+    }
+
+    pub fn matches_identity(&self, other: &CacheIdentity) -> bool {
+        self.account_slot == other.account_slot
+            && self.dc_id == other.dc_id
+            && self.doc_id == other.doc_id
+            && self.size_bytes == other.size_bytes
+    }
+
+    pub fn is_valid_size(&self, other_size_bytes: u64) -> bool {
+        self.size_bytes == other_size_bytes
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct RamCacheStats {
+    pub current_bytes: u64,
+    pub entry_count: usize,
+    pub partial_entry_count: usize,
+    pub evictions: u64,
+    pub merges: u64,
+    pub merge_failures: u64,
+    pub corruptions: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DiskCacheStats {
+    pub cache_version: u32,
+    pub current_bytes: u64,
+    pub entry_count: usize,
+    pub evictions: u64,
+    pub corruptions: u64,
+    pub write_failures: u64,
+}
+
+/// Sorts and merges overlapping or adjacent `(offset, len)` intervals into
+/// disjoint sorted intervals covering the exact same valid byte set.
+pub fn normalize_intervals(raw: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let mut ranges: Vec<(usize, usize)> = raw
+        .iter()
+        .copied()
+        .filter(|&(_, len)| len > 0)
+        .map(|(start, len)| (start, start.saturating_add(len)))
+        .collect();
+    if ranges.is_empty() {
+        return Vec::new();
+    }
+    ranges.sort_unstable_by_key(|&(s, e)| (s, e));
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+    let (mut cur_s, mut cur_e) = ranges[0];
+    for (s, e) in ranges.into_iter().skip(1) {
+        if s <= cur_e {
+            cur_e = cur_e.max(e);
+        } else {
+            merged.push((cur_s, cur_e - cur_s));
+            cur_s = s;
+            cur_e = e;
+        }
+    }
+    merged.push((cur_s, cur_e - cur_s));
+    merged
+}
+
+/// Checks whether two overlapping byte slices agree on every overlapping byte.
+/// Returns `Ok(())` if disjoint or consistent, `Err(first_mismatch_abs_offset)` otherwise.
+pub fn validate_overlap_consistency(
+    existing_off: usize,
+    existing: &[u8],
+    incoming_off: usize,
+    incoming: &[u8],
+) -> Result<(), usize> {
+    let ex_end = existing_off.saturating_add(existing.len());
+    let in_end = incoming_off.saturating_add(incoming.len());
+    let ov_start = existing_off.max(incoming_off);
+    let ov_end = ex_end.min(in_end);
+    if ov_start >= ov_end {
+        return Ok(());
+    }
+    let ex_slice = &existing[(ov_start - existing_off)..(ov_end - existing_off)];
+    let in_slice = &incoming[(ov_start - incoming_off)..(ov_end - incoming_off)];
+    if let Some(rel) = ex_slice
+        .iter()
+        .zip(in_slice.iter())
+        .position(|(a, b)| a != b)
+    {
+        return Err(ov_start + rel);
+    }
+    Ok(())
+}
 
 #[derive(Hash, PartialEq, Eq, Clone, Copy, Debug)]
 pub struct PageKey {
@@ -31,6 +146,10 @@ struct RamCacheInner {
 pub struct RamRingCache {
     inner: Mutex<RamCacheInner>,
     bytes_metric: AtomicU64,
+    evictions: AtomicU64,
+    merges: AtomicU64,
+    merge_failures: AtomicU64,
+    corruptions: AtomicU64,
 }
 
 impl RamRingCache {
@@ -45,6 +164,10 @@ impl RamRingCache {
                 max_bytes,
             }),
             bytes_metric: AtomicU64::new(0),
+            evictions: AtomicU64::new(0),
+            merges: AtomicU64::new(0),
+            merge_failures: AtomicU64::new(0),
+            corruptions: AtomicU64::new(0),
         }
     }
 
@@ -102,6 +225,91 @@ impl RamRingCache {
         inner.valid_intervals.get(key).cloned()
     }
 
+    /// Returns merged, sorted, disjoint valid intervals for a partial page.
+    pub fn get_merged_partial_intervals(&self, key: &PageKey) -> Option<Vec<(usize, usize)>> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner
+            .valid_intervals
+            .get(key)
+            .map(|ivs| normalize_intervals(ivs))
+    }
+
+    /// Returns `true` only when tracked intervals continuously cover `0..expected_len`.
+    pub fn is_partial_complete(&self, key: &PageKey, expected_len: usize) -> bool {
+        if expected_len == 0 {
+            return false;
+        }
+        let Some(merged) = self.get_merged_partial_intervals(key) else {
+            return false;
+        };
+        merged
+            .first()
+            .is_some_and(|&(s, len)| s == 0 && len >= expected_len)
+    }
+
+    /// Validates overlapping bytes against an existing cached page before merging.
+    /// Rejects inconsistent overlaps and increments corruption/merge-failure counters.
+    pub fn merge_page_checked(&self, key: PageKey, full_page_bytes: Bytes) -> Result<(), usize> {
+        if full_page_bytes.is_empty() {
+            return Ok(());
+        }
+        {
+            let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(existing) = inner.map.get(&key) {
+                if let Err(mismatch_off) =
+                    validate_overlap_consistency(0, existing, 0, &full_page_bytes)
+                {
+                    self.merge_failures.fetch_add(1, Ordering::Relaxed);
+                    self.corruptions.fetch_add(1, Ordering::Relaxed);
+                    return Err(mismatch_off);
+                }
+            }
+        }
+        self.merge_page(key, full_page_bytes);
+        self.merges.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Invalidates all cached pages (full and partial) belonging to `(dc_id, doc_id)`
+    /// without affecting any other cached media.
+    pub fn invalidate_doc(&self, dc_id: i32, doc_id: i64) -> u64 {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut freed = 0u64;
+        let to_remove: Vec<PageKey> = inner
+            .map
+            .keys()
+            .copied()
+            .filter(|k| k.dc_id == dc_id && k.doc_id == doc_id)
+            .collect();
+        for key in to_remove {
+            if let Some(removed) = inner.map.remove(&key) {
+                inner.current_bytes = inner.current_bytes.saturating_sub(removed.len());
+                freed = freed.saturating_add(removed.len() as u64);
+            }
+            inner.order.retain(|k| k != &key);
+            inner.pinned.retain(|k| k != &key);
+        }
+        inner
+            .valid_intervals
+            .retain(|k, _| !(k.dc_id == dc_id && k.doc_id == doc_id));
+        self.bytes_metric
+            .store(inner.current_bytes as u64, Ordering::Relaxed);
+        freed
+    }
+
+    pub fn stats(&self) -> RamCacheStats {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        RamCacheStats {
+            current_bytes: inner.current_bytes as u64,
+            entry_count: inner.map.len(),
+            partial_entry_count: inner.valid_intervals.len(),
+            evictions: self.evictions.load(Ordering::Relaxed),
+            merges: self.merges.load(Ordering::Relaxed),
+            merge_failures: self.merge_failures.load(Ordering::Relaxed),
+            corruptions: self.corruptions.load(Ordering::Relaxed),
+        }
+    }
+
     /// Inserts a page and pins it (bounded to at most `MAX_PINNED_PAGES` and `max_bytes / 4`)
     /// so container head/tail index pages (e.g., MKV EBML header & Cues) survive sequential LRU churn.
     pub fn insert_pinned(&self, key: PageKey, data: Bytes) {
@@ -149,6 +357,7 @@ impl RamRingCache {
             };
             if let Some(removed) = inner.map.remove(&oldest) {
                 inner.current_bytes = inner.current_bytes.saturating_sub(removed.len());
+                self.evictions.fetch_add(1, Ordering::Relaxed);
             }
             if let Some(pin_pos) = inner.pinned.iter().position(|k| k == &oldest) {
                 inner.pinned.remove(pin_pos);
@@ -171,6 +380,7 @@ impl RamRingCache {
         inner.map.clear();
         inner.order.clear();
         inner.pinned.clear();
+        inner.valid_intervals.clear();
         inner.current_bytes = 0;
         self.bytes_metric.store(0, Ordering::Relaxed);
         freed
@@ -197,6 +407,9 @@ pub struct DiskLruCache {
     thumbs_dir: PathBuf,
     max_bytes: AtomicU64,
     total_bytes_metric: AtomicU64,
+    evictions: AtomicU64,
+    corruptions: AtomicU64,
+    write_failures: AtomicU64,
     index: Mutex<DiskIndex>,
 }
 
@@ -261,6 +474,9 @@ impl DiskLruCache {
             thumbs_dir,
             max_bytes: AtomicU64::new(max_mb.saturating_mul(1024 * 1024)),
             total_bytes_metric: AtomicU64::new(total_bytes),
+            evictions: AtomicU64::new(0),
+            corruptions: AtomicU64::new(0),
+            write_failures: AtomicU64::new(0),
             index: Mutex::new(DiskIndex {
                 entries,
                 total_bytes,
@@ -515,6 +731,50 @@ impl DiskLruCache {
 
     pub fn current_bytes(&self) -> u64 {
         self.total_bytes_metric.load(Ordering::Relaxed)
+    }
+
+    /// Invalidates all disk-cached chunks for `(dc_id, doc_id)` without
+    /// deleting unrelated cached media.
+    pub fn invalidate_doc(&self, dc_id: i32, doc_id: i64) -> u64 {
+        let prefix = format!("chunks/c_{dc_id}_{doc_id}_");
+        let to_remove: Vec<(String, PathBuf, u64)> = {
+            let mut idx = self.index.lock().unwrap_or_else(|e| e.into_inner());
+            let keys: Vec<String> = idx
+                .entries
+                .keys()
+                .filter(|k| k.starts_with(&prefix))
+                .cloned()
+                .collect();
+            let mut removed = Vec::with_capacity(keys.len());
+            for k in keys {
+                if let Some(entry) = idx.entries.remove(&k) {
+                    idx.total_bytes = idx.total_bytes.saturating_sub(entry.size);
+                    removed.push((k, entry.path, entry.size));
+                }
+            }
+            self.total_bytes_metric
+                .store(idx.total_bytes, Ordering::Relaxed);
+            removed
+        };
+        let mut freed = 0u64;
+        for (_, path, size) in to_remove {
+            if std::fs::remove_file(&path).is_ok() {
+                freed = freed.saturating_add(size);
+            }
+        }
+        freed
+    }
+
+    pub fn stats(&self) -> DiskCacheStats {
+        let idx = self.index.lock().unwrap_or_else(|e| e.into_inner());
+        DiskCacheStats {
+            cache_version: DISK_CACHE_VERSION,
+            current_bytes: idx.total_bytes,
+            entry_count: idx.entries.len(),
+            evictions: self.evictions.load(Ordering::Relaxed),
+            corruptions: self.corruptions.load(Ordering::Relaxed),
+            write_failures: self.write_failures.load(Ordering::Relaxed),
+        }
     }
 
     fn drain_entries_for_clear(&self) -> Vec<(PathBuf, u64)> {
@@ -831,5 +1091,240 @@ mod tests {
         assert!(drained.iter().all(|(path, _)| !path.exists()));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_phase7_interval_normalization_and_completion() {
+        assert_eq!(normalize_intervals(&[]), Vec::<(usize, usize)>::new());
+        // Unsorted, adjacent, overlapping, and duplicate intervals merge cleanly.
+        let raw = vec![
+            (256 * 1024, 128 * 1024),
+            (0, 128 * 1024),
+            (128 * 1024, 128 * 1024),
+            (64 * 1024, 64 * 1024),
+            (384 * 1024, 128 * 1024),
+        ];
+        assert_eq!(normalize_intervals(&raw), vec![(0, 512 * 1024)]);
+
+        let cache = RamRingCache::new(2 * 1024 * 1024);
+        let key = PageKey {
+            dc_id: 2,
+            doc_id: 9001,
+            offset: 0,
+        };
+        cache.insert_partial(key, Bytes::from(vec![1u8; 128 * 1024]), 0);
+        cache.insert_partial(key, Bytes::from(vec![1u8; 128 * 1024]), 256 * 1024);
+        assert!(!cache.is_partial_complete(&key, CHUNK_PAGE_SIZE));
+        assert_eq!(
+            cache.get_merged_partial_intervals(&key),
+            Some(vec![(0, 128 * 1024), (256 * 1024, 128 * 1024)])
+        );
+
+        // Fill the gap and tail -> now complete.
+        cache.insert_partial(key, Bytes::from(vec![1u8; 128 * 1024]), 128 * 1024);
+        cache.insert_partial(key, Bytes::from(vec![1u8; 128 * 1024]), 384 * 1024);
+        assert!(cache.is_partial_complete(&key, CHUNK_PAGE_SIZE));
+
+        // Clear also releases partial interval metadata (no leak).
+        cache.clear();
+        assert!(cache.get_partial_intervals(&key).is_none());
+        assert_eq!(cache.stats().partial_entry_count, 0);
+    }
+
+    #[test]
+    fn test_phase7_overlap_consistency_and_checked_merge() {
+        let a = vec![1u8, 2, 3, 4, 5];
+        let b_ok = vec![3u8, 4, 5, 6];
+        let b_bad = vec![3u8, 99, 5, 6];
+        assert_eq!(validate_overlap_consistency(0, &a, 2, &b_ok), Ok(()));
+        assert_eq!(validate_overlap_consistency(0, &a, 2, &b_bad), Err(3));
+        assert_eq!(validate_overlap_consistency(0, &a, 10, &b_bad), Ok(()));
+
+        let cache = RamRingCache::new(1024);
+        let key = PageKey {
+            dc_id: 1,
+            doc_id: 77,
+            offset: 0,
+        };
+        cache.insert(key, Bytes::from_static(b"ABCDEF"));
+        assert!(cache
+            .merge_page_checked(key, Bytes::from_static(b"ABCDEF"))
+            .is_ok());
+        assert_eq!(cache.stats().merges, 1);
+
+        let err = cache.merge_page_checked(key, Bytes::from_static(b"ABXDEF"));
+        assert_eq!(err, Err(2));
+        assert_eq!(cache.stats().merge_failures, 1);
+        assert_eq!(cache.stats().corruptions, 1);
+        // Original consistent data preserved.
+        assert_eq!(cache.get(&key).as_deref(), Some(&b"ABCDEF"[..]));
+    }
+
+    #[test]
+    fn test_phase7_cache_identity_invalidation_and_disk_isolation() {
+        let id = CacheIdentity::new(0, 2, 500, 1_000_000);
+        let id_other_acct = CacheIdentity::new(1, 2, 500, 1_000_000);
+        let id_same = CacheIdentity::new(0, 2, 500, 1_000_000);
+        assert!(id.matches_identity(&id_same));
+        assert!(!id.matches_identity(&id_other_acct));
+        let k_a = PageKey {
+            dc_id: 2,
+            doc_id: 500,
+            offset: 0,
+        };
+        let k_b = PageKey {
+            dc_id: 2,
+            doc_id: 501,
+            offset: 0,
+        };
+        assert!(id.matches_page(&k_a));
+        assert!(!id.matches_page(&k_b));
+        assert!(id.is_valid_size(1_000_000));
+        assert!(!id.is_valid_size(2_000_000));
+
+        // RAM invalidation drops only doc 500, keeping doc 501 intact.
+        let ram = RamRingCache::new(1024);
+        ram.insert(k_a, Bytes::from_static(b"docA"));
+        ram.insert_partial(k_a, Bytes::from_static(b"d"), 0);
+        ram.insert(k_b, Bytes::from_static(b"docB"));
+        let freed = ram.invalidate_doc(2, 500);
+        assert_eq!(freed, 4);
+        assert!(ram.get(&k_a).is_none());
+        assert!(ram.get_partial_intervals(&k_a).is_none());
+        assert_eq!(ram.get(&k_b).as_deref(), Some(&b"docB"[..]));
+
+        // Disk invalidation drops only doc 500, preserving doc 501 and version metadata.
+        let dir = temp_test_dir("phase7_disk_invalidate");
+        let disk = DiskLruCache::new(&dir, 2).expect("init disk");
+        disk.put_chunk(2, 500, 0, b"pageA0");
+        disk.put_chunk(2, 500, 524_288, b"pageA1");
+        disk.put_chunk(2, 501, 0, b"pageB0");
+        let stats_before = disk.stats();
+        assert_eq!(stats_before.cache_version, DISK_CACHE_VERSION);
+        assert_eq!(stats_before.entry_count, 3);
+
+        let disk_freed = disk.invalidate_doc(2, 500);
+        assert_eq!(disk_freed, 12);
+        assert!(disk.get_chunk(2, 500, 0).is_none());
+        assert!(disk.get_chunk(2, 500, 524_288).is_none());
+        assert_eq!(disk.get_chunk(2, 501, 0).as_deref(), Some(&b"pageB0"[..]));
+
+        // Missing single file removes only that entry without wiping doc 501.
+        let (_, path_b) = disk.chunk_key_and_path(2, 501, 0);
+        let _ = std::fs::remove_file(&path_b);
+        assert!(disk.get_chunk(2, 501, 0).is_none());
+        assert_eq!(disk.stats().entry_count, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_phase7_ram_eviction_counter() {
+        let cache = RamRingCache::new(8);
+        cache.insert(
+            PageKey {
+                dc_id: 1,
+                doc_id: 1,
+                offset: 0,
+            },
+            Bytes::from_static(b"aaaa"),
+        );
+        cache.insert(
+            PageKey {
+                dc_id: 1,
+                doc_id: 1,
+                offset: 4,
+            },
+            Bytes::from_static(b"bbbb"),
+        );
+        cache.insert(
+            PageKey {
+                dc_id: 1,
+                doc_id: 1,
+                offset: 8,
+            },
+            Bytes::from_static(b"cccc"),
+        );
+        let st = cache.stats();
+        assert_eq!(st.evictions, 1);
+        assert_eq!(st.entry_count, 2);
+        assert_eq!(st.current_bytes, 8);
+    }
+
+    #[test]
+    fn test_phase7_disk_atomic_restart_recovery() {
+        let dir = temp_test_dir("phase7_restart_recovery");
+        std::fs::create_dir_all(dir.join("chunks")).unwrap();
+        // Simulate a crashed incomplete temp write left on disk.
+        let stale_tmp = dir.join("chunks").join("c_2_777_0.blk.tmp.42");
+        std::fs::write(&stale_tmp, b"partial-corrupt-data").unwrap();
+
+        {
+            let disk = DiskLruCache::new(&dir, 2).expect("init disk");
+            assert!(
+                !stale_tmp.exists(),
+                "stale tmp file must be cleaned on boot"
+            );
+            disk.put_chunk(2, 777, 0, b"complete-page-0");
+            disk.put_chunk(2, 777, 524_288, b"complete-page-1");
+            // Oversized write (> max_bytes) must not corrupt existing entries.
+            let huge = vec![0xAAu8; 3 * 1024 * 1024];
+            disk.put_chunk(2, 777, 0, &huge);
+            assert_eq!(
+                disk.get_chunk(2, 777, 0).as_deref(),
+                Some(&b"complete-page-0"[..])
+            );
+        }
+
+        // Simulate app restart: re-open index from disk and verify durable recovery.
+        let reopened = DiskLruCache::new(&dir, 2).expect("reopen disk");
+        assert_eq!(reopened.stats().cache_version, DISK_CACHE_VERSION);
+        assert_eq!(reopened.stats().entry_count, 2);
+        assert_eq!(
+            reopened.get_chunk(2, 777, 0).as_deref(),
+            Some(&b"complete-page-0"[..])
+        );
+        assert_eq!(
+            reopened.get_chunk(2, 777, 524_288).as_deref(),
+            Some(&b"complete-page-1"[..])
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_phase7_concurrent_partial_reads_writes_and_invalidation() {
+        use std::sync::Arc;
+        let cache = Arc::new(RamRingCache::new(4 * 1024 * 1024));
+        let key = PageKey {
+            dc_id: 2,
+            doc_id: 888,
+            offset: 0,
+        };
+        let chunk = Bytes::from(vec![0x55u8; 64 * 1024]);
+        let mut handles = Vec::new();
+        for t in 0..8usize {
+            let c = Arc::clone(&cache);
+            let ch = chunk.clone();
+            handles.push(std::thread::spawn(move || {
+                for i in 0..40usize {
+                    let off = ((t + i) % 8) * 64 * 1024;
+                    c.insert_partial(key, ch.clone(), off);
+                    let _ = c.get_merged_partial_intervals(&key);
+                    let _ = c.is_partial_complete(&key, CHUNK_PAGE_SIZE);
+                    if i % 10 == 0 {
+                        let _ = c.stats();
+                    }
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert!(cache.is_partial_complete(&key, CHUNK_PAGE_SIZE));
+        // Invalidating the doc clears stale partial intervals so a new revision
+        // cannot inherit completion from the previous revision.
+        cache.invalidate_doc(2, 888);
+        assert!(!cache.is_partial_complete(&key, CHUNK_PAGE_SIZE));
+        assert_eq!(cache.stats().partial_entry_count, 0);
     }
 }

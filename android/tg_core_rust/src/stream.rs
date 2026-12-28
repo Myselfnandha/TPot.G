@@ -421,6 +421,8 @@ struct InFlightEntry {
     /// Highest priority among currently active consumers (0 = committed
     /// playback/seek, 3 = speculative prefetch).
     max_priority: std::sync::atomic::AtomicU8,
+    /// Explicit active consumer reference count (leader + waiters).
+    consumer_count: std::sync::atomic::AtomicUsize,
     /// Set when the leader deliberately abandons (superseded by a newer
     /// generation). Committed waiters must PROMOTE rather than fail.
     abandoned: std::sync::atomic::AtomicBool,
@@ -433,6 +435,7 @@ impl InFlightEntry {
             gen,
             rx,
             max_priority: std::sync::atomic::AtomicU8::new(3),
+            consumer_count: std::sync::atomic::AtomicUsize::new(1),
             abandoned: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -440,6 +443,64 @@ impl InFlightEntry {
     fn mark_abandoned(&self) {
         self.abandoned
             .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    fn add_consumer(&self) -> usize {
+        self.consumer_count
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+            + 1
+    }
+
+    fn remove_consumer(&self) -> usize {
+        self.consumer_count
+            .fetch_sub(1, std::sync::atomic::Ordering::AcqRel)
+            .saturating_sub(1)
+    }
+
+    #[cfg(test)]
+    fn active_consumers(&self) -> usize {
+        self.consumer_count
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+/// RAII guard that decrements `InFlightEntry::consumer_count` when a waiter
+/// finishes or is cancelled, ensuring accurate live consumer ownership counts.
+struct ConsumerGuard {
+    in_flight: Arc<Mutex<HashMap<PageKey, InFlightEntry>>>,
+    key: PageKey,
+    gen: u64,
+    released: bool,
+}
+
+impl ConsumerGuard {
+    async fn release_now(&mut self) {
+        if self.released {
+            return;
+        }
+        self.released = true;
+        let map = self.in_flight.lock().await;
+        if let Some(entry) = map.get(&self.key) {
+            if entry.gen == self.gen {
+                let _ = entry.remove_consumer();
+            }
+        }
+    }
+}
+
+impl Drop for ConsumerGuard {
+    fn drop(&mut self) {
+        if self.released {
+            return;
+        }
+        self.released = true;
+        if let Ok(map) = self.in_flight.try_lock() {
+            if let Some(entry) = map.get(&self.key) {
+                if entry.gen == self.gen {
+                    let _ = entry.remove_consumer();
+                }
+            }
+        }
     }
 }
 
@@ -1306,7 +1367,14 @@ impl StreamEngine {
                     let mut existing_rx = existing.rx.clone();
                     let existing_priority = existing.max_priority.load(Ordering::Relaxed);
                     let stale_gen = existing.gen;
+                    let _active_consumers = existing.add_consumer();
                     drop(map);
+                    let mut consumer_guard = ConsumerGuard {
+                        in_flight: Arc::clone(&self.in_flight),
+                        key,
+                        gen: stale_gen,
+                        released: false,
+                    };
                     // Phase 5: priority promotion. When a higher-priority
                     // consumer joins an in-flight shared fetch, promote the
                     // entry's tracked priority so the leader (and any
@@ -1333,6 +1401,7 @@ impl StreamEngine {
                             }
                         }
                         drop(map);
+                        drop(consumer_guard);
                         tokio::task::yield_now().await;
                         continue;
                     }
@@ -1347,6 +1416,7 @@ impl StreamEngine {
                             break Err("in-flight page fetch dropped".to_string());
                         }
                     };
+                    consumer_guard.release_now().await;
                     match waited {
                         Ok(bytes) => {
                             self.telemetry.record_singleflight_hit();
@@ -3639,5 +3709,80 @@ mod tests {
         let p_same_dc = t_same_dc.await.unwrap().unwrap();
         drop(p_same_dc);
         assert_eq!(sched.active_global(), 0);
+    }
+
+    #[test]
+    fn test_phase7_inflight_consumer_refcount() {
+        let (tx, _rx) = watch::channel::<Option<Result<Bytes, String>>>(None);
+        let entry = InFlightEntry::new(1, tx);
+        assert_eq!(entry.active_consumers(), 1);
+        assert_eq!(entry.add_consumer(), 2);
+        assert_eq!(entry.add_consumer(), 3);
+        assert_eq!(entry.remove_consumer(), 2);
+        assert_eq!(entry.remove_consumer(), 1);
+        assert_eq!(entry.remove_consumer(), 0);
+        // Saturating sub never underflows.
+        assert_eq!(entry.remove_consumer(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_phase7_waiter_cancel_preserves_leader_and_cleans_orphans() {
+        let engine = test_engine(4, 4);
+        let meta = MediaStreamMeta {
+            chat_id: 7001,
+            message_id: 1,
+            dc_id: 2,
+            doc_id: 777_100,
+            access_hash: 1,
+            file_reference: vec![1, 2],
+            size_bytes: 1024,
+            mime_type: "video/mp4".to_string(),
+            filename: "p7.mp4".to_string(),
+            is_photo: false,
+            photo_thumb_size: String::new(),
+        };
+        let key = PageKey {
+            dc_id: meta.dc_id,
+            doc_id: meta.doc_id,
+            offset: 0,
+        };
+
+        let eng_leader = Arc::clone(&engine);
+        let meta_leader = meta.clone();
+        let leader = tokio::spawn(async move {
+            eng_leader
+                .fetch_page_with_priority(&meta_leader, 0, 0, || async {
+                    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+                    Ok(Bytes::from_static(b"leader-survives"))
+                })
+                .await
+        });
+
+        loop {
+            if engine.in_flight.lock().await.contains_key(&key) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+
+        // Waiter joins (consumer_count -> 2), then cancels after 20ms.
+        let waiter_timed_out = tokio::time::timeout(
+            std::time::Duration::from_millis(20),
+            engine.fetch_page_with_priority(&meta, 0, 3, || async {
+                Ok(Bytes::from_static(b"should-not-run"))
+            }),
+        )
+        .await;
+        assert!(waiter_timed_out.is_err());
+
+        // Leader must remain alive and finish cleanly with its bytes.
+        let leader_res = leader
+            .await
+            .unwrap()
+            .expect("leader must survive waiter cancel");
+        assert_eq!(leader_res, Bytes::from_static(b"leader-survives"));
+
+        // Zero orphaned in-flight entries remain.
+        assert!(engine.in_flight.lock().await.is_empty());
     }
 }
