@@ -3,6 +3,9 @@ package com.tgpowersuite.app.tv.player
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
 
 /**
  * Stable track descriptor that survives player recreation (does not depend on
@@ -40,6 +43,7 @@ data class StableTrackDescriptor(
 
         var bestIdx = -1
         var bestScore = 0
+        var bestCount = 0
         candidates.forEachIndexed { idx, cand ->
             val cLang = cand.language?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
             val cLabel = cand.label?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
@@ -59,12 +63,19 @@ data class StableTrackDescriptor(
                 normLang == null && labelMatch -> 30
                 else -> 0
             }
-            if (score > bestScore) {
-                bestScore = score
-                bestIdx = idx
+            when {
+                score > bestScore -> {
+                    bestScore = score
+                    bestIdx = idx
+                    bestCount = 1
+                }
+                score > 0 && score == bestScore -> {
+                    bestCount++
+                }
             }
         }
-        return if (bestIdx >= 0) bestIdx else null
+        // Reject ambiguous ties so fallback never picks an unintended duplicate-language track.
+        return if (bestIdx >= 0 && bestCount == 1) bestIdx else null
     }
 
     companion object {
@@ -98,6 +109,7 @@ data class PlaybackResumeState(
     val updatedAtMs: Long,
     val stateVersion: Long,
     val generationId: Long,
+    val accountSlot: Int = 0,
 ) {
     /**
      * Preferred resume target: newest committed position (never mistakes
@@ -107,6 +119,7 @@ data class PlaybackResumeState(
         get() = maxOf(lastCommittedPositionMs, 0L)
 
     fun toJson(): JSONObject = JSONObject()
+        .put("account_slot", accountSlot.coerceAtLeast(0))
         .put("chat_id", chatId)
         .put("message_id", messageId)
         .put("media_identity", mediaIdentity)
@@ -124,8 +137,22 @@ data class PlaybackResumeState(
         }
 
     companion object {
+        /**
+         * Account-scoped stable media identity aligned with Rust `CacheIdentity.account_slot`.
+         * Never contains temporary Telegram `file_reference`, auth tokens, or credentials.
+         */
+        fun buildStableMediaIdentity(
+            accountSlot: Int,
+            chatId: Long,
+            messageId: Long,
+            sizeBytes: Long = 0L,
+        ): String {
+            val slot = accountSlot.coerceAtLeast(0)
+            return if (sizeBytes > 0L) "a$slot:$chatId:$messageId:$sizeBytes" else "a$slot:$chatId:$messageId"
+        }
+
         fun buildStableMediaIdentity(chatId: Long, messageId: Long, sizeBytes: Long = 0L): String =
-            if (sizeBytes > 0L) "$chatId:$messageId:$sizeBytes" else "$chatId:$messageId"
+            buildStableMediaIdentity(accountSlot = 0, chatId = chatId, messageId = messageId, sizeBytes = sizeBytes)
 
         fun fromJson(obj: JSONObject): PlaybackResumeState? {
             val mediaId = obj.optString("media_identity").takeIf { it.isNotBlank() } ?: return null
@@ -145,6 +172,7 @@ data class PlaybackResumeState(
                 updatedAtMs = obj.optLong("updated_at_ms", 0L),
                 stateVersion = obj.optLong("state_version", 0L),
                 generationId = obj.optLong("generation_id", 0L),
+                accountSlot = obj.optInt("account_slot", 0).coerceAtLeast(0),
             )
         }
     }
@@ -182,6 +210,9 @@ class PlaybackResumeStore(
     private val cache = ConcurrentHashMap<String, PlaybackResumeState>()
     private val lastWriteAtMs = ConcurrentHashMap<String, Long>()
     private val fileLock = Any()
+    private val persistExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "tg-resume-persist").apply { isDaemon = true }
+    }
 
     init {
         if (!storageDir.exists()) {
@@ -263,6 +294,23 @@ class PlaybackResumeStore(
                 PersistResult.COALESCED_SKIPPED
             }
         }
+    }
+
+    /**
+     * Submits an ordered, non-cancellable asynchronous write on the store's
+     * dedicated daemon executor so disposing a UI scope cannot cancel a flush.
+     */
+    fun persistAsync(incoming: PlaybackResumeState, force: Boolean = false): Future<PersistResult> =
+        persistExecutor.submit<PersistResult> { persist(incoming, force = force) }
+
+    /**
+     * Waits for all previously submitted asynchronous writes to finish.
+     */
+    fun awaitPending(timeoutMs: Long = 5_000L): Boolean {
+        return runCatching {
+            val barrier = persistExecutor.submit<Boolean> { true }
+            barrier.get(timeoutMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
+        }.getOrDefault(false)
     }
 
     /**

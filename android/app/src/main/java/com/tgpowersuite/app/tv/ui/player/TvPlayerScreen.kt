@@ -248,6 +248,8 @@ data class TvPlayerRequest(
     val sessionId: String? = null,
     /// Phase 3: playback generation - incremented on every seek/resume to invalidate obsolete reads.
     val generationId: Long = 0L,
+    /// Phase 13.1: Telegram account slot for account-isolated resume identity.
+    val accountSlot: Int = 0,
 )
 
 val TvPlayerRequestSaver: Saver<TvPlayerRequest?, Bundle> = Saver(
@@ -265,6 +267,7 @@ val TvPlayerRequestSaver: Saver<TvPlayerRequest?, Bundle> = Saver(
                 putString("mimeType", req.mimeType)
                 putString("sessionId", req.sessionId)
                 putLong("generationId", req.generationId)
+                putInt("accountSlot", req.accountSlot)
             }
         }
     },
@@ -281,6 +284,7 @@ val TvPlayerRequestSaver: Saver<TvPlayerRequest?, Bundle> = Saver(
             mimeType = bundle.getString("mimeType"),
             sessionId = bundle.getString("sessionId"),
             generationId = bundle.getLong("generationId", 0L),
+            accountSlot = bundle.getInt("accountSlot", 0),
         )
     },
 )
@@ -367,12 +371,20 @@ fun TvPlayerScreen(
         AudioTrackPrefs.buildMediaKey(request.chatId, request.messageId)
             ?: AudioTrackPrefs.buildUrlMediaKey(request.streamUrl)
     }
-    // Phase 13: durable atomic resume store keyed by stable media identity (excludes file_reference/secrets).
+    // Phase 13 / 13.1: account-isolated durable atomic resume store (excludes file_reference/secrets).
     val resumeStore = remember(context) {
         PlaybackResumeStore(File(context.filesDir, "playback_resume"))
     }
-    val stableMediaIdentity = remember(request.chatId, request.messageId, request.fileSize) {
-        PlaybackResumeState.buildStableMediaIdentity(request.chatId, request.messageId, request.fileSize)
+    val effectiveAccountSlot = remember(request.accountSlot, credentialStore) {
+        if (request.accountSlot > 0) request.accountSlot else credentialStore.activeSlot
+    }
+    val stableMediaIdentity = remember(effectiveAccountSlot, request.chatId, request.messageId, request.fileSize) {
+        PlaybackResumeState.buildStableMediaIdentity(
+            accountSlot = effectiveAccountSlot,
+            chatId = request.chatId,
+            messageId = request.messageId,
+            sizeBytes = request.fileSize,
+        )
     }
     val resumePlan = remember(resumeStore, stableMediaIdentity) {
         resumeStore.resolveResumePlan(
@@ -389,6 +401,7 @@ fun TvPlayerScreen(
     }
     val resumeStateVersion = remember(stableMediaIdentity) { AtomicLong(0L) }
     val lastRenderedPosRef = remember(stableMediaIdentity) { AtomicLong(initialResumePositionMs) }
+    val lastCommittedSeekPosRef = remember(stableMediaIdentity) { AtomicLong(-1L) }
     val resumeSelectedAudio = remember(stableMediaIdentity) { mutableStateOf(resumePlan.audioTrack) }
     val resumeSelectedSubtitle = remember(stableMediaIdentity) { mutableStateOf(resumePlan.subtitleTrack) }
     val resumeSubtitlesEnabled = remember(stableMediaIdentity) { mutableStateOf(resumePlan.subtitlesEnabled) }
@@ -611,7 +624,7 @@ fun TvPlayerScreen(
         )
     }
 
-    fun persistResumeSnapshot(committedPosMs: Long, force: Boolean) {
+    fun persistResumeSnapshot(committedPosMs: Long, force: Boolean, synchronous: Boolean = false) {
         if (committedPosMs < 0L) return
         val dur = effectiveDurationMs()
         val snapshot = PlaybackResumeState(
@@ -628,9 +641,12 @@ fun TvPlayerScreen(
             updatedAtMs = System.currentTimeMillis(),
             stateVersion = resumeStateVersion.incrementAndGet(),
             generationId = playbackCoordinator.generation,
+            accountSlot = effectiveAccountSlot,
         )
-        playerProgressIoScope.launch {
+        if (synchronous) {
             runCatching { resumeStore.persist(snapshot, force = force) }
+        } else {
+            resumeStore.persistAsync(snapshot, force = force)
         }
     }
 
@@ -640,6 +656,7 @@ fun TvPlayerScreen(
         val clamped = if (dur > 0L) targetMs.coerceIn(0L, dur) else targetMs.coerceAtLeast(0L)
         currentPosMs = clamped
         scrubTargetMs = clamped
+        lastCommittedSeekPosRef.set(clamped)
         val newGen = playbackCoordinator.recordSeekCommitted()
         recoveryStateMachine.reset()
         lastTelegramErrorKind = null
@@ -671,6 +688,7 @@ fun TvPlayerScreen(
         val target = seekAccumulator.flush() ?: return
         currentPosMs = target
         scrubTargetMs = target
+        lastCommittedSeekPosRef.set(target)
         playbackCoordinator.recordSeekCommitted()
         recoveryStateMachine.reset()
         lastTelegramErrorKind = null
@@ -738,8 +756,10 @@ fun TvPlayerScreen(
 
     fun saveProgressNow() {
         val (pos, dur) = snapshotPosAndDur()
-        persistProgress(pos, dur)
-        persistResumeSnapshot(pos, force = true)
+        val pendingSeek = lastCommittedSeekPosRef.get()
+        val authoritativePos = if (pendingSeek >= 0L) pendingSeek else pos
+        persistProgress(authoritativePos, dur)
+        persistResumeSnapshot(authoritativePos, force = true, synchronous = true)
     }
 
     fun retryPlayback() {
@@ -887,7 +907,13 @@ fun TvPlayerScreen(
 
             override fun onRenderedFirstFrame() {
                 val nowMs = SystemClock.elapsedRealtime()
-                lastRenderedPosRef.set(player.currentPosition.coerceAtLeast(0L))
+                val renderedPos = player.currentPosition.coerceAtLeast(0L)
+                lastRenderedPosRef.set(renderedPos)
+                if (lastCommittedSeekPosRef.get() >= 0L &&
+                    kotlin.math.abs(renderedPos - lastCommittedSeekPosRef.get()) <= 2_500L
+                ) {
+                    lastCommittedSeekPosRef.set(-1L)
+                }
                 playbackCoordinator.recordFirstRenderedFrame(nowMs)
                 perfRecorder.recordFirstRenderedFrame(playbackCoordinator.sessionId, playbackCoordinator.generation, nowMs)
                 if (recoveryStateMachine.state != RecoveryState.NORMAL_PLAYBACK) {
@@ -958,24 +984,33 @@ fun TvPlayerScreen(
                         }
                     }
                     if (resumePlan.valid) {
-                        val subOpts = extractTracks(tracks, C.TRACK_TYPE_TEXT)
-                        if (resumePlan.subtitlesEnabled && resumePlan.subtitleTrack != null && subOpts.isNotEmpty()) {
-                            val subDescriptors = subOpts.map(::buildTrackDescriptor)
-                            val subMatch = resumePlan.subtitleTrack.findBestMatchIndex(subDescriptors)
-                                ?.let { subOpts.getOrNull(it) }
-                            if (subMatch != null && !subMatch.selected) {
-                                player.trackSelectionParameters = player.trackSelectionParameters
-                                    .buildUpon()
-                                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                                    .setOverrideForType(
-                                        TrackSelectionOverride(
-                                            subMatch.group.mediaTrackGroup,
-                                            subMatch.trackIndex,
-                                        ),
-                                    )
-                                    .build()
-                                resumeSelectedSubtitle.value = buildTrackDescriptor(subMatch)
-                                resumeSubtitlesEnabled.value = true
+                        if (!resumePlan.subtitlesEnabled) {
+                            player.trackSelectionParameters = player.trackSelectionParameters
+                                .buildUpon()
+                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                                .build()
+                            resumeSelectedSubtitle.value = null
+                            resumeSubtitlesEnabled.value = false
+                        } else {
+                            val subOpts = extractTracks(tracks, C.TRACK_TYPE_TEXT)
+                            if (resumePlan.subtitleTrack != null && subOpts.isNotEmpty()) {
+                                val subDescriptors = subOpts.map(::buildTrackDescriptor)
+                                val subMatch = resumePlan.subtitleTrack.findBestMatchIndex(subDescriptors)
+                                    ?.let { subOpts.getOrNull(it) }
+                                if (subMatch != null && !subMatch.selected) {
+                                    player.trackSelectionParameters = player.trackSelectionParameters
+                                        .buildUpon()
+                                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                        .setOverrideForType(
+                                            TrackSelectionOverride(
+                                                subMatch.group.mediaTrackGroup,
+                                                subMatch.trackIndex,
+                                            ),
+                                        )
+                                        .build()
+                                    resumeSelectedSubtitle.value = buildTrackDescriptor(subMatch)
+                                    resumeSubtitlesEnabled.value = true
+                                }
                             }
                         }
                     }
