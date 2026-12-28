@@ -157,6 +157,8 @@ import com.tgpowersuite.app.tv.player.AdaptivePolicySnapshot
 import com.tgpowersuite.app.tv.player.AudioTrackCandidate
 import com.tgpowersuite.app.tv.player.AudioTrackPrefs
 import com.tgpowersuite.app.tv.player.PlaybackCoordinator
+import com.tgpowersuite.app.tv.player.PlayerBackAction
+import com.tgpowersuite.app.tv.player.PlayerStatusBadge
 import com.tgpowersuite.app.tv.player.RebufferCause
 import com.tgpowersuite.app.tv.player.RecoveryActionExecutor
 import com.tgpowersuite.app.tv.player.RecoveryRuntimeHooks
@@ -165,6 +167,7 @@ import com.tgpowersuite.app.tv.player.RecoveryState
 import com.tgpowersuite.app.tv.player.RecoveryStateMachine
 import com.tgpowersuite.app.tv.player.SeekAccumulator
 import com.tgpowersuite.app.tv.player.StreamAuthHeaders
+import com.tgpowersuite.app.tv.player.TvPlayerOverlayState
 import com.tgpowersuite.app.tv.ui.components.TvActionButton
 import com.tgpowersuite.app.tv.ui.components.TvBadge
 import com.tgpowersuite.app.tv.ui.components.TvPrimaryButton
@@ -1088,7 +1091,7 @@ fun TvPlayerScreen(
         }
     }
 
-    // Auto-hide HUD after 6s when playing (never while paused, buffering, scrubbing, or in a dialog)
+    // Auto-hide HUD after 6s when playing (never while paused, buffering, seeking, recovering, scrubbing, or in a dialog)
     LaunchedEffect(
         hudVisible,
         isPlaying,
@@ -1101,18 +1104,20 @@ fun TvPlayerScreen(
         showQuality,
         hudInteractionTick,
         isScrubbing,
+        seekFlushTick,
     ) {
         if (
-            hudVisible &&
-            isPlaying &&
-            playWhenReadyState &&
-            !isBuffering &&
-            playbackError == null &&
-            !showAudioDialog &&
-            !showSubtitleDialog &&
-            !showSpeed &&
-            !showQuality &&
-            !isScrubbing
+            TvPlayerOverlayState.shouldAutoHideHud(
+                hudVisible = hudVisible,
+                isPlaying = isPlaying,
+                playWhenReady = playWhenReadyState,
+                isBuffering = isBuffering,
+                hasPendingSeek = seekAccumulator.hasPending(),
+                isScrubbing = isScrubbing,
+                anyDialogOpen = showAudioDialog || showSubtitleDialog || showSpeed || showQuality,
+                hasError = playbackError != null,
+                recoveryState = recoveryStateMachine.state,
+            )
         ) {
             delay(6_000L)
             hudVisible = false
@@ -1193,20 +1198,28 @@ fun TvPlayerScreen(
         hudInteractionTick++
         seekHoldFromHidden = false
         seekRepeatSeen = false
-        when {
-            hasError -> {
-                flushDebouncedSeek()
-                saveProgressNow()
-                onClose()
+        when (
+            TvPlayerOverlayState.resolveBackAction(
+                hasError = hasError,
+                anyDialogOpen = anyDialogOpen,
+                isScrubbing = isScrubbing,
+                hudVisible = hudVisible,
+            )
+        ) {
+            PlayerBackAction.DISMISS_DIALOG -> {
+                showAudioDialog = false
+                showSubtitleDialog = false
+                showSpeed = false
+                showQuality = false
             }
-            isScrubbing -> {
+            PlayerBackAction.CANCEL_SCRUB -> {
                 isScrubbing = false
                 scrubTargetMs = currentPosMs
             }
-            hudVisible -> {
+            PlayerBackAction.HIDE_HUD -> {
                 hudVisible = false
             }
-            else -> {
+            PlayerBackAction.EXIT_PLAYER -> {
                 flushDebouncedSeek()
                 saveProgressNow()
                 onClose()
@@ -1306,6 +1319,12 @@ fun TvPlayerScreen(
                         hudVisible = true
                         true
                     }
+                    KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_INFO -> {
+                        if (!hasError) {
+                            hudVisible = !hudVisible
+                            true
+                        } else false
+                    }
                     KeyEvent.KEYCODE_DPAD_CENTER,
                     KeyEvent.KEYCODE_ENTER,
                     KeyEvent.KEYCODE_NUMPAD_ENTER -> {
@@ -1373,19 +1392,36 @@ fun TvPlayerScreen(
             modifier = Modifier.fillMaxSize(),
         )
 
-        if (isBuffering && playbackError == null) {
-            Box(
+        val statusBadge = TvPlayerOverlayState.resolveStatusBadge(
+            hasError = playbackError != null,
+            isEnded = player.playbackState == Player.STATE_ENDED,
+            isSeeking = playbackCoordinator.isSeeking || seekAccumulator.hasPending(),
+            recoveryState = recoveryStateMachine.state,
+            hasStartedPlaying = playbackCoordinator.hasStartedPlaying,
+            isBuffering = isBuffering,
+            playWhenReady = playWhenReadyState,
+            isPlaying = isPlaying,
+        )
+        if ((isBuffering || statusBadge == PlayerStatusBadge.SEEKING || statusBadge == PlayerStatusBadge.RECOVERING) && playbackError == null) {
+            Column(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .size(56.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.55f)),
-                contentAlignment = Alignment.Center,
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color.Black.copy(alpha = 0.65f))
+                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 CircularProgressIndicator(
                     color = playerPalette.accentBright,
                     strokeWidth = 3.dp,
                     modifier = Modifier.size(30.dp),
+                )
+                Text(
+                    text = statusBadge.label,
+                    color = playerPalette.textPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
                 )
             }
         }
