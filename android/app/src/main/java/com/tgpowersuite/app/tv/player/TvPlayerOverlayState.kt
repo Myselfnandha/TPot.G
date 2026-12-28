@@ -56,8 +56,9 @@ object TvPlayerOverlayState {
 
     /**
      * Determines whether the control overlay may auto-hide after the inactivity
-     * interval. Keeps controls visible during pause, buffering, seeking, active
-     * recovery, scrubbing, open menus/dialogs, or playback errors.
+     * interval. Keeps controls visible during pause, pending seeks, scrubbing,
+     * open menus/dialogs, or playback errors, while ignoring transient buffering
+     * or recovery flashes so the HUD does not blink or stay stuck.
      */
     fun shouldAutoHideHud(
         hudVisible: Boolean,
@@ -70,10 +71,9 @@ object TvPlayerOverlayState {
         hasError: Boolean,
         recoveryState: RecoveryState,
     ): Boolean {
-        if (!hudVisible || !isPlaying || !playWhenReady) return false
-        if (isBuffering || hasPendingSeek || isScrubbing || anyDialogOpen || hasError) return false
-        return recoveryState == RecoveryState.NORMAL_PLAYBACK ||
-            recoveryState == RecoveryState.RECOVERY_COMPLETE
+        if (!hudVisible || !playWhenReady) return false
+        if (hasPendingSeek || isScrubbing || anyDialogOpen || hasError) return false
+        return true
     }
 
     /**

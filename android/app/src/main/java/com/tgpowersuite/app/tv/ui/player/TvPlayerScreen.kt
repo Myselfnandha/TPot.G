@@ -1367,12 +1367,10 @@ fun TvPlayerScreen(
         }
     }
 
-    // Auto-hide HUD after 3s when playing (never while paused, buffering, seeking, recovering, scrubbing, or in a dialog)
+    // Auto-hide HUD after 3s whenever playWhenReady is true (ignore transient buffering/recovery flashes)
     LaunchedEffect(
         hudVisible,
-        isPlaying,
         playWhenReadyState,
-        isBuffering,
         playbackError,
         showAudioDialog,
         showSubtitleDialog,
@@ -1710,7 +1708,26 @@ fun TvPlayerScreen(
             playWhenReady = playWhenReadyState,
             isPlaying = isPlaying,
         )
-        if ((isBuffering || statusBadge == PlayerStatusBadge.SEEKING || statusBadge == PlayerStatusBadge.RECOVERING) && playbackError == null) {
+        var showStallSpinner by remember { mutableStateOf(false) }
+        val hasPendingSeek = seekAccumulator.hasPending()
+        LaunchedEffect(isBuffering, isPlaying, playbackCoordinator.hasStartedPlaying, playbackError, hasPendingSeek, statusBadge) {
+            when {
+                playbackError != null || (playbackCoordinator.hasStartedPlaying && isPlaying && !isBuffering && !hasPendingSeek) -> {
+                    showStallSpinner = false
+                }
+                !playbackCoordinator.hasStartedPlaying && isBuffering -> {
+                    showStallSpinner = true
+                }
+                (isBuffering || statusBadge == PlayerStatusBadge.SEEKING || statusBadge == PlayerStatusBadge.RECOVERING) && !isPlaying -> {
+                    delay(1_000L)
+                    showStallSpinner = true
+                }
+                else -> {
+                    showStallSpinner = false
+                }
+            }
+        }
+        if (showStallSpinner && playbackError == null) {
             CircularProgressIndicator(
                 color = playerPalette.accentBright,
                 strokeWidth = 3.dp,

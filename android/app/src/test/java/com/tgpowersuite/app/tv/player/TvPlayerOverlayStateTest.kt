@@ -93,12 +93,36 @@ class TvPlayerOverlayStateTest {
                 recoveryState = RecoveryState.NORMAL_PLAYBACK,
             ),
         )
+        assertTrue(
+            TvPlayerOverlayState.shouldAutoHideHud(
+                hudVisible = true, isPlaying = true, playWhenReady = true,
+                isBuffering = true, hasPendingSeek = false, isScrubbing = false,
+                anyDialogOpen = false, hasError = false,
+                recoveryState = RecoveryState.NETWORK_RECOVERY,
+            ),
+        )
+        assertTrue(
+            TvPlayerOverlayState.shouldAutoHideHud(
+                hudVisible = true, isPlaying = false, playWhenReady = true,
+                isBuffering = true, hasPendingSeek = false, isScrubbing = false,
+                anyDialogOpen = false, hasError = false,
+                recoveryState = RecoveryState.NORMAL_PLAYBACK,
+            ),
+        )
+        assertFalse(
+            TvPlayerOverlayState.shouldAutoHideHud(
+                hudVisible = true, isPlaying = true, playWhenReady = true,
+                isBuffering = false, hasPendingSeek = false, isScrubbing = true,
+                anyDialogOpen = false, hasError = false,
+                recoveryState = RecoveryState.NORMAL_PLAYBACK,
+            ),
+        )
         assertFalse(
             TvPlayerOverlayState.shouldAutoHideHud(
                 hudVisible = true, isPlaying = true, playWhenReady = true,
                 isBuffering = false, hasPendingSeek = false, isScrubbing = false,
-                anyDialogOpen = false, hasError = false,
-                recoveryState = RecoveryState.NETWORK_RECOVERY,
+                anyDialogOpen = false, hasError = true,
+                recoveryState = RecoveryState.NORMAL_PLAYBACK,
             ),
         )
         assertFalse(
