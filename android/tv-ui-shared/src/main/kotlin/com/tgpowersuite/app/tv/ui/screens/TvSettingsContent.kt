@@ -208,6 +208,10 @@ fun TvSettingsContent(
     onRegisterDownFromHeader: ((() -> Boolean)?) -> Unit = {},
     headerFocusRequester: FocusRequester? = null,
     secondaryAccountCount: Int = 0,
+    secondaryAccounts: List<Pair<Int, String>> = emptyList(),
+    canAddSecondaryAccount: Boolean = false,
+    onAddSecondaryAccount: (() -> Unit)? = null,
+    onRemoveSecondaryAccount: ((Int) -> Unit)? = null,
 ) {
     val p = LocalTPotPalette.current
     val lastFocus = LocalTvLastFocus.current
@@ -273,6 +277,7 @@ fun TvSettingsContent(
     var audioLang by remember(initialAudioLang) { mutableStateOf(initialAudioLang) }
     var subtitleLang by remember(initialSubtitleLang) { mutableStateOf(initialSubtitleLang) }
     val logoutFocus = remember { FocusRequester() }
+    val addAccountFocus = remember { FocusRequester() }
     val clearCacheFocus = remember { FocusRequester() }
     val resetPrefsFocus = remember { FocusRequester() }
     val checkUpdateFocus = remember { FocusRequester() }
@@ -719,16 +724,61 @@ fun TvSettingsContent(
                                         SettingsDivider()
                                         SettingsRow(
                                             title = "Additional accounts",
-                                            description = if (secondaryAccountCount > 0) {
-                                                "$secondaryAccountCount secondary account(s) synced from core. Logging out will sign out all accounts on this TV."
-                                            } else {
-                                                "Only the primary authorized account is active on this TV. Additional account login is not yet available on Android TV."
-                                            },
+                                            description = "Connect secondary Telegram accounts (slots 1–3) to speed up high-bitrate streaming in parallel via MultiAccountPool.",
                                             badgeText = if (secondaryAccountCount > 0) "$secondaryAccountCount extra" else "Primary only",
-                                            badgeBg = p.bgSurfaceAlt,
-                                            badgeFg = p.textSecondary,
+                                            badgeBg = if (secondaryAccountCount > 0) p.accentDim else p.bgSurfaceAlt,
+                                            badgeFg = if (secondaryAccountCount > 0) p.accentBright else p.textSecondary,
                                         ) {
-                                            TvSettingsValuePill(value = "${1 + secondaryAccountCount} connected")
+                                            if (canAddSecondaryAccount && onAddSecondaryAccount != null) {
+                                                TvSecondaryButton(
+                                                    label = "Add account",
+                                                    modifier = Modifier.focusRequester(addAccountFocus),
+                                                    onClick = onAddSecondaryAccount,
+                                                    compact = true,
+                                                )
+                                            } else {
+                                                TvSettingsValuePill(
+                                                    value = "${1 + secondaryAccountCount} connected",
+                                                    showChevron = false,
+                                                )
+                                            }
+                                        }
+                                        secondaryAccounts.forEach { (slot, summary) ->
+                                            val removeFocus = remember(slot) { FocusRequester() }
+                                            SettingsDivider()
+                                            SettingsRow(
+                                                title = "Slot $slot",
+                                                description = summary,
+                                                badgeText = "Secondary",
+                                                badgeBg = p.accentDim,
+                                                badgeFg = p.accentBright,
+                                            ) {
+                                                TvSecondaryButton(
+                                                    label = "Remove",
+                                                    icon = Icons.Rounded.Delete,
+                                                    modifier = Modifier.focusRequester(removeFocus),
+                                                    onClick = {
+                                                        activeDrawer = TvSettingsDrawerSpec(
+                                                            title = "Remove Slot $slot account?",
+                                                            returnFocus = removeFocus,
+                                                            options = listOf(
+                                                                TvDrawerOption(
+                                                                    label = "Cancel",
+                                                                    selected = true,
+                                                                    onSelect = {},
+                                                                ),
+                                                                TvDrawerOption(
+                                                                    label = "Remove",
+                                                                    selected = false,
+                                                                    onSelect = { onRemoveSecondaryAccount?.invoke(slot) },
+                                                                ),
+                                                            ),
+                                                        )
+                                                    },
+                                                    compact = true,
+                                                    accentColor = p.danger,
+                                                )
+                                            }
                                         }
                                     }
                                 }

@@ -17,6 +17,8 @@ class AppUpdaterTest {
         assertEquals("1.2.3", AppUpdater.normalizeVersion("V1.2.3"))
         assertEquals("17.7.0", AppUpdater.normalizeVersion("android-v17.7.0"))
         assertEquals("17.7.0", AppUpdater.normalizeVersion("android-V17.7.0"))
+        assertEquals("18.0.0", AppUpdater.normalizeVersion("tv-player-v18.0.0"))
+        assertEquals("18.0.0", AppUpdater.normalizeVersion("TV-PLAYER-V18.0.0"))
         assertEquals("17.7.0-beta.1", AppUpdater.normalizeVersion("  android-v17.7.0-beta.1  "))
         assertEquals("2.0.0-beta.1", AppUpdater.normalizeVersion("  v2.0.0-beta.1  "))
         assertEquals("", AppUpdater.normalizeVersion("   "))
@@ -434,6 +436,46 @@ class AppUpdaterTest {
         assertTrue(result is AppUpdater.UpdateCheckResult.Error)
         assertTrue((result as AppUpdater.UpdateCheckResult.Error).message.contains("v17.7.0"))
         assertTrue(result.message.contains("TV"))
+    }
+
+    @Test
+    fun tvPlayerEngineTagAndAssetSupport() {
+        assertEquals("18.0.0", AppUpdater.normalizeVersion("tv-player-v18.0.0"))
+        assertTrue(
+            AppUpdater.isReleaseEligible(
+                remoteVersion = "18.0.0",
+                localVersion = "17.16.0",
+                isPrerelease = false,
+                includeMinor = false,
+                includeBeta = false,
+            ),
+        )
+
+        val playerEngineOnly = listOf(
+            AppUpdater.ApkAsset("TPot.G-18.0.0-android-tv-player-engine-universal.apk", "https://example.com/pe-univ.apk", 100L),
+            AppUpdater.ApkAsset("TPot.G-18.0.0-android-phone-universal.apk", "https://example.com/phone.apk", 95L),
+        )
+        assertEquals(
+            "TPot.G-18.0.0-android-tv-player-engine-universal.apk",
+            AppUpdater.selectBestApkAsset(
+                assets = playerEngineOnly,
+                flavor = "tv",
+                supportedAbis = listOf("arm64-v8a"),
+            )?.name,
+        )
+
+        val bothPresent = listOf(
+            AppUpdater.ApkAsset("TPot.G-18.0.0-android-tv-player-engine-universal.apk", "https://example.com/pe-univ.apk", 100L),
+            AppUpdater.ApkAsset("TPot.G-18.0.0-android-tv-universal.apk", "https://example.com/tv-univ.apk", 100L),
+        )
+        assertEquals(
+            "TPot.G-18.0.0-android-tv-universal.apk",
+            AppUpdater.selectBestApkAsset(
+                assets = bothPresent,
+                flavor = "tv",
+                supportedAbis = listOf("arm64-v8a"),
+            )?.name,
+        )
     }
 
     private fun releaseJson(

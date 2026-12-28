@@ -590,26 +590,35 @@ object AppUpdater {
         supportedAbis: List<String> = emptyList(),
     ): ApkAsset? {
         val normalizedFlavor = flavor.trim().lowercase()
-        val expectedToken = "-android-$normalizedFlavor-"
-        val apkAssets = assets.filter { asset ->
+        val candidateTokens = if (normalizedFlavor == "tv") {
+            listOf("-android-tv-", "-android-tv-player-engine-")
+        } else {
+            listOf("-android-$normalizedFlavor-")
+        }
+        val validApks = assets.filter { asset ->
             val name = asset.name.trim()
-            name.endsWith(".apk", ignoreCase = true) &&
-                name.contains(expectedToken, ignoreCase = true) &&
-                asset.downloadUrl.isNotBlank()
+            name.endsWith(".apk", ignoreCase = true) && asset.downloadUrl.isNotBlank()
         }
-        if (apkAssets.isEmpty()) return null
+        if (validApks.isEmpty()) return null
 
-        // match device abi priority before falling back to universal
-        for (abi in supportedAbis) {
-            val normalizedAbi = abi.trim().lowercase()
-            if (normalizedAbi.isEmpty()) continue
-            val abiSuffix = "$expectedToken$normalizedAbi.apk"
-            val exact = apkAssets.firstOrNull { it.name.trim().lowercase().endsWith(abiSuffix) }
-            if (exact != null) return exact
+        for (expectedToken in candidateTokens) {
+            val apkAssets = validApks.filter { it.name.trim().contains(expectedToken, ignoreCase = true) }
+            if (apkAssets.isEmpty()) continue
+
+            // match device abi priority before falling back to universal
+            for (abi in supportedAbis) {
+                val normalizedAbi = abi.trim().lowercase()
+                if (normalizedAbi.isEmpty()) continue
+                val abiSuffix = "$expectedToken$normalizedAbi.apk"
+                val exact = apkAssets.firstOrNull { it.name.trim().lowercase().endsWith(abiSuffix) }
+                if (exact != null) return exact
+            }
+
+            val universalSuffix = "${expectedToken}universal.apk"
+            val universal = apkAssets.firstOrNull { it.name.trim().lowercase().endsWith(universalSuffix) }
+            if (universal != null) return universal
         }
-
-        val universalSuffix = "${expectedToken}universal.apk"
-        return apkAssets.firstOrNull { it.name.trim().lowercase().endsWith(universalSuffix) }
+        return null
     }
 
     internal fun parseSha256Sums(content: String, assetName: String): String? {
@@ -735,6 +744,7 @@ object AppUpdater {
     internal fun normalizeVersion(raw: String): String {
         val trimmed = raw.trim()
         return when {
+            trimmed.startsWith("tv-player-v", ignoreCase = true) -> trimmed.substring("tv-player-v".length)
             trimmed.startsWith("android-v", ignoreCase = true) -> trimmed.substring("android-v".length)
             trimmed.startsWith("v", ignoreCase = true) -> trimmed.substring(1)
             else -> trimmed
