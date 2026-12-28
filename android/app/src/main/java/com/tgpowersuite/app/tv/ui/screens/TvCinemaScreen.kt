@@ -40,6 +40,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.util.UUID
 
 private val tvThumbSemaphore = Semaphore(4)
 private val tvChatPhotoSemaphore = Semaphore(2)
@@ -200,6 +201,15 @@ fun TvCinemaScreen(
 
     var loadNotice by remember { mutableStateOf<String?>(null) }
     var streamJob by remember { mutableStateOf<Job?>(null) }
+    /// Phase 3: playback session ID - stable per app launch, used to correlate all stream requests.
+    val playbackSessionId by remember { mutableStateOf(UUID.randomUUID().toString()) }
+    /// Phase 3: playback generation - incremented on every seek/resume to invalidate obsolete reads.
+    var playbackGeneration by remember { mutableStateOf(0L) }
+
+    fun nextGeneration(): Long {
+        playbackGeneration += 1
+        return playbackGeneration
+    }
 
     fun resetPagination() {
         loadMoreJob?.cancel()
@@ -552,7 +562,13 @@ fun TvCinemaScreen(
                 val resolveStartElapsedMs = SystemClock.elapsedRealtime()
                 val streamResult = withContext(Dispatchers.IO) {
                     runCatching {
-                        api.getStreamUrl(chatId = effectiveChatId, messageId = msg.messageId, filename = fileName)
+                        api.getStreamUrl(
+                            chatId = effectiveChatId,
+                            messageId = msg.messageId,
+                            filename = fileName,
+                            sessionId = playbackSessionId,
+                            generationId = playbackGeneration,
+                        )
                     }
                 }
                 val resolveElapsedMs = (SystemClock.elapsedRealtime() - resolveStartElapsedMs).coerceAtLeast(0L)
@@ -625,6 +641,8 @@ fun TvCinemaScreen(
                             resumePositionMs = resumeMs,
                             fileSize = media.sizeBytes,
                             mimeType = stream.mimeType.takeIf { it.isNotBlank() } ?: media.mimeType,
+                            sessionId = playbackSessionId,
+                            generationId = playbackGeneration,
                         ),
                     )
                 }
