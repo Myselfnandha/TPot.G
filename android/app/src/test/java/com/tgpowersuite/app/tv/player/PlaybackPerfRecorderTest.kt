@@ -89,4 +89,45 @@ class PlaybackPerfRecorderTest {
         assertEquals(1L, byName["audio_underrun_count"]!!.getLong("value"))
         assertEquals(1L, byName["decoder_stall_count"]!!.getLong("value"))
     }
+
+    @Test
+    fun phase12JsonHandlesMissingMetricsInvalidValuesDuplicatesAndNoSecrets() {
+        val empty = PlaybackPerfRecorder(sessionId = "sess-empty", playStartedAtMs = 5_000L)
+        // Negative/invalid latency values must be ignored by BoundedLatencyWindow.
+        val win = BoundedLatencyWindow(capacity = 4)
+        win.add(-10.0)
+        win.add(Double.NaN)
+        win.add(Double.POSITIVE_INFINITY)
+        assertEquals(0, win.size())
+        win.add(10.0); win.add(20.0); win.add(30.0); win.add(40.0); win.add(50.0)
+        assertEquals(4, win.size()) // bounded at capacity 4
+
+        // Negative decoder init ignored; duplicate first-frame/TTFB do not overwrite initial value.
+        assertTrue(empty.recordNetworkTtfb("sess-empty", 1L, 5_100L))
+        assertTrue(empty.recordNetworkTtfb("sess-empty", 1L, 9_999L))
+        assertTrue(empty.recordDecoderInitialized("sess-empty", 1L, -5L, 5_200L))
+        assertTrue(empty.recordFirstRenderedFrame("sess-empty", 1L, 5_350L))
+        assertTrue(empty.recordFirstRenderedFrame("sess-empty", 1L, 9_999L))
+        assertEquals(100L, empty.networkTtfbMs)
+        assertNull(empty.decoderInitMs)
+        assertEquals(350L, empty.firstRenderedFrameMs)
+
+        // Export JSON marks missing metrics NOT_VERIFIED and exposes zero auth secrets.
+        val raw = empty.exportPhase10Json("host_validation")
+        assertFalse(raw.contains("X-Core-Token"))
+        assertFalse(raw.contains("file_reference"))
+        assertFalse(raw.contains("session_key"))
+        assertFalse(raw.contains("auth_token"))
+        val json = JSONObject(raw)
+        val metrics = json.getJSONArray("metrics")
+        val byName = (0 until metrics.length()).associate { i ->
+            val obj = metrics.getJSONObject(i)
+            obj.getString("name") to obj
+        }
+        assertEquals("NOT_VERIFIED", byName["decoder_init_ms"]!!.getString("status"))
+        assertEquals("NOT_VERIFIED", byName["seek_to_rendered_ms"]!!.getString("status"))
+        assertEquals("NOT_VERIFIED", byName["seek_cancellation_latency_ms"]!!.getString("status"))
+        assertEquals("MEASURED", byName["network_ttfb_ms"]!!.getString("status"))
+        assertEquals("MEASURED", byName["first_rendered_frame_ttff_ms"]!!.getString("status"))
+    }
 }
