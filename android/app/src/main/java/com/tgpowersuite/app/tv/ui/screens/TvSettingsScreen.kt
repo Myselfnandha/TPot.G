@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalContext
 import com.tgpowersuite.app.TgPowerApp
 import com.tgpowersuite.app.core.AppUpdater
@@ -35,6 +36,7 @@ fun TvSettingsScreen(
     onSelectDayTheme: (TPotThemeMode) -> Unit = {},
     onSelectNightTheme: (TPotThemeMode) -> Unit = {},
     onRegisterDownFromHeader: ((() -> Boolean)?) -> Unit = {},
+    headerFocusRequester: FocusRequester? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -219,5 +221,6 @@ fun TvSettingsScreen(
         telemetryMetrics = telemetryMetrics,
         onEnterSystem = { refreshDiagnostics() },
         onRegisterDownFromHeader = onRegisterDownFromHeader,
+        headerFocusRequester = headerFocusRequester,
     )
 }

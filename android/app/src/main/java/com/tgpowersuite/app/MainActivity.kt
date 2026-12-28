@@ -95,7 +95,11 @@ class MainActivity : ComponentActivity() {
             filename = msg.media?.filename ?: "video_${msg.messageId}.mp4",
             knownDurationMs = (msg.media?.durationSecs ?: 0) * 1000L,
         )
-        val targetPackage = ExternalPlayerLauncher.getInstalledPlayers(this).firstOrNull()?.packageName
+        val installedPackages = ExternalPlayerLauncher.getInstalledPlayers(this)
+            .mapNotNull { it.packageName }
+            .toSet()
+        val preferredPkg = TgPowerApp.instance.credentialStore.preferredPlayerPackage
+        val targetPackage = preferredPkg?.takeIf { it.isNotBlank() && it in installedPackages }
         val isLocalCore = StreamAuthHeaders.isLocalCoreUrl(streamUrl)
         val authToken = if (isLocalCore) RustCoreBridge.authToken else null
         val headers = StreamAuthHeaders.buildHeaderMap(streamUrl, authToken)

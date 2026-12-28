@@ -1367,7 +1367,7 @@ fun TvPlayerScreen(
         }
     }
 
-    // Auto-hide HUD after 4s when playing (never while paused, buffering, seeking, recovering, scrubbing, or in a dialog)
+    // Auto-hide HUD after 3s when playing (never while paused, buffering, seeking, recovering, scrubbing, or in a dialog)
     LaunchedEffect(
         hudVisible,
         isPlaying,
@@ -1396,7 +1396,7 @@ fun TvPlayerScreen(
                 recoveryState = recoveryStateMachine.state,
             )
         ) {
-            delay(4_000L)
+            delay(3_000L)
             hudVisible = false
         }
     }
@@ -1711,27 +1711,13 @@ fun TvPlayerScreen(
             isPlaying = isPlaying,
         )
         if ((isBuffering || statusBadge == PlayerStatusBadge.SEEKING || statusBadge == PlayerStatusBadge.RECOVERING) && playbackError == null) {
-            Column(
+            CircularProgressIndicator(
+                color = playerPalette.accentBright,
+                strokeWidth = 3.dp,
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color.Black.copy(alpha = 0.65f))
-                    .padding(horizontal = 18.dp, vertical = 14.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                CircularProgressIndicator(
-                    color = playerPalette.accentBright,
-                    strokeWidth = 3.dp,
-                    modifier = Modifier.size(30.dp),
-                )
-                Text(
-                    text = statusBadge.label,
-                    color = playerPalette.textPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-            }
+                    .size(38.dp),
+            )
         }
 
         if (playbackError != null) {

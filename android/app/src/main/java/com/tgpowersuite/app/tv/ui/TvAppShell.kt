@@ -71,6 +71,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -92,6 +93,7 @@ import com.tgpowersuite.app.data.CredentialStore
 import com.tgpowersuite.app.service.ExternalPlayerLauncher
 import com.tgpowersuite.app.tv.ui.auth.TvAuthGateScreen
 import com.tgpowersuite.app.tv.ui.components.LocalTvLastFocus
+import com.tgpowersuite.app.tv.ui.components.TvBrandLogo
 import com.tgpowersuite.app.tv.ui.components.TvFixedCanvas
 import com.tgpowersuite.app.tv.ui.components.TvIconButton
 import com.tgpowersuite.app.tv.ui.components.TvLastFocusHolder
@@ -476,6 +478,26 @@ fun TvAppShell(
     var needsStreamRefresh by remember { mutableStateOf(playerRequest != null) }
     var loadedChatVideos by remember { mutableStateOf<List<TvMediaItem>>(emptyList()) }
     var nextEpisodeJob by remember { mutableStateOf<Job?>(null) }
+    var showBootAnim by remember { mutableStateOf(true) }
+    val bootProgress = remember { Animatable(0f) }
+
+    LaunchedEffect(Unit) {
+        delay(280L)
+        bootProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = 550, easing = FastOutSlowInEasing),
+        )
+        showBootAnim = false
+    }
+
+    // Registered before renderContent()/overlays so child LocalTvBackHandler overlays win LIFO Back dispatch.
+    BackHandler(enabled = gateState is GateState.Ready && playerRequest == null && !updateController.showPrompt && activeTab != TvNavTab.CINEMA) {
+        if (BuildConfig.DEBUG) {
+            Log.d("TvFocusTrace", "tab_back_to_cinema from=$activeTab")
+        }
+        activeTab = TvNavTab.CINEMA
+        uiPrefs.edit().putString("active_tab", TvNavTab.CINEMA.name).apply()
+    }
 
     LaunchedEffect(playerRequest == null) {
         if (playerRequest == null) {
@@ -512,33 +534,7 @@ fun TvAppShell(
     }
 
     fun playByEnginePreference(req: TvPlayerRequest) {
-        if (creds.tvPlayerEngine == CredentialStore.TV_ENGINE_EXTERNAL) {
-            val fakeMsg = CoreMessage(
-                chatId = req.chatId,
-                messageId = req.messageId,
-                senderName = "",
-                text = req.title,
-                date = 0L,
-                links = emptyList(),
-                media = CoreMedia(
-                    kind = "video",
-                    filename = req.title,
-                    mimeType = req.mimeType ?: "video/mp4",
-                    sizeBytes = req.fileSize,
-                    durationSecs = req.durationSec,
-                    width = 0,
-                    height = 0,
-                    dcId = 0,
-                    docId = 0L,
-                    accessHash = 0L,
-                    fileRefB64 = "",
-                    hasThumb = false,
-                ),
-            )
-            playOrFallbackToMedia3(fakeMsg, req.streamUrl, req.resumePositionMs)
-        } else {
-            playerRequest = req
-        }
+        playerRequest = req
     }
 
     TPotTheme(mode = effectiveTheme) {
@@ -847,6 +843,7 @@ fun TvAppShell(
                                                     onRegisterDownFromHeader = { handler ->
                                                         onDownToSettings = handler
                                                     },
+                                                    headerFocusRequester = activeHeaderFocus,
                                                 )
                                             }
                                         }
@@ -955,20 +952,46 @@ fun TvAppShell(
                 }
             }
 
-            BackHandler(enabled = gateState is GateState.Ready && activePlayer == null && !updateController.showPrompt && activeTab != TvNavTab.CINEMA) {
-                if (BuildConfig.DEBUG) {
-                    Log.d("TvFocusTrace", "tab_back_to_cinema from=$activeTab")
-                }
-                activeTab = TvNavTab.CINEMA
-                uiPrefs.edit().putString("active_tab", TvNavTab.CINEMA.name).apply()
-            }
-
             if (shouldUseFixedCanvas) {
                 TvFixedCanvas(overscanPadding = 0.dp) {
                     renderContent()
                 }
             } else {
                 renderContent()
+            }
+
+            if (showBootAnim) {
+                val t = bootProgress.value
+                val scrimAlpha = (1f - t).coerceIn(0f, 1f)
+                val scale = 1.8f + (1f - 1.8f) * t
+                val targetX = with(baseDensity) { (-(maxWidth / 2) + 88.dp).toPx() }
+                val targetY = with(baseDensity) { (-(maxHeight / 2) + 28.dp).toPx() }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(50f)
+                        .focusProperties { canFocus = false },
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { alpha = scrimAlpha }
+                            .background(p.bgRoot),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .graphicsLayer {
+                                translationX = targetX * t
+                                translationY = targetY * t
+                                scaleX = scale
+                                scaleY = scale
+                                alpha = (1f - (t * 0.25f)).coerceIn(0f, 1f)
+                            },
+                    ) {
+                        TvBrandLogo()
+                    }
+                }
             }
 
             BackHandler(enabled = activePlayer == null && updateController.showPrompt) {

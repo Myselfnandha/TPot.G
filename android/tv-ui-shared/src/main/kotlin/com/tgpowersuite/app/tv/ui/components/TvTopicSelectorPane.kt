@@ -82,6 +82,7 @@ fun TvTopicSelectorPane(
     loading: Boolean,
     onSelectTopic: (TvForumTopicItem?) -> Unit,
     modifier: Modifier = Modifier,
+    groupName: String = "",
     headerSubtitle: String = "Select Topic",
     initialFocusRequester: FocusRequester? = null,
     onFocusHeader: (() -> Unit)? = null,
@@ -136,11 +137,13 @@ fun TvTopicSelectorPane(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = "Topics (${topics.size})",
+                text = groupName.ifBlank { "Topics (${topics.size})" },
                 color = p.textPrimary,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
             )
             Text(
                 text = headerSubtitle,
