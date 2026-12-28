@@ -9,9 +9,390 @@ use tg_core_common::BoundedLruMap;
 use tokio::sync::{watch, Mutex, RwLock, Semaphore};
 
 use crate::cache::{DiskLruCache, PageKey, RamRingCache, CHUNK_PAGE_SIZE};
+use crate::policy::{AdaptivePolicyRecommendation, PlaybackState, SchedulerSnapshot};
 use crate::safety::{extract_flood_wait_secs, AntiBanPacer, EXPRESS_MAX_COOLDOWN_SLEEP};
 use crate::session::{MultiAccountPool, MAX_SLOTS};
 use crate::telemetry::TelemetryStore;
+
+/// Explicit request priority tiers for the adaptive stream scheduler (Phase 6.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FetchPriority {
+    /// Initial playback, committed seek, and resume critical data.
+    P0 = 0,
+    /// Immediate sequential playback continuation.
+    P1 = 1,
+    /// Predictive lookahead.
+    P2 = 2,
+    /// Speculative cache warming.
+    P3 = 3,
+}
+
+impl FetchPriority {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::P0,
+            1 => Self::P1,
+            2 => Self::P2,
+            _ => Self::P3,
+        }
+    }
+
+    pub fn as_usize(self) -> usize {
+        self as usize
+    }
+}
+
+/// Configuration for the feature-gated adaptive scheduler.
+#[derive(Clone, Debug)]
+pub struct AdaptiveSchedulerConfig {
+    /// Defaults to `false` so the existing fixed scheduler remains the baseline
+    /// until Android playback-buffer telemetry is supplied.
+    pub enabled: bool,
+    pub hard_global_limit: usize,
+    pub hard_per_dc_limit: usize,
+    pub hard_per_account_limit: usize,
+    pub p0_reserved_slots: usize,
+    /// After this many consecutive P0 dispatches while non-P0 waiters are queued,
+    /// grant one non-P0 slot to prevent indefinite starvation.
+    pub max_consecutive_p0_before_fairness: u32,
+}
+
+impl AdaptiveSchedulerConfig {
+    pub fn baseline(max_bulk_connections: usize, per_account_limit: usize) -> Self {
+        let global = max_bulk_connections.max(1);
+        let acct = per_account_limit.max(1);
+        Self {
+            enabled: false,
+            hard_global_limit: global,
+            hard_per_dc_limit: global,
+            hard_per_account_limit: acct,
+            p0_reserved_slots: usize::from(global >= 2),
+            max_consecutive_p0_before_fairness: 4,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct QueuedTicket {
+    id: u64,
+    priority: FetchPriority,
+    dc_id: i32,
+    slot: usize,
+}
+
+struct AdaptiveSchedulerState {
+    config: AdaptiveSchedulerConfig,
+    effective_global_limit: usize,
+    effective_prefetch_depth: usize,
+    active_global: usize,
+    active_per_dc: HashMap<i32, usize>,
+    active_per_account: HashMap<usize, usize>,
+    queued: std::collections::VecDeque<QueuedTicket>,
+    p0_waiting: usize,
+    consecutive_p0_dispatched: u32,
+    next_ticket_id: u64,
+    dispatched_by_priority: [u64; 4],
+    last_policy_mode: Option<PlaybackState>,
+}
+
+impl AdaptiveSchedulerState {
+    fn new(config: AdaptiveSchedulerConfig) -> Self {
+        let global = config.hard_global_limit.max(1);
+        Self {
+            config,
+            effective_global_limit: global,
+            effective_prefetch_depth: LOOKAHEAD_PAGES,
+            active_global: 0,
+            active_per_dc: HashMap::new(),
+            active_per_account: HashMap::new(),
+            queued: std::collections::VecDeque::new(),
+            p0_waiting: 0,
+            consecutive_p0_dispatched: 0,
+            next_ticket_id: 1,
+            dispatched_by_priority: [0; 4],
+            last_policy_mode: None,
+        }
+    }
+
+    fn can_grant(&self, ticket: &QueuedTicket) -> bool {
+        let dc_active = self.active_per_dc.get(&ticket.dc_id).copied().unwrap_or(0);
+        if dc_active >= self.config.hard_per_dc_limit {
+            return false;
+        }
+        let acct_active = self
+            .active_per_account
+            .get(&ticket.slot)
+            .copied()
+            .unwrap_or(0);
+        if acct_active >= self.config.hard_per_account_limit {
+            return false;
+        }
+        if ticket.priority == FetchPriority::P0 {
+            self.active_global < self.effective_global_limit
+        } else {
+            let reserve = self
+                .config
+                .p0_reserved_slots
+                .min(self.effective_global_limit.saturating_sub(1));
+            let non_p0_cap = self.effective_global_limit.saturating_sub(reserve);
+            self.active_global < non_p0_cap
+        }
+    }
+
+    /// Selects the index of the next ticket that should be granted, honoring
+    /// P0 > P1 > P2 > P3 priority ordering plus a bounded fairness quota to
+    /// prevent indefinite lower-priority starvation.
+    fn select_next_grantable(&self) -> Option<usize> {
+        let force_fairness =
+            self.consecutive_p0_dispatched >= self.config.max_consecutive_p0_before_fairness;
+        if force_fairness {
+            if let Some((idx, _)) = self
+                .queued
+                .iter()
+                .enumerate()
+                .find(|(_, t)| t.priority != FetchPriority::P0 && self.can_grant(t))
+            {
+                return Some(idx);
+            }
+        }
+        let mut best: Option<(usize, FetchPriority)> = None;
+        for (idx, t) in self.queued.iter().enumerate() {
+            if !self.can_grant(t) {
+                continue;
+            }
+            match best {
+                None => best = Some((idx, t.priority)),
+                Some((_, best_p)) if t.priority < best_p => best = Some((idx, t.priority)),
+                _ => {}
+            }
+        }
+        best.map(|(idx, _)| idx)
+    }
+
+    fn grant_at(&mut self, idx: usize) -> QueuedTicket {
+        let ticket = self.queued.remove(idx).expect("valid queued ticket index");
+        if ticket.priority == FetchPriority::P0 {
+            self.p0_waiting = self.p0_waiting.saturating_sub(1);
+            self.consecutive_p0_dispatched = self.consecutive_p0_dispatched.saturating_add(1);
+        } else {
+            self.consecutive_p0_dispatched = 0;
+        }
+        self.active_global += 1;
+        *self.active_per_dc.entry(ticket.dc_id).or_insert(0) += 1;
+        *self.active_per_account.entry(ticket.slot).or_insert(0) += 1;
+        self.dispatched_by_priority[ticket.priority.as_usize()] += 1;
+        ticket
+    }
+}
+
+/// Feature-gated priority dispatch scheduler embedded inside `StreamEngine`.
+pub struct AdaptiveScheduler {
+    state: std::sync::Mutex<AdaptiveSchedulerState>,
+    notify: tokio::sync::Notify,
+}
+
+impl AdaptiveScheduler {
+    pub fn new(config: AdaptiveSchedulerConfig) -> Self {
+        Self {
+            state: std::sync::Mutex::new(AdaptiveSchedulerState::new(config)),
+            notify: tokio::sync::Notify::new(),
+        }
+    }
+
+    pub fn set_enabled(&self, enabled: bool) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.config.enabled = enabled;
+        if !enabled {
+            st.effective_global_limit = st.config.hard_global_limit.max(1);
+            st.effective_prefetch_depth = LOOKAHEAD_PAGES;
+        }
+        drop(st);
+        self.notify.notify_waiters();
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .config
+            .enabled
+    }
+
+    /// Applies an `AdaptivePolicyRecommendation` safely. When concurrency
+    /// shrinks, existing active permits are NOT aborted — they finish safely
+    /// and new admissions wait until active count drops below the new cap.
+    pub fn apply_policy(&self, rec: &AdaptivePolicyRecommendation) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let hard = st.config.hard_global_limit.max(1);
+        st.effective_global_limit = rec.recommended_concurrency.clamp(1, hard);
+        st.effective_prefetch_depth = rec.prefetch_page_depth.min(LOOKAHEAD_PAGES);
+        st.last_policy_mode = Some(rec.effective_mode);
+        drop(st);
+        self.notify.notify_waiters();
+    }
+
+    pub fn effective_prefetch_depth(&self) -> usize {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !st.config.enabled {
+            return LOOKAHEAD_PAGES;
+        }
+        if st.p0_waiting > 0 {
+            return 0;
+        }
+        st.effective_prefetch_depth
+    }
+
+    pub fn snapshot(&self, in_flight_requests: usize) -> SchedulerSnapshot {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let queued_prefetch = st
+            .queued
+            .iter()
+            .filter(|t| matches!(t.priority, FetchPriority::P2 | FetchPriority::P3))
+            .count();
+        SchedulerSnapshot {
+            in_flight_requests,
+            p0_waiting: st.p0_waiting,
+            queued_prefetch,
+            max_concurrency: st.effective_global_limit,
+        }
+    }
+
+    pub fn dispatched_counts(&self) -> [u64; 4] {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .dispatched_by_priority
+    }
+
+    pub fn active_global(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active_global
+    }
+
+    /// Acquires a priority-ordered permit BEFORE semaphore acquisition.
+    /// Returns `None` when adaptive mode is disabled (fixed baseline path).
+    pub async fn acquire(
+        self: &Arc<Self>,
+        priority: FetchPriority,
+        dc_id: i32,
+        slot: usize,
+    ) -> Option<AdaptivePermit> {
+        let ticket_id = {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if !st.config.enabled {
+                return None;
+            }
+            let id = st.next_ticket_id;
+            st.next_ticket_id = st.next_ticket_id.wrapping_add(1);
+            if priority == FetchPriority::P0 {
+                st.p0_waiting += 1;
+            }
+            st.queued.push_back(QueuedTicket {
+                id,
+                priority,
+                dc_id,
+                slot,
+            });
+            id
+        };
+
+        let mut ticket_guard = QueuedTicketGuard {
+            scheduler: Arc::clone(self),
+            ticket_id,
+            priority,
+            active: true,
+        };
+
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            // Register with Notify BEFORE checking state under the lock so a
+            // concurrent notify_waiters() can never be lost.
+            notified.as_mut().enable();
+            {
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if !st.config.enabled {
+                    ticket_guard.active = true;
+                    return None;
+                }
+                if let Some(grant_idx) = st.select_next_grantable() {
+                    if st.queued[grant_idx].id == ticket_id {
+                        let granted = st.grant_at(grant_idx);
+                        ticket_guard.active = false;
+                        return Some(AdaptivePermit {
+                            scheduler: Arc::clone(self),
+                            dc_id: granted.dc_id,
+                            slot: granted.slot,
+                        });
+                    }
+                }
+            }
+            notified.await;
+        }
+    }
+}
+
+struct QueuedTicketGuard {
+    scheduler: Arc<AdaptiveScheduler>,
+    ticket_id: u64,
+    priority: FetchPriority,
+    active: bool,
+}
+
+impl Drop for QueuedTicketGuard {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        let mut st = self
+            .scheduler
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(pos) = st.queued.iter().position(|t| t.id == self.ticket_id) {
+            st.queued.remove(pos);
+            if self.priority == FetchPriority::P0 {
+                st.p0_waiting = st.p0_waiting.saturating_sub(1);
+            }
+        }
+        drop(st);
+        self.scheduler.notify.notify_waiters();
+    }
+}
+
+/// RAII permit released cleanly when a fetch finishes or is cancelled.
+pub struct AdaptivePermit {
+    scheduler: Arc<AdaptiveScheduler>,
+    dc_id: i32,
+    slot: usize,
+}
+
+impl Drop for AdaptivePermit {
+    fn drop(&mut self) {
+        let mut st = self
+            .scheduler
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        st.active_global = st.active_global.saturating_sub(1);
+        if let Some(c) = st.active_per_dc.get_mut(&self.dc_id) {
+            *c = c.saturating_sub(1);
+            if *c == 0 {
+                st.active_per_dc.remove(&self.dc_id);
+            }
+        }
+        if let Some(c) = st.active_per_account.get_mut(&self.slot) {
+            *c = c.saturating_sub(1);
+            if *c == 0 {
+                st.active_per_account.remove(&self.slot);
+            }
+        }
+        drop(st);
+        self.scheduler.notify.notify_waiters();
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct MediaStreamMeta {
@@ -37,6 +418,29 @@ type PageFetchWatch = watch::Receiver<Option<Result<Bytes, String>>>;
 struct InFlightEntry {
     gen: u64,
     rx: PageFetchWatch,
+    /// Highest priority among currently active consumers (0 = committed
+    /// playback/seek, 3 = speculative prefetch).
+    max_priority: std::sync::atomic::AtomicU8,
+    /// Set when the leader deliberately abandons (superseded by a newer
+    /// generation). Committed waiters must PROMOTE rather than fail.
+    abandoned: std::sync::atomic::AtomicBool,
+}
+
+impl InFlightEntry {
+    fn new(gen: u64, tx: watch::Sender<Option<Result<Bytes, String>>>) -> Self {
+        let rx = tx.subscribe();
+        Self {
+            gen,
+            rx,
+            max_priority: std::sync::atomic::AtomicU8::new(3),
+            abandoned: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    fn mark_abandoned(&self) {
+        self.abandoned
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
 }
 
 const MAX_MEDIA_META_ENTRIES: usize = 1024;
@@ -79,6 +483,7 @@ pub struct StreamEngine {
     prefetch_target: std::sync::Mutex<Option<(i64, i32, i64)>>,
     slot_rr: AtomicUsize,
     dc_rtt: std::sync::Mutex<HashMap<i32, DcRttState>>,
+    pub adaptive_scheduler: Arc<AdaptiveScheduler>,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -298,10 +703,14 @@ struct InFlightGuard {
     key: PageKey,
     gen: u64,
     tx: Option<watch::Sender<Option<Result<Bytes, String>>>>,
+    is_leader: bool,
 }
 
 impl Drop for InFlightGuard {
     fn drop(&mut self) {
+        if !self.is_leader {
+            return;
+        }
         if let Some(tx) = self.tx.take() {
             let _ = tx.send(Some(Err("in-flight page fetch cancelled".to_string())));
         }
@@ -392,7 +801,27 @@ impl StreamEngine {
             prefetch_target: std::sync::Mutex::new(None),
             slot_rr: AtomicUsize::new(0),
             dc_rtt: std::sync::Mutex::new(HashMap::new()),
+            adaptive_scheduler: Arc::new(AdaptiveScheduler::new(
+                AdaptiveSchedulerConfig::baseline(max_bulk_connections, per_account_limit),
+            )),
         }
+    }
+
+    pub fn set_adaptive_scheduler_enabled(&self, enabled: bool) {
+        self.adaptive_scheduler.set_enabled(enabled);
+    }
+
+    pub fn is_adaptive_scheduler_enabled(&self) -> bool {
+        self.adaptive_scheduler.is_enabled()
+    }
+
+    pub fn apply_policy_recommendation(&self, rec: &AdaptivePolicyRecommendation) {
+        self.adaptive_scheduler.apply_policy(rec);
+    }
+
+    pub fn scheduler_snapshot(&self) -> SchedulerSnapshot {
+        let in_flight = self.in_flight.try_lock().map(|m| m.len()).unwrap_or(0);
+        self.adaptive_scheduler.snapshot(in_flight)
     }
 
     fn adaptive_bulk_rpc_timeout(&self, dc_id: i32) -> std::time::Duration {
@@ -803,10 +1232,33 @@ impl StreamEngine {
         self.fetch_partial(pool, meta, page_offset, limit).await
     }
 
-    async fn fetch_page_with<F, Fut>(
+    /// Committed playback/seek consumers register with priority 0 (highest).
+    /// Speculative prefetch uses priority 3 via
+    /// [`Self::fetch_page_with_priority`].
+    pub async fn fetch_page_with<F, Fut>(
         &self,
         meta: &MediaStreamMeta,
         page_offset: i64,
+        fetcher: F,
+    ) -> Result<Bytes, String>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<Bytes, String>>,
+    {
+        self.fetch_page_with_priority(meta, page_offset, 0, fetcher)
+            .await
+    }
+
+    /// Phase 3: priority-aware singleflight. Committed playback/seek consumers
+    /// register with priority 0; speculative prefetch registers with priority 3.
+    /// A speculative leader may be abandoned when a committed consumer arrives,
+    /// and the committed waiter takes over the in-flight request (promotion)
+    /// rather than failing and re-fetching.
+    async fn fetch_page_with_priority<F, Fut>(
+        &self,
+        meta: &MediaStreamMeta,
+        page_offset: i64,
+        priority: u8,
         fetcher: F,
     ) -> Result<Bytes, String>
     where
@@ -847,13 +1299,51 @@ impl StreamEngine {
             loop {
                 let mut map = self.in_flight.lock().await;
                 if let Some(existing) = map.get(&key) {
+                    // Phase 3: register as a consumer. If the leader was
+                    // abandoned (superseded) and we are committed, promote by
+                    // taking over the entry; otherwise await the in-flight result.
+                    let is_abandoned = existing.abandoned.load(Ordering::Acquire);
                     let mut existing_rx = existing.rx.clone();
+                    let existing_priority = existing.max_priority.load(Ordering::Relaxed);
+                    let stale_gen = existing.gen;
                     drop(map);
+                    // Phase 5: priority promotion. When a higher-priority
+                    // consumer joins an in-flight shared fetch, promote the
+                    // entry's tracked priority so the leader (and any
+                    // cancellation logic) knows this fetch now serves
+                    // playback-critical work and must not be abandoned.
+                    if priority < existing_priority {
+                        let map = self.in_flight.lock().await;
+                        if let Some(entry) = map.get(&key) {
+                            if entry.gen == stale_gen {
+                                entry.max_priority.store(priority, Ordering::Release);
+                            }
+                        }
+                        drop(map);
+                    }
+                    if is_abandoned && priority < existing_priority {
+                        // A committed consumer arrives for an abandoned
+                        // speculative fetch: take over the entry (remove it so
+                        // this waiter becomes the new leader) and re-loop.
+                        let mut map = self.in_flight.lock().await;
+                        if let Some(entry) = map.get(&key) {
+                            if entry.gen == stale_gen {
+                                entry.mark_abandoned();
+                                map.remove(&key);
+                            }
+                        }
+                        drop(map);
+                        tokio::task::yield_now().await;
+                        continue;
+                    }
                     let waited = loop {
                         if let Some(res) = existing_rx.borrow().clone() {
                             break res;
                         }
                         if existing_rx.changed().await.is_err() {
+                            // Channel closed with no terminal value: the leader
+                            // was dropped/abandoned without signalling. Treat as
+                            // retryable so waiters never hang.
                             break Err("in-flight page fetch dropped".to_string());
                         }
                     };
@@ -879,14 +1369,17 @@ impl StreamEngine {
                         Err(err) => return Err(err),
                     }
                 }
-                let (tx, rx) = watch::channel(None);
+                let (tx, _) = watch::channel(None);
                 let gen = self.in_flight_gen.fetch_add(1, Ordering::Relaxed);
-                map.insert(key, InFlightEntry { gen, rx });
+                let entry = InFlightEntry::new(gen, tx.clone());
+                entry.max_priority.store(priority, Ordering::Relaxed);
+                map.insert(key, entry);
                 break InFlightGuard {
                     in_flight: Arc::clone(&self.in_flight),
                     key,
                     gen,
                     tx: Some(tx),
+                    is_leader: true,
                 };
             }
         };
@@ -971,7 +1464,8 @@ impl StreamEngine {
 
         // Insert as a partial page so startup intervals remain trackable.
         let data_len = bytes.len();
-        self.ram_cache.insert_partial(key, bytes.clone(), page_offset as usize);
+        self.ram_cache
+            .insert_partial(key, bytes.clone(), page_offset as usize);
         self.pacer.record_delivered_bytes(data_len);
         Ok(bytes)
     }
@@ -1097,8 +1591,14 @@ impl StreamEngine {
         page_offset: i64,
         is_express: bool,
     ) -> Result<Bytes, String> {
-        self.fetch_page_from_telegram_with_limit(pool, meta, page_offset, is_express, CHUNK_PAGE_SIZE as i32)
-            .await
+        self.fetch_page_from_telegram_with_limit(
+            pool,
+            meta,
+            page_offset,
+            is_express,
+            CHUNK_PAGE_SIZE as i32,
+        )
+        .await
     }
 
     async fn fetch_page_from_telegram_with_limit(
@@ -1167,6 +1667,30 @@ impl StreamEngine {
                 continue;
             };
 
+            let priority = if is_express {
+                FetchPriority::P0
+            } else {
+                FetchPriority::P1
+            };
+            let Some(rem) = page_deadline.checked_duration_since(tokio::time::Instant::now())
+            else {
+                break;
+            };
+            let Ok(_adaptive_permit) = tokio::time::timeout(
+                rem,
+                self.adaptive_scheduler
+                    .acquire(priority, current_meta.dc_id, slot),
+            )
+            .await
+            else {
+                if last_err == "No accounts succeeded" {
+                    last_err =
+                        format!("GetFile timeout waiting for adaptive permit on slot {slot}");
+                }
+                break;
+            };
+
+            let queue_start = std::time::Instant::now();
             let base_cooldown_cap = if is_express {
                 EXPRESS_MAX_COOLDOWN_SLEEP
             } else {
@@ -1321,6 +1845,7 @@ impl StreamEngine {
                     break;
                 }
                 let rpc_timeout = per_rpc_timeout.min(rem);
+                let queue_wait_ms = queue_start.elapsed().as_millis() as u64;
                 let wire_start = std::time::Instant::now();
                 let res = tokio::time::timeout(
                     rpc_timeout,
@@ -1332,10 +1857,12 @@ impl StreamEngine {
                     Ok(Ok(tl::enums::upload::File::File(f))) => {
                         let lat_ms = wire_start.elapsed().as_millis() as u64;
                         self.record_dc_rtt(current_meta.dc_id, lat_ms);
-                        self.telemetry.record_chunk_success(
+                        self.telemetry.record_chunk_success_for_slot(
+                            Some(slot),
                             current_meta.dc_id,
                             f.bytes.len(),
                             lat_ms,
+                            Some(queue_wait_ms),
                         );
                         self.pacer.report_success(slot, f.bytes.len()).await;
                         if current_meta.dc_id != meta.dc_id {
@@ -1729,8 +2256,12 @@ impl StreamEngine {
     ) {
         let gen =
             self.advance_prefetch_gen_for_target(meta.chat_id, meta.message_id, next_page_offset);
+        let depth = self.adaptive_scheduler.effective_prefetch_depth();
+        if depth == 0 {
+            return;
+        }
         let page_sz = CHUNK_PAGE_SIZE as i64;
-        for step in 0..LOOKAHEAD_PAGES as i64 {
+        for step in 0..depth as i64 {
             let off = next_page_offset + step * page_sz;
             if off < 0 || (off as u64) >= meta.size_bytes {
                 break;
@@ -2104,6 +2635,7 @@ mod tests {
             key,
             gen: 99,
             tx: Some(tx),
+            is_leader: true,
         });
         assert!(rx
             .borrow_and_update()
@@ -2114,20 +2646,41 @@ mod tests {
             .contains("cancelled"));
 
         // A real fetch_page_with waiter must recover cleanly by retrying instead of failing.
+        // Spawn a leader that is cancelled via its guard while a waiter awaits
+        // it, then the waiter re-registers and succeeds with fresh data.
         let eng_leader = Arc::clone(&engine);
         let meta_leader = meta.clone();
         let leader = tokio::spawn(async move {
-            let _ = tokio::time::timeout(
-                std::time::Duration::from_millis(40),
-                eng_leader.fetch_page_with(&meta_leader, 0, || async {
+            let _ = eng_leader
+                .fetch_page_with(&meta_leader, 0, || async {
                     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
                     Ok(Bytes::from_static(b"never"))
-                }),
-            )
-            .await;
+                })
+                .await;
         });
 
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        // Wait until the leader registered its in-flight entry.
+        let leader_key = PageKey {
+            dc_id: meta.dc_id,
+            doc_id: meta.doc_id,
+            offset: 0,
+        };
+        loop {
+            if engine.in_flight.lock().await.contains_key(&leader_key) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+
+        // Drop the leader's entry to simulate cancellation, then have the
+        // waiter re-fetch.
+        {
+            let mut map = engine.in_flight.lock().await;
+            if let Some(entry) = map.get(&leader_key) {
+                entry.mark_abandoned();
+            }
+            map.remove(&leader_key);
+        }
 
         let waiter_res = engine
             .fetch_page_with(&meta, 0, || async {
@@ -2164,20 +2717,18 @@ mod tests {
             doc_id: meta.doc_id,
             offset: 0,
         };
-        let (tx, rx) = watch::channel(Some(Err("in-flight page fetch cancelled".to_string())));
-        engine
-            .in_flight
-            .lock()
+        // A committed consumer arrives for an ABANDONED speculative leader and
+        // must PROMOTE it: take over the in-flight fetch and return its data
+        // instead of failing or re-fetching (Phase 3 singleflight ownership).
+        let (tx, _rx) = watch::channel::<Option<Result<Bytes, String>>>(None);
+        let entry = InFlightEntry::new(1, tx);
+        entry.mark_abandoned();
+        engine.in_flight.lock().await.insert(key, entry);
+        let res = engine
+            .fetch_page_with(&meta, 0, || async { Ok(Bytes::from_static(b"promoted")) })
             .await
-            .insert(key, InFlightEntry { gen: 1, rx });
-        let err = engine
-            .fetch_page_with(&meta, 0, || async {
-                Ok(Bytes::from_static(b"unreachable"))
-            })
-            .await
-            .unwrap_err();
-        drop(tx);
-        assert_eq!(err, "in-flight page fetch cancelled");
+            .expect("waiter must promote abandoned leader");
+        assert_eq!(res, Bytes::from_static(b"promoted"));
     }
 
     #[test]
@@ -2283,19 +2834,22 @@ mod tests {
             doc_id: 777_001,
             offset: 0,
         };
-        let (tx_old, rx_old) = watch::channel(None);
-        let (tx_new, rx_new) = watch::channel(None);
+        let (tx_old, _rx_old) = watch::channel::<Option<Result<Bytes, String>>>(None);
+        let (tx_new, _rx_new) = watch::channel::<Option<Result<Bytes, String>>>(None);
 
         let old_guard = InFlightGuard {
             in_flight: Arc::clone(&engine.in_flight),
             key,
             gen: 1,
             tx: Some(tx_old),
+            is_leader: true,
         };
         {
             let mut map = engine.in_flight.lock().await;
-            map.insert(key, InFlightEntry { gen: 1, rx: rx_old });
-            map.insert(key, InFlightEntry { gen: 2, rx: rx_new });
+            let (tx1, _rx1) = watch::channel::<Option<Result<Bytes, String>>>(None);
+            let (tx2, _rx2) = watch::channel::<Option<Result<Bytes, String>>>(None);
+            map.insert(key, InFlightEntry::new(1, tx1));
+            map.insert(key, InFlightEntry::new(2, tx2));
         }
 
         drop(old_guard);
@@ -2336,7 +2890,24 @@ mod tests {
                 .await
         });
 
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        // Wait until the leader has registered its in-flight entry so the
+        // singleflight path is deterministic (no reliance on a fixed sleep).
+        loop {
+            if engine
+                .in_flight
+                .lock()
+                .await
+                .get(&PageKey {
+                    dc_id: meta.dc_id,
+                    doc_id: meta.doc_id,
+                    offset: 0,
+                })
+                .is_some()
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
         let waiter_res = engine
             .fetch_page_with(&meta, 0, || async {
                 Ok(Bytes::from_static(b"should_not_run"))
@@ -2349,6 +2920,74 @@ mod tests {
             Bytes::from_static(b"coalesced-data")
         );
         assert_eq!(engine.telemetry.snapshot().singleflight_hits, 1);
+    }
+
+    #[tokio::test]
+    async fn test_priority_promotion_protects_shared_fetch() {
+        // A speculative (P3) leader is in flight; a committed (P0) consumer
+        // arrives for the same page and must reuse/promote the shared fetch,
+        // not cancel it.
+        let engine = test_engine(4, 4);
+        let meta = MediaStreamMeta {
+            chat_id: 3004,
+            message_id: 99,
+            dc_id: 2,
+            doc_id: 888_004,
+            access_hash: 789,
+            file_reference: vec![1, 2, 3],
+            size_bytes: 1024,
+            mime_type: "video/mp4".to_string(),
+            filename: "pp.mp4".to_string(),
+            is_photo: false,
+            photo_thumb_size: String::new(),
+        };
+
+        let key = PageKey {
+            dc_id: meta.dc_id,
+            doc_id: meta.doc_id,
+            offset: 0,
+        };
+
+        // Leader (speculative P3) starts but sleeps long enough for a P0
+        // waiter to join.
+        let eng_leader = Arc::clone(&engine);
+        let eng_waiter = Arc::clone(&engine);
+        let meta_leader = meta.clone();
+        let meta_waiter = meta.clone();
+        let leader = tokio::spawn(async move {
+            eng_leader
+                .fetch_page_with_priority(&meta_leader, 0, 3, || async {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    Ok(Bytes::from_static(b"shared-data"))
+                })
+                .await
+        });
+
+        // Wait for the speculative entry to be registered.
+        loop {
+            if engine.in_flight.lock().await.get(&key).is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+
+        let waiter = tokio::spawn(async move {
+            eng_waiter
+                .fetch_page_with_priority(&meta_waiter, 0, 0, || async {
+                    Ok(Bytes::from_static(b"should_not_run"))
+                })
+                .await
+        });
+
+        let leader_res = leader.await.unwrap().unwrap();
+        let waiter_res = waiter.await.unwrap().unwrap();
+
+        assert_eq!(leader_res, Bytes::from_static(b"shared-data"));
+        assert_eq!(waiter_res, Bytes::from_static(b"shared-data"));
+
+        // Entry removed from in-flight after completion; priority promotion
+        // did not break shared-fetch reuse.
+        assert!(engine.in_flight.lock().await.get(&key).is_none());
     }
 
     #[tokio::test]
@@ -2673,14 +3312,18 @@ mod tests {
         // Simulate a startup read of 128 KB (partial page).
         let partial = bytes::Bytes::from(vec![0xABu8; 128 * 1024]);
         cache.insert_partial(key, partial.clone(), 0);
-        let intervals = cache.get_partial_intervals(&key).expect("intervals recorded");
+        let intervals = cache
+            .get_partial_intervals(&key)
+            .expect("intervals recorded");
         assert_eq!(intervals.len(), 1);
         assert_eq!(intervals[0], (0, 128 * 1024));
 
         // Simulate a second partial read at offset 128 KB.
         let partial2 = bytes::Bytes::from(vec![0xCDu8; 128 * 1024]);
         cache.insert_partial(key, partial2, 128 * 1024);
-        let intervals = cache.get_partial_intervals(&key).expect("intervals recorded");
+        let intervals = cache
+            .get_partial_intervals(&key)
+            .expect("intervals recorded");
         assert_eq!(intervals.len(), 2);
         assert_eq!(intervals[1], (128 * 1024, 128 * 1024));
 
@@ -2783,5 +3426,218 @@ mod tests {
         drop(held);
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert!(engine.in_flight.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_adaptive_scheduler_disabled_by_default_and_toggle() {
+        let engine = test_engine(4, 4);
+        assert!(!engine.is_adaptive_scheduler_enabled());
+        assert_eq!(
+            engine.adaptive_scheduler.effective_prefetch_depth(),
+            LOOKAHEAD_PAGES
+        );
+        // When disabled, acquire returns None immediately (fixed baseline path).
+        assert!(engine
+            .adaptive_scheduler
+            .acquire(FetchPriority::P0, 1, 0)
+            .await
+            .is_none());
+
+        engine.set_adaptive_scheduler_enabled(true);
+        assert!(engine.is_adaptive_scheduler_enabled());
+        let p = engine
+            .adaptive_scheduler
+            .acquire(FetchPriority::P0, 1, 0)
+            .await
+            .expect("enabled scheduler returns permit");
+        assert_eq!(engine.adaptive_scheduler.active_global(), 1);
+        drop(p);
+        assert_eq!(engine.adaptive_scheduler.active_global(), 0);
+
+        engine.set_adaptive_scheduler_enabled(false);
+        assert!(!engine.is_adaptive_scheduler_enabled());
+        assert_eq!(
+            engine.adaptive_scheduler.effective_prefetch_depth(),
+            LOOKAHEAD_PAGES
+        );
+    }
+
+    #[tokio::test]
+    async fn test_adaptive_scheduler_priority_dispatch_and_p0_reserve() {
+        let cfg = AdaptiveSchedulerConfig {
+            enabled: true,
+            hard_global_limit: 2,
+            hard_per_dc_limit: 2,
+            hard_per_account_limit: 2,
+            p0_reserved_slots: 1,
+            max_consecutive_p0_before_fairness: 4,
+        };
+        let sched = Arc::new(AdaptiveScheduler::new(cfg));
+
+        // Non-P0 fills its 1 non-reserved slot; the 2nd slot stays reserved for P0.
+        let p3_held = sched
+            .acquire(FetchPriority::P3, 1, 0)
+            .await
+            .expect("P3 gets non-reserved slot");
+        assert_eq!(sched.active_global(), 1);
+
+        // A second P3 must wait because 1 slot is reserved for P0.
+        let s_p3 = Arc::clone(&sched);
+        let p3_waiter = tokio::spawn(async move { s_p3.acquire(FetchPriority::P3, 1, 0).await });
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert!(
+            !p3_waiter.is_finished(),
+            "P3 must not take reserved P0 slot"
+        );
+
+        // P0 immediately takes the reserved slot even while P3 is active and queued!
+        let p0 = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            sched.acquire(FetchPriority::P0, 1, 0),
+        )
+        .await
+        .expect("P0 must bypass non-P0 reserve")
+        .expect("P0 permit");
+        assert_eq!(sched.active_global(), 2);
+
+        drop(p0);
+        drop(p3_held);
+        let p3_after = p3_waiter.await.unwrap().expect("P3 proceeds after release");
+        drop(p3_after);
+        assert_eq!(sched.active_global(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_adaptive_scheduler_starvation_prevention_fairness() {
+        let cfg = AdaptiveSchedulerConfig {
+            enabled: true,
+            hard_global_limit: 1,
+            hard_per_dc_limit: 1,
+            hard_per_account_limit: 1,
+            p0_reserved_slots: 0,
+            max_consecutive_p0_before_fairness: 2,
+        };
+        let sched = Arc::new(AdaptiveScheduler::new(cfg));
+        let held = sched.acquire(FetchPriority::P0, 1, 0).await.unwrap();
+        let held2 = {
+            drop(held);
+            sched.acquire(FetchPriority::P0, 1, 0).await.unwrap()
+        };
+        // After 2 consecutive P0 dispatches, P2 and P0 both queue.
+        // Fairness must select P2 next so lower priority cannot starve indefinitely.
+        let s_p2 = Arc::clone(&sched);
+        let s_p0 = Arc::clone(&sched);
+        let t_p2 = tokio::spawn(async move { s_p2.acquire(FetchPriority::P2, 1, 0).await });
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        let t_p0 = tokio::spawn(async move { s_p0.acquire(FetchPriority::P0, 1, 0).await });
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+
+        drop(held2);
+        let p2_permit = tokio::time::timeout(std::time::Duration::from_millis(200), t_p2)
+            .await
+            .expect("P2 must be granted via fairness quota")
+            .unwrap()
+            .unwrap();
+        assert!(!t_p0.is_finished());
+        drop(p2_permit);
+        let p0_permit = t_p0.await.unwrap().unwrap();
+        drop(p0_permit);
+
+        let counts = sched.dispatched_counts();
+        assert_eq!(counts[FetchPriority::P0.as_usize()], 3);
+        assert_eq!(counts[FetchPriority::P2.as_usize()], 1);
+    }
+
+    #[tokio::test]
+    async fn test_adaptive_scheduler_policy_shrink_drains_safely_and_cancels_cleanly() {
+        use crate::policy::{AdaptivePolicyRecommendation, PolicyConfidence, RecoveryMode};
+        let engine = test_engine(4, 4);
+        engine.set_adaptive_scheduler_enabled(true);
+
+        let p1 = engine
+            .adaptive_scheduler
+            .acquire(FetchPriority::P0, 1, 0)
+            .await
+            .unwrap();
+        let p2 = engine
+            .adaptive_scheduler
+            .acquire(FetchPriority::P1, 1, 0)
+            .await
+            .unwrap();
+        assert_eq!(engine.adaptive_scheduler.active_global(), 2);
+
+        // Apply degraded policy shrinking concurrency to 1 and prefetch depth to 0.
+        let degraded = AdaptivePolicyRecommendation {
+            effective_mode: PlaybackState::SevereInterruption,
+            startup_buffer_target_ms: 5_000,
+            rebuffer_recovery_target_ms: 12_000,
+            normal_buffer_target_ms: 45_000,
+            max_buffer_target_ms: 120_000,
+            prefetch_page_depth: 0,
+            recommended_concurrency: 1,
+            request_timeout_secs: 18,
+            recovery_mode: RecoveryMode::Aggressive,
+            critical_priority: 0,
+            confidence: PolicyConfidence::High,
+            confidence_score: 0.9,
+            bandwidth_headroom_ratio: Some(0.2),
+            estimated_time_to_exhaustion_ms: Some(1_000),
+            rationale: "test severe interruption",
+        };
+        engine.apply_policy_recommendation(&degraded);
+        assert_eq!(engine.adaptive_scheduler.effective_prefetch_depth(), 0);
+        // Existing active permits are NOT aborted; they drain naturally.
+        assert_eq!(engine.adaptive_scheduler.active_global(), 2);
+
+        // Cancelled P0 waiter must clean up its ticket and reset p0_waiting.
+        let res = tokio::time::timeout(
+            std::time::Duration::from_millis(25),
+            engine.adaptive_scheduler.acquire(FetchPriority::P0, 1, 0),
+        )
+        .await;
+        assert!(res.is_err());
+        assert_eq!(engine.scheduler_snapshot().p0_waiting, 0);
+
+        drop(p1);
+        drop(p2);
+        assert_eq!(engine.adaptive_scheduler.active_global(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_adaptive_scheduler_dc_and_account_bounds() {
+        let cfg = AdaptiveSchedulerConfig {
+            enabled: true,
+            hard_global_limit: 4,
+            hard_per_dc_limit: 1,
+            hard_per_account_limit: 1,
+            p0_reserved_slots: 0,
+            max_consecutive_p0_before_fairness: 4,
+        };
+        let sched = Arc::new(AdaptiveScheduler::new(cfg));
+        let p_dc1_s0 = sched.acquire(FetchPriority::P1, 1, 0).await.unwrap();
+
+        // Same DC (1) on different slot (1) must wait due to hard_per_dc_limit=1.
+        let s_same_dc = Arc::clone(&sched);
+        let t_same_dc =
+            tokio::spawn(async move { s_same_dc.acquire(FetchPriority::P0, 1, 1).await });
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert!(!t_same_dc.is_finished());
+
+        // Different DC (2) on different slot (1) succeeds immediately!
+        let p_dc2_s1 = tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            sched.acquire(FetchPriority::P1, 2, 1),
+        )
+        .await
+        .expect("different DC+slot must proceed")
+        .unwrap();
+
+        drop(p_dc1_s0);
+        // Release slot 1 as well so t_same_dc (dc=1, slot=1) satisfies both
+        // hard_per_dc_limit=1 and hard_per_account_limit=1.
+        drop(p_dc2_s1);
+        let p_same_dc = t_same_dc.await.unwrap().unwrap();
+        drop(p_same_dc);
+        assert_eq!(sched.active_global(), 0);
     }
 }

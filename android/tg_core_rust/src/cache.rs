@@ -75,7 +75,11 @@ impl RamRingCache {
             return;
         }
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        inner.valid_intervals.entry(key).or_default().push((offset, data.len()));
+        inner
+            .valid_intervals
+            .entry(key)
+            .or_default()
+            .push((offset, data.len()));
     }
 
     /// Merges a complete page of data into the cache, validating against any
@@ -743,7 +747,11 @@ mod tests {
     #[test]
     fn test_partial_page_insertion_and_merge() {
         let cache = RamRingCache::new(1024 * 1024);
-        let key = PageKey { dc_id: 1, doc_id: 42, offset: 0 };
+        let key = PageKey {
+            dc_id: 1,
+            doc_id: 42,
+            offset: 0,
+        };
 
         // Insert partial data at offset 0
         let partial1 = Bytes::from(vec![0u8; 128 * 1024]);
