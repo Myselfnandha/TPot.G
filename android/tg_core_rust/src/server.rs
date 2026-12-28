@@ -3025,18 +3025,19 @@ async fn stream_proxy_handler(
     // HTTP slice is not held back by a full 512 KB Telegram page. Gaps are
     // filled from the partial-page cache or Telegram in small chunks. Small
     // probes (<2 pages) keep the full-page fast path.
-    let first_page_bytes = if is_small_probe {
-        match state
+    let (first_buf, first_buf_origin) = if is_small_probe {
+        let bytes = match state
             .stream_engine
             .fetch_page(&state.pool, &meta, first_page_offset as i64, true)
             .await
         {
             Ok(b) => b,
             Err(err_str) => return build_stream_error_response(&err_str),
-        }
+        };
+        (bytes, first_page_offset)
     } else {
         let startup_slice_end = (start + CHUNK_STARTUP_CHUNK_BYTES as u64 - 1).min(end);
-        match state
+        let bytes = match state
             .stream_engine
             .fetch_range(
                 &state.pool,
@@ -3051,24 +3052,30 @@ async fn stream_proxy_handler(
         {
             Ok(b) => b,
             Err(err_str) => return build_stream_error_response(&err_str),
-        }
+        };
+        (bytes, start)
     };
-    if first_page_bytes.is_empty() {
+    if first_buf.is_empty() {
         return build_stream_error_response(&format!(
             "Empty page returned at offset {start} before stream end {end}"
         ));
     }
-    let first_in_page_start = (start - first_page_offset) as usize;
-    if first_in_page_start >= first_page_bytes.len() {
+    if start < first_buf_origin {
         return build_stream_error_response(&format!(
-            "Short page ({} bytes) at page_offset {first_page_offset} for cursor {start} (end {end})",
-            first_page_bytes.len()
+            "Buffer origin {first_buf_origin} past cursor {start} (end {end})"
         ));
     }
-    let first_page_end_abs = first_page_offset + (first_page_bytes.len() as u64) - 1;
-    let first_slice_end_abs = end.min(first_page_end_abs);
-    let first_in_page_end = (first_slice_end_abs - first_page_offset + 1) as usize;
-    let first_slice = first_page_bytes.slice(first_in_page_start..first_in_page_end);
+    let first_in_buf_start = (start - first_buf_origin) as usize;
+    if first_in_buf_start >= first_buf.len() {
+        return build_stream_error_response(&format!(
+            "Short page ({} bytes) at origin {first_buf_origin} for cursor {start} (end {end})",
+            first_buf.len()
+        ));
+    }
+    let first_buf_end_abs = first_buf_origin + (first_buf.len() as u64) - 1;
+    let first_slice_end_abs = end.min(first_buf_end_abs);
+    let first_in_buf_end = (first_slice_end_abs - first_buf_origin + 1) as usize;
+    let first_slice = first_buf.slice(first_in_buf_start..first_in_buf_end);
     let initial_next_cur = first_slice_end_abs + 1;
 
     if !is_small_probe && initial_next_cur <= end {
@@ -3111,19 +3118,20 @@ async fn stream_proxy_handler(
         }
         let page_offset = st.cur - (st.cur % st.page_sz);
         let page_end_abs = st.end.min(page_offset + st.page_sz - 1);
-        let page_start_i64 = page_offset.try_into().expect("page offset fits i64");
-        let page_end_i64 = (page_end_abs + 1).try_into().expect("page end fits i64");
-        // Phase 2: read a page-sized range via the gap-filling fetch so a
-        // partially-cached startup page still yields the next slice without
-        // requiring a complete 512 KB page.
+        let buf_origin = st.cur;
+        let range_start_i64 = buf_origin.try_into().expect("range start fits i64");
+        let range_end_i64 = (page_end_abs + 1).try_into().expect("range end fits i64");
+        let expected_len = (page_end_abs - buf_origin + 1) as usize;
+        // Phase 2: fetch `[st.cur, page_end_abs]` explicitly so the returned
+        // buffer origin is `st.cur`, avoiding page-relative offset confusion.
         let fetch_page_bytes = || async {
             st.state
                 .stream_engine
                 .fetch_range(
                     &st.state.pool,
                     &st.meta,
-                    page_start_i64,
-                    page_end_i64,
+                    range_start_i64,
+                    range_end_i64,
                     st.page_sz as i64,
                 )
                 .await
@@ -3145,35 +3153,18 @@ async fn stream_proxy_handler(
             }
         };
 
-        if page_bytes.is_empty() {
+        if page_bytes.len() != expected_len {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::UnexpectedEof,
                 format!(
-                    "Empty page returned at offset {} before stream end {}",
-                    st.cur, st.end
-                ),
-            ));
-        }
-
-        let in_page_start = (st.cur - page_offset) as usize;
-        if in_page_start >= page_bytes.len() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::UnexpectedEof,
-                format!(
-                    "Short page ({} bytes) at page_offset {} for cursor {} (end {})",
+                    "Short buffer ({} bytes, expected {expected_len}) at origin {buf_origin} (end {})",
                     page_bytes.len(),
-                    page_offset,
-                    st.cur,
                     st.end
                 ),
             ));
         }
-        let page_end_abs = page_offset + (page_bytes.len() as u64) - 1;
-        let slice_end_abs = st.end.min(page_end_abs);
-        let in_page_end = (slice_end_abs - page_offset + 1) as usize;
 
-        let slice = page_bytes.slice(in_page_start..in_page_end);
-        let next_cur = slice_end_abs + 1;
+        let next_cur = buf_origin + (page_bytes.len() as u64);
         st.cur = next_cur;
 
         if !st.is_small_probe && next_cur <= st.end {
@@ -3187,7 +3178,7 @@ async fn stream_proxy_handler(
             }
         }
 
-        Ok(Some((slice, st)))
+        Ok(Some((page_bytes, st)))
     });
 
     builder

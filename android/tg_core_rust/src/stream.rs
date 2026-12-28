@@ -1525,17 +1525,28 @@ impl StreamEngine {
         }
 
         // Fetch from Telegram with the requested (smaller) limit.
-        let bytes = self
-            .fetch_page_with(meta, page_offset, || async move {
-                self.fetch_page_from_telegram_with_limit(pool, meta, page_offset, true, limit)
-                    .await
+        // Do NOT go through `fetch_page_with` for a partial limit, because that
+        // stores the short chunk as a complete page in RAM and disk caches,
+        // poisoning subsequent reads for the remainder of the page.
+        let effective_limit = limit.clamp(1, CHUNK_PAGE_SIZE as i32);
+        let bytes = if effective_limit >= CHUNK_PAGE_SIZE as i32 {
+            self.fetch_page_with(meta, page_offset, || async move {
+                self.fetch_page_from_telegram_with_limit(
+                    pool,
+                    meta,
+                    page_offset,
+                    true,
+                    effective_limit,
+                )
+                .await
             })
-            .await?;
+            .await?
+        } else {
+            self.fetch_page_from_telegram_with_limit(pool, meta, page_offset, true, effective_limit)
+                .await?
+        };
 
-        // Insert as a partial page so startup intervals remain trackable.
         let data_len = bytes.len();
-        self.ram_cache
-            .insert_partial(key, bytes.clone(), page_offset as usize);
         self.pacer.record_delivered_bytes(data_len);
         Ok(bytes)
     }
@@ -1573,7 +1584,66 @@ impl StreamEngine {
         range_end: i64,
         page_sz: i64,
     ) -> Result<Bytes, String> {
-        let total_len = (range_end - range_start).max(0) as usize;
+        let pool = Arc::clone(pool);
+        let meta_owned = meta.clone();
+        self.fetch_range_with_fetcher(
+            meta,
+            range_start,
+            range_end,
+            page_sz,
+            move |page_offset, req_limit| {
+                let this = Arc::clone(self);
+                let pool = Arc::clone(&pool);
+                let meta_owned = meta_owned.clone();
+                async move {
+                    // Use full-page fetch when we need to cross or reach a full page
+                    // boundary; otherwise a partial fetch avoids waiting on 512 KiB.
+                    if req_limit >= CHUNK_PAGE_SIZE as i32 {
+                        this.fetch_page(&pool, &meta_owned, page_offset, true).await
+                    } else {
+                        // Round up to a 4 KiB multiple (Telegram GetFile alignment)
+                        // without exceeding CHUNK_PAGE_SIZE.
+                        let aligned_limit =
+                            ((req_limit + 4095) & !4095).min(CHUNK_PAGE_SIZE as i32);
+                        this.fetch_startup_chunk(
+                            &pool,
+                            &meta_owned,
+                            page_offset,
+                            Some(aligned_limit),
+                        )
+                        .await
+                    }
+                }
+            },
+        )
+        .await
+    }
+
+    /// Reads the exact byte range `[range_start, range_end)` using RAM/disk cache
+    /// hits when available and delegating cache misses to `fetcher(page_offset, req_limit)`.
+    ///
+    /// Guarantees that `Ok(bytes)` always has `bytes.len() == (range_end - range_start)`
+    /// starting at absolute offset `range_start`. Returns `Err` if any required page
+    /// is short or empty so callers never emit a truncated HTTP body.
+    pub async fn fetch_range_with_fetcher<F, Fut>(
+        self: &Arc<Self>,
+        meta: &MediaStreamMeta,
+        range_start: i64,
+        range_end: i64,
+        page_sz: i64,
+        mut fetcher: F,
+    ) -> Result<Bytes, String>
+    where
+        F: FnMut(i64, i32) -> Fut,
+        Fut: std::future::Future<Output = Result<Bytes, String>>,
+    {
+        if range_start < 0 || range_end < range_start {
+            return Err(format!("invalid range [{range_start}, {range_end})"));
+        }
+        if page_sz <= 0 {
+            return Err(format!("invalid page size {page_sz}"));
+        }
+        let total_len = (range_end - range_start) as usize;
         if total_len == 0 {
             return Ok(Bytes::new());
         }
@@ -1583,72 +1653,60 @@ impl StreamEngine {
 
         while cur < range_end {
             let page_offset = cur - (cur % page_sz);
-            let in_page = cur - page_offset;
-
-            // How much of the range is available from the partial page cache.
-            let mut page_slice: Option<Bytes> = None;
-            if let Some(full) = self.ram_cache.get(&PageKey {
+            let in_page = (cur - page_offset) as usize;
+            let remaining_needed = total_len - out.len();
+            let key = PageKey {
                 dc_id: meta.dc_id,
                 doc_id: meta.doc_id,
                 offset: page_offset,
-            }) {
-                page_slice = Some(full);
-            }
+            };
+
+            // Check RAM cache then disk cache for bytes covering `cur`.
+            let mut page_slice: Option<Bytes> = self.ram_cache.get(&key);
             if page_slice.is_none() {
                 if let Some(disk) = self
                     .disk_cache
                     .get_chunk_async(meta.dc_id, meta.doc_id, page_offset)
                     .await
                 {
-                    self.ram_cache.insert(
-                        PageKey {
-                            dc_id: meta.dc_id,
-                            doc_id: meta.doc_id,
-                            offset: page_offset,
-                        },
-                        disk.clone(),
-                    );
+                    self.ram_cache.insert(key, disk.clone());
                     page_slice = Some(disk);
                 }
             }
 
-            let (start_in_page, end_in_page) = match page_slice {
-                Some(ref full) => {
-                    let available = (in_page as usize).min(full.len());
-                    (0, available.min(total_len))
+            if let Some(full) = page_slice {
+                if in_page < full.len() {
+                    let available = full.len() - in_page;
+                    let take = available.min(remaining_needed);
+                    out.extend_from_slice(&full[in_page..in_page + take]);
+                    cur += take as i64;
+                    continue;
                 }
-                None => (0, 0),
-            };
-
-            if end_in_page > 0 {
-                // copy available bytes from cache into out
-                let full = page_slice.unwrap();
-                let take = (end_in_page - start_in_page).min(total_len - out.len());
-                if take > 0 {
-                    let src_start = start_in_page;
-                    let src_end = src_start + take;
-                    if src_end <= full.len() {
-                        out.extend_from_slice(&full[src_start..src_end]);
-                    }
-                }
-                cur += take as i64;
-                continue;
             }
 
-            // No cached data for this offset: fetch a small startup chunk from
-            // Telegram and store it as a partial page.
-            let avail = (range_end - cur).min(page_sz) as i32;
-            let chunk = self
-                .fetch_startup_chunk(pool, meta, page_offset, Some(avail))
-                .await?;
-            let chunk_off = (cur - page_offset) as usize;
-            let take = chunk.len().min(total_len - out.len());
-            if chunk_off + take <= chunk.len() {
-                out.extend_from_slice(&chunk[chunk_off..chunk_off + take]);
-                cur += take as i64;
-            } else {
-                return Err("startup chunk shorter than requested range".to_string());
+            // Cache miss (or cached partial page ended before `cur`).
+            // Request from `page_offset` through the end of the needed slice in this page
+            // so `in_page` is guaranteed to be covered when the origin has the bytes.
+            let page_end_abs = range_end.min(page_offset + page_sz);
+            let req_limit = (page_end_abs - page_offset) as i32;
+            let chunk = fetcher(page_offset, req_limit).await?;
+            if chunk.len() <= in_page {
+                return Err(format!(
+                    "Short page ({} bytes) at page_offset {page_offset} for cursor {cur} (range_end {range_end})",
+                    chunk.len()
+                ));
             }
+            let available = chunk.len() - in_page;
+            let take = available.min(remaining_needed);
+            out.extend_from_slice(&chunk[in_page..in_page + take]);
+            cur += take as i64;
+        }
+
+        if out.len() != total_len {
+            return Err(format!(
+                "Range assembly length mismatch for [{range_start}, {range_end}): got {} expected {total_len}",
+                out.len()
+            ));
         }
 
         Ok(Bytes::from(out))
@@ -3433,8 +3491,11 @@ mod tests {
             is_photo: false,
             photo_thumb_size: String::new(),
         };
-        let page = bytes::Bytes::from(vec![0x5Au8; CHUNK_PAGE_SIZE]);
-        disk.put_chunk(meta.dc_id, meta.doc_id, 0, &page);
+        let page: Vec<u8> = (0..CHUNK_PAGE_SIZE)
+            .map(|i| ((i * 7 + 13) % 251) as u8)
+            .collect();
+        let page_bytes = bytes::Bytes::from(page.clone());
+        disk.put_chunk(meta.dc_id, meta.doc_id, 0, &page_bytes);
         // Populate RAM from disk so the RAM fast-path also hits.
         engine.ram_cache.insert(
             PageKey {
@@ -3442,7 +3503,7 @@ mod tests {
                 doc_id: meta.doc_id,
                 offset: 0,
             },
-            page.clone(),
+            page_bytes.clone(),
         );
 
         let got = engine
@@ -3459,6 +3520,140 @@ mod tests {
         assert_eq!(&got[..], &page[1024..1024 + 5000]);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn make_deterministic_source(len: usize) -> Vec<u8> {
+        (0..len).map(|i| ((i * 31 + 17) % 251) as u8).collect()
+    }
+
+    #[tokio::test]
+    async fn test_fetch_range_cache_hit_offset_zero_and_nonzero() {
+        let engine = test_engine(4, 4);
+        let page_sz = CHUNK_PAGE_SIZE as i64;
+        let src = make_deterministic_source(CHUNK_PAGE_SIZE * 2);
+        let meta = MediaStreamMeta {
+            chat_id: 10,
+            message_id: 20,
+            dc_id: 1,
+            doc_id: 700_001,
+            access_hash: 1,
+            file_reference: vec![],
+            size_bytes: src.len() as u64,
+            mime_type: "video/mp4".to_string(),
+            filename: "det.mp4".to_string(),
+            is_photo: false,
+            photo_thumb_size: String::new(),
+        };
+        engine.ram_cache.insert(
+            PageKey {
+                dc_id: meta.dc_id,
+                doc_id: meta.doc_id,
+                offset: 0,
+            },
+            bytes::Bytes::copy_from_slice(&src[..CHUNK_PAGE_SIZE]),
+        );
+
+        let mut fetch_calls = 0usize;
+        let got_zero = engine
+            .fetch_range_with_fetcher(&meta, 0, 12345, page_sz, |_, _| {
+                fetch_calls += 1;
+                async { Err("unexpected fetch".to_string()) }
+            })
+            .await
+            .expect("offset 0 cache hit");
+        assert_eq!(fetch_calls, 0);
+        assert_eq!(&got_zero[..], &src[..12345]);
+
+        let got_mid = engine
+            .fetch_range_with_fetcher(&meta, 123_456, 123_456 + 4096, page_sz, |_, _| {
+                fetch_calls += 1;
+                async { Err("unexpected fetch".to_string()) }
+            })
+            .await
+            .expect("non-zero offset cache hit");
+        assert_eq!(fetch_calls, 0);
+        assert_eq!(&got_mid[..], &src[123_456..123_456 + 4096]);
+    }
+
+    #[tokio::test]
+    async fn test_fetch_range_partial_page_and_cross_boundary() {
+        let engine = test_engine(4, 4);
+        let page_sz = CHUNK_PAGE_SIZE as i64;
+        let src = make_deterministic_source(CHUNK_PAGE_SIZE * 3);
+        let meta = MediaStreamMeta {
+            chat_id: 10,
+            message_id: 21,
+            dc_id: 1,
+            doc_id: 700_002,
+            access_hash: 1,
+            file_reference: vec![],
+            size_bytes: src.len() as u64,
+            mime_type: "video/mp4".to_string(),
+            filename: "cross.mp4".to_string(),
+            is_photo: false,
+            photo_thumb_size: String::new(),
+        };
+        // Seed only the first 64 KiB of page 0 to simulate a partial cached page.
+        engine.ram_cache.insert(
+            PageKey {
+                dc_id: meta.dc_id,
+                doc_id: meta.doc_id,
+                offset: 0,
+            },
+            bytes::Bytes::copy_from_slice(&src[..64 * 1024]),
+        );
+
+        let src_arc = Arc::new(src);
+        let start = (CHUNK_PAGE_SIZE - 10_000) as i64;
+        let end = (CHUNK_PAGE_SIZE + 25_000) as i64;
+        let got = engine
+            .fetch_range_with_fetcher(&meta, start, end, page_sz, |off, limit| {
+                let s = Arc::clone(&src_arc);
+                async move {
+                    let o = off as usize;
+                    let e = (o + limit as usize).min(s.len());
+                    Ok(bytes::Bytes::copy_from_slice(&s[o..e]))
+                }
+            })
+            .await
+            .expect("cross-boundary fetch_range");
+        assert_eq!(got.len(), (end - start) as usize);
+        assert_eq!(&got[..], &src_arc[start as usize..end as usize]);
+    }
+
+    #[tokio::test]
+    async fn test_fetch_range_short_origin_and_error_propagation() {
+        let engine = test_engine(4, 4);
+        let page_sz = CHUNK_PAGE_SIZE as i64;
+        let meta = MediaStreamMeta {
+            chat_id: 10,
+            message_id: 22,
+            dc_id: 1,
+            doc_id: 700_003,
+            access_hash: 1,
+            file_reference: vec![],
+            size_bytes: (CHUNK_PAGE_SIZE * 2) as u64,
+            mime_type: "video/mp4".to_string(),
+            filename: "short.mp4".to_string(),
+            is_photo: false,
+            photo_thumb_size: String::new(),
+        };
+
+        let err = engine
+            .fetch_range_with_fetcher(&meta, 10_000, 20_000, page_sz, |_, _| async {
+                Ok(bytes::Bytes::from(vec![0u8; 4096]))
+            })
+            .await
+            .expect_err("short page must return Err");
+        assert!(err.contains("Short page"), "unexpected error: {err}");
+
+        let cancel_err = engine
+            .fetch_range_with_fetcher(&meta, 0, 20_000, page_sz, |_, _| async {
+                Err("cancelled".to_string())
+            })
+            .await
+            .expect_err("fetcher error must propagate");
+        assert_eq!(cancel_err, "cancelled");
     }
 
     fn test_pool() -> Arc<MultiAccountPool> {
