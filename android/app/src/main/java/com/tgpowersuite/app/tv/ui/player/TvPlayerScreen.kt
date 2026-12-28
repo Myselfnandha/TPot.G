@@ -156,6 +156,8 @@ import com.tgpowersuite.app.tv.player.AdaptiveLoadControl
 import com.tgpowersuite.app.tv.player.AdaptivePolicySnapshot
 import com.tgpowersuite.app.tv.player.AudioTrackCandidate
 import com.tgpowersuite.app.tv.player.AudioTrackPrefs
+import com.tgpowersuite.app.tv.player.DeviceCapabilityProbe
+import com.tgpowersuite.app.tv.player.PlaybackCapabilities
 import com.tgpowersuite.app.tv.player.PlaybackCoordinator
 import com.tgpowersuite.app.tv.player.PlaybackPerfRecorder
 import com.tgpowersuite.app.tv.player.PlaybackResumeState
@@ -420,6 +422,15 @@ fun TvPlayerScreen(
         )
     }
     val recoveryStateMachine = remember(request.streamUrl) { RecoveryStateMachine() }
+    // Phase 14.2: read-only capability probe (never alters playback, track selection, or LoadControl).
+    val capabilityProbe = remember(context) { DeviceCapabilityProbe(context) }
+    var playbackCapabilities by remember(context) { mutableStateOf(capabilityProbe.probe()) }
+    DisposableEffect(capabilityProbe) {
+        val handle = capabilityProbe.registerListeners { refreshed ->
+            playbackCapabilities = refreshed.copy(activeSelection = playbackCapabilities.activeSelection)
+        }
+        onDispose { handle.close() }
+    }
     val perfRecorder = remember(request.streamUrl) {
         PlaybackPerfRecorder(
             sessionId = playbackCoordinator.sessionId,
@@ -1121,12 +1132,22 @@ fun TvPlayerScreen(
                 initializationDurationMs: Long,
             ) {
                 playbackCoordinator.recordDecoderInitialized(decoderName)
+                playbackCapabilities = playbackCapabilities.withActiveVideoDecoder(decoderName)
                 perfRecorder.recordDecoderInitialized(
                     playbackCoordinator.sessionId,
                     playbackCoordinator.generation,
                     initializationDurationMs,
                     SystemClock.elapsedRealtime(),
                 )
+            }
+
+            override fun onAudioDecoderInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                decoderName: String,
+                initializedTimestampMs: Long,
+                initializationDurationMs: Long,
+            ) {
+                playbackCapabilities = playbackCapabilities.withActiveAudioDecoder(decoderName)
             }
 
             override fun onAudioUnderrun(
