@@ -155,10 +155,14 @@ import com.tgpowersuite.app.data.CredentialStore
 import com.tgpowersuite.app.tv.player.AdaptiveLoadControl
 import com.tgpowersuite.app.tv.player.AdaptivePolicySnapshot
 import com.tgpowersuite.app.tv.player.AudioTrackCandidate
+import com.tgpowersuite.app.tv.player.AudioFormatDescriptor
 import com.tgpowersuite.app.tv.player.AudioTrackPrefs
 import com.tgpowersuite.app.tv.player.DeviceCapabilityProbe
+import com.tgpowersuite.app.tv.player.FormatCompatibilityResolver
+import com.tgpowersuite.app.tv.player.HdrFormat
 import com.tgpowersuite.app.tv.player.PlaybackCapabilities
 import com.tgpowersuite.app.tv.player.PlaybackCoordinator
+import com.tgpowersuite.app.tv.player.VideoFormatDescriptor
 import com.tgpowersuite.app.tv.player.PlaybackPerfRecorder
 import com.tgpowersuite.app.tv.player.PlaybackResumeState
 import com.tgpowersuite.app.tv.player.PlaybackResumeStore
@@ -591,6 +595,49 @@ fun TvPlayerScreen(
     val audioTracks = remember(tracksSnapshot) { extractTracks(tracksSnapshot, C.TRACK_TYPE_AUDIO) }
     val subtitleTracks = remember(tracksSnapshot) { extractTracks(tracksSnapshot, C.TRACK_TYPE_TEXT) }
     val activeVideoBadges = remember(videoTracks) { videoTracks.firstOrNull { it.selected }?.badges.orEmpty() }
+    val diagnosticsSummary = remember(videoTracks, audioTracks, playbackCapabilities, request.mimeType) {
+        val vFmt = videoTracks.firstOrNull { it.selected }?.let { opt ->
+            val fmt = opt.group.getTrackFormat(opt.trackIndex)
+            val colorTransfer = fmt.colorInfo?.colorTransfer
+            val mime = fmt.sampleMimeType?.lowercase(Locale.ROOT).orEmpty()
+            val codecs = fmt.codecs?.lowercase(Locale.ROOT).orEmpty()
+            val hdr = when {
+                mime == "video/dolby-vision" || "dvhe" in codecs || "dvh1" in codecs || "dvav" in codecs -> HdrFormat.DOLBY_VISION
+                colorTransfer == C.COLOR_TRANSFER_ST2084 -> HdrFormat.HDR10
+                colorTransfer == C.COLOR_TRANSFER_HLG -> HdrFormat.HLG
+                else -> null
+            }
+            val bitDepth = if (hdr != null || "main10" in codecs || "hvc1.2" in codecs || "hev1.2" in codecs) 10 else 8
+            VideoFormatDescriptor(
+                mimeType = mime,
+                codecs = fmt.codecs,
+                width = fmt.width.coerceAtLeast(0),
+                height = fmt.height.coerceAtLeast(0),
+                frameRate = fmt.frameRate.takeIf { it > 0f }?.toDouble() ?: 0.0,
+                bitDepth = bitDepth,
+                hdrFormat = hdr,
+            )
+        }
+        val aFmt = audioTracks.firstOrNull { it.selected }?.let { opt ->
+            val fmt = opt.group.getTrackFormat(opt.trackIndex)
+            val mime = fmt.sampleMimeType?.lowercase(Locale.ROOT).orEmpty()
+            val codecs = fmt.codecs?.lowercase(Locale.ROOT).orEmpty()
+            val isAtmos = mime == "audio/eac3-joc" || "joc" in codecs || "ec+3" in codecs
+            AudioFormatDescriptor(
+                mimeType = mime,
+                codecs = fmt.codecs,
+                channelCount = fmt.channelCount.coerceAtLeast(0),
+                sampleRateHz = fmt.sampleRate.coerceAtLeast(0),
+                isAtmos = isAtmos,
+            )
+        }
+        FormatCompatibilityResolver.buildDiagnosticsSnapshot(
+            container = request.mimeType?.substringAfter('/'),
+            videoFormat = vFmt,
+            audioFormat = aFmt,
+            capabilities = playbackCapabilities,
+        ).toCompactSummary()
+    }
     val hasQualityButton = videoTracks.size > 1
     val rootFocus = remember { FocusRequester() }
     val backFocus = remember { FocusRequester() }
@@ -1748,6 +1795,15 @@ fun TvPlayerScreen(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
+                    if (diagnosticsSummary.isNotBlank()) {
+                        Text(
+                            text = diagnosticsSummary,
+                            color = Color.White.copy(alpha = 0.68f),
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     if (activeVideoBadges.isNotEmpty()) {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
