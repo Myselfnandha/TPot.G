@@ -423,6 +423,16 @@ def compute_sha256(file_path: Path) -> str:
     return hasher.hexdigest().lower()
 
 
+def _extract_platform_version(tag_name: str, *, in_docker: bool) -> Optional[str]:
+    """Return normalized version string if tag_name matches this platform's strict prefix."""
+    trimmed = str(tag_name or "").strip()
+    lower = trimmed.lower()
+    prefix = "docker-v" if in_docker else "desktop-v"
+    if lower.startswith(prefix):
+        return trimmed[len(prefix):]
+    return None
+
+
 async def check_for_update(
     force: bool = False,
     include_minor: Optional[bool] = None,
@@ -447,7 +457,7 @@ async def check_for_update(
     platform_name = detect_platform()
     arch = detect_arch()
     docker_env = is_docker()
-    api_url = f"https://api.github.com/repos/{config.GITHUB_REPO}/releases/latest"
+    api_url = f"https://api.github.com/repos/{config.GITHUB_REPO}/releases?per_page=30"
 
     headers = {
         "Accept": "application/vnd.github+json",
@@ -471,8 +481,11 @@ async def check_for_update(
         rel_tag = str(rel.get("tag_name") or "").strip()
         if not rel_tag:
             continue
-        rel_ver = rel_tag.lstrip("vV")
-        if best_observed is None or parse_semver(rel_ver) > parse_semver(str(best_observed.get("tag_name") or "").lstrip("vV")):
+        rel_ver = _extract_platform_version(rel_tag, in_docker=docker_env)
+        if not rel_ver:
+            continue
+        best_ver = _extract_platform_version(str(best_observed.get("tag_name") or ""), in_docker=docker_env) if best_observed else None
+        if best_observed is None or (best_ver is not None and parse_semver(rel_ver) > parse_semver(best_ver)):
             best_observed = rel
         if is_release_eligible(
             rel_ver,
@@ -481,12 +494,13 @@ async def check_for_update(
             include_minor=eff_minor,
             include_beta=eff_beta,
         ):
-            if chosen_release is None or parse_semver(rel_ver) > parse_semver(str(chosen_release.get("tag_name") or "").lstrip("vV")):
+            chosen_ver = _extract_platform_version(str(chosen_release.get("tag_name") or ""), in_docker=docker_env) if chosen_release else None
+            if chosen_release is None or (chosen_ver is not None and parse_semver(rel_ver) > parse_semver(chosen_ver)):
                 chosen_release = rel
 
     release = chosen_release or best_observed or {}
     tag_name = str(release.get("tag_name") or "").strip()
-    latest_version = tag_name.lstrip("vV")
+    latest_version = _extract_platform_version(tag_name, in_docker=docker_env) or ""
     assets = release.get("assets") or []
     manifest = None if docker_env else read_install_manifest()
     install_method_source = "manifest" if manifest is not None else "detected"

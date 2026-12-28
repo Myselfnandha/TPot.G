@@ -163,10 +163,10 @@ async def test_check_for_update_and_ttl_cache(monkeypatch):
 
     mock_resp = MagicMock()
     mock_resp.json.return_value = {
-        "tag_name": "v1.2.0",
-        "name": "v1.2.0",
+        "tag_name": "desktop-v1.2.0",
+        "name": "desktop-v1.2.0",
         "body": "Release notes",
-        "html_url": "https://github.com/Myselfnandha/TPot.G/releases/tag/v1.2.0",
+        "html_url": "https://github.com/Myselfnandha/TPot.G/releases/tag/desktop-v1.2.0",
         "published_at": "2026-12-01T00:00:00Z",
         "assets": SAMPLE_ASSETS,
     }
@@ -411,10 +411,10 @@ async def test_check_for_update_unknown_install_disables_auto_install(monkeypatc
 
     mock_resp = MagicMock()
     mock_resp.json.return_value = {
-        "tag_name": "v1.2.0",
-        "name": "v1.2.0",
-        "body": "**Full Changelog**: https://github.com/Myselfnandha/TPot.G/compare/v1.1.0...v1.2.0",
-        "html_url": "https://github.com/Myselfnandha/TPot.G/releases/tag/v1.2.0",
+        "tag_name": "desktop-v1.2.0",
+        "name": "desktop-v1.2.0",
+        "body": "**Full Changelog**: https://github.com/Myselfnandha/TPot.G/compare/desktop-v1.1.0...desktop-v1.2.0",
+        "html_url": "https://github.com/Myselfnandha/TPot.G/releases/tag/desktop-v1.2.0",
         "published_at": "2026-12-01T00:00:00Z",
         "assets": SAMPLE_ASSETS,
     }
@@ -454,10 +454,10 @@ async def test_check_for_update_debian_portable_fallback_enables_auto_install(mo
     portable_assets = [a for a in SAMPLE_ASSETS if a["name"].endswith("-portable.tar.gz")]
     mock_resp = MagicMock()
     mock_resp.json.return_value = {
-        "tag_name": "v1.2.0",
-        "name": "v1.2.0",
+        "tag_name": "desktop-v1.2.0",
+        "name": "desktop-v1.2.0",
         "body": "",
-        "html_url": "https://github.com/Myselfnandha/TPot.G/releases/tag/v1.2.0",
+        "html_url": "https://github.com/Myselfnandha/TPot.G/releases/tag/desktop-v1.2.0",
         "published_at": "2026-12-01T00:00:00Z",
         "assets": portable_assets,
     }
@@ -564,10 +564,10 @@ async def test_check_for_update_uses_manifest_for_windows_portable(monkeypatch, 
 
     mock_resp = MagicMock()
     mock_resp.json.return_value = {
-        "tag_name": "v2.0.0",
-        "name": "v2.0.0",
+        "tag_name": "desktop-v2.0.0",
+        "name": "desktop-v2.0.0",
         "body": "Major release",
-        "html_url": "https://github.com/Myselfnandha/TPot.G/releases/tag/v2.0.0",
+        "html_url": "https://github.com/Myselfnandha/TPot.G/releases/tag/desktop-v2.0.0",
         "published_at": "2026-12-01T00:00:00Z",
         "assets": SAMPLE_ASSETS,
     }
@@ -795,10 +795,10 @@ async def test_check_for_update_source_git_enables_auto_install(monkeypatch):
 
     mock_resp = MagicMock()
     mock_resp.json.return_value = {
-        "tag_name": "v2.0.0",
-        "name": "v2.0.0",
+        "tag_name": "desktop-v2.0.0",
+        "name": "desktop-v2.0.0",
         "body": "Major update",
-        "html_url": "https://github.com/Myselfnandha/TPot.G/releases/tag/v2.0.0",
+        "html_url": "https://github.com/Myselfnandha/TPot.G/releases/tag/desktop-v2.0.0",
         "published_at": "2026-12-20T00:00:00Z",
         "assets": [],
     }
@@ -916,10 +916,10 @@ async def test_install_update_minor_release_respects_channel_flag(monkeypatch):
 
     mock_resp = MagicMock()
     mock_resp.json.return_value = {
-        "tag_name": "v12.2.2",
-        "name": "v12.2.2",
+        "tag_name": "desktop-v12.2.2",
+        "name": "desktop-v12.2.2",
         "body": "Patch release",
-        "html_url": "https://github.com/Myselfnandha/TPot.G/releases/tag/v12.2.2",
+        "html_url": "https://github.com/Myselfnandha/TPot.G/releases/tag/desktop-v12.2.2",
         "published_at": "2026-12-24T00:00:00Z",
         "prerelease": False,
         "assets": [],
@@ -982,3 +982,53 @@ def test_install_source_git_already_at_latest_commit_newer_release(monkeypatch, 
     assert "already at the latest commit" in res["message"].lower()
     assert "v12.2.2" in res["message"]
     assert "v12.2.1" in res["message"]
+
+
+@pytest.mark.asyncio
+async def test_check_for_update_strict_platform_tag_filtering(monkeypatch):
+    monkeypatch.setattr(config, "APP_VERSION", "1.0.0")
+    monkeypatch.setattr(updater, "detect_platform", lambda: "linux")
+    monkeypatch.setattr(updater, "detect_arch", lambda: "amd64")
+
+    releases = [
+        {"tag_name": "v3.0.0", "name": "Unified", "assets": SAMPLE_ASSETS},
+        {"tag_name": "android-v3.0.0", "name": "Android", "assets": []},
+        {"tag_name": "tv-player-v3.0.0", "name": "TV Player", "assets": []},
+        {"tag_name": "docker-v2.1.0", "name": "Docker", "assets": []},
+        {"tag_name": "desktop-v2.0.0", "name": "Desktop", "assets": SAMPLE_ASSETS},
+    ]
+    mock_resp = MagicMock()
+    mock_resp.json.return_value = releases
+    mock_resp.raise_for_status = MagicMock()
+
+    mock_client = AsyncMock()
+    mock_client.get = AsyncMock(return_value=mock_resp)
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=False)
+
+    monkeypatch.setattr(updater, "is_docker", lambda: False)
+    with patch("app.services.updater.httpx.AsyncClient", return_value=mock_client):
+        desktop_res = await updater.check_for_update(force=True, include_minor=True)
+    assert desktop_res["update_available"] is True
+    assert desktop_res["tag_name"] == "desktop-v2.0.0"
+    assert desktop_res["latest_version"] == "2.0.0"
+
+    monkeypatch.setattr(updater, "is_docker", lambda: True)
+    with patch("app.services.updater.httpx.AsyncClient", return_value=mock_client):
+        docker_res = await updater.check_for_update(force=True, include_minor=True)
+    assert docker_res["update_available"] is True
+    assert docker_res["tag_name"] == "docker-v2.1.0"
+    assert docker_res["latest_version"] == "2.1.0"
+
+    mock_resp.json.return_value = [{"tag_name": "v9.0.0", "name": "Unified only", "assets": SAMPLE_ASSETS}]
+    monkeypatch.setattr(updater, "is_docker", lambda: False)
+    with patch("app.services.updater.httpx.AsyncClient", return_value=mock_client):
+        unified_only_desktop = await updater.check_for_update(force=True, include_minor=True)
+    assert unified_only_desktop["update_available"] is False
+    assert unified_only_desktop["latest_version"] == ""
+
+    monkeypatch.setattr(updater, "is_docker", lambda: True)
+    with patch("app.services.updater.httpx.AsyncClient", return_value=mock_client):
+        unified_only_docker = await updater.check_for_update(force=True, include_minor=True)
+    assert unified_only_docker["update_available"] is False
+    assert unified_only_docker["latest_version"] == ""

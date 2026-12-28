@@ -391,7 +391,7 @@ class AppUpdaterTest {
             ),
         )
         val currentAndroid = releaseJson(
-            tag = "v17.6.0",
+            tag = "android-v17.6.0",
             assets = listOf(
                 "TPot.G-17.6.0-android-tv-universal.apk" to "https://example.com/tv-17.6.0.apk",
                 "SHA256SUMS.txt" to "https://example.com/SHA256SUMS.txt",
@@ -409,7 +409,7 @@ class AppUpdaterTest {
             currentVersionName = "17.6.0",
         )
         assertEquals(
-            AppUpdater.UpdateCheckResult.UpToDate(currentVersion = "17.6.0", latestTag = "v17.6.0"),
+            AppUpdater.UpdateCheckResult.UpToDate(currentVersion = "17.6.0", latestTag = "android-v17.6.0"),
             result,
         )
     }
@@ -417,7 +417,7 @@ class AppUpdaterTest {
     @Test
     fun androidReleaseMissingMatchingFlavorReportsErrorWhenNoEligibleApkExists() {
         val phoneOnly = releaseJson(
-            tag = "v17.7.0",
+            tag = "android-v17.7.0",
             assets = listOf(
                 "TPot.G-17.7.0-android-phone-universal.apk" to "https://example.com/phone-17.7.0.apk",
             ),
@@ -434,7 +434,7 @@ class AppUpdaterTest {
             currentVersionName = "17.6.0",
         )
         assertTrue(result is AppUpdater.UpdateCheckResult.Error)
-        assertTrue((result as AppUpdater.UpdateCheckResult.Error).message.contains("v17.7.0"))
+        assertTrue((result as AppUpdater.UpdateCheckResult.Error).message.contains("android-v17.7.0"))
         assertTrue(result.message.contains("TV"))
     }
 
@@ -476,6 +476,74 @@ class AppUpdaterTest {
                 supportedAbis = listOf("arm64-v8a"),
             )?.name,
         )
+    }
+
+    @Test
+    fun matchesPlatformTagEnforcesStrictPlatformPrefixes() {
+        // TV accepts tv-player-v* and android-v* only
+        assertTrue(AppUpdater.matchesPlatformTag("tv-player-v18.1.0", "tv"))
+        assertTrue(AppUpdater.matchesPlatformTag("android-v18.1.0", "tv"))
+        assertFalse(AppUpdater.matchesPlatformTag("v18.1.0", "tv"))
+        assertFalse(AppUpdater.matchesPlatformTag("desktop-v18.1.0", "tv"))
+        assertFalse(AppUpdater.matchesPlatformTag("docker-v18.1.0", "tv"))
+
+        // Phone accepts android-v* only
+        assertTrue(AppUpdater.matchesPlatformTag("android-v18.1.0", "phone"))
+        assertFalse(AppUpdater.matchesPlatformTag("tv-player-v18.1.0", "phone"))
+        assertFalse(AppUpdater.matchesPlatformTag("v18.1.0", "phone"))
+        assertFalse(AppUpdater.matchesPlatformTag("desktop-v18.1.0", "phone"))
+        assertFalse(AppUpdater.matchesPlatformTag("docker-v18.1.0", "phone"))
+
+        val unified = releaseJson(
+            tag = "v19.0.0",
+            assets = listOf(
+                "TPot.G-19.0.0-android-tv-universal.apk" to "https://example.com/tv-19.apk",
+                "TPot.G-19.0.0-android-phone-universal.apk" to "https://example.com/phone-19.apk",
+            ),
+        )
+        val tvPlayer = releaseJson(
+            tag = "tv-player-v18.2.0",
+            assets = listOf(
+                "TPot.G-18.2.0-android-tv-player-engine-universal.apk" to "https://example.com/tv-pe-18.2.apk",
+            ),
+        )
+        val androidRelease = releaseJson(
+            tag = "android-v18.1.0",
+            assets = listOf(
+                "TPot.G-18.1.0-android-tv-universal.apk" to "https://example.com/tv-18.1.apk",
+                "TPot.G-18.1.0-android-phone-universal.apk" to "https://example.com/phone-18.1.apk",
+            ),
+        )
+        val desktopRelease = releaseJson(
+            tag = "desktop-v20.0.0",
+            assets = listOf("TPot.G-20.0.0-linux-amd64.AppImage" to "https://example.com/desktop.AppImage"),
+        )
+
+        val tvResult = AppUpdater.evaluateReleaseCandidates(
+            candidates = listOf(desktopRelease, unified, tvPlayer, androidRelease),
+            localVersion = "18.0.0",
+            flavor = "tv",
+            isTv = true,
+            supportedAbis = listOf("arm64-v8a"),
+            includeMinor = true,
+            includeBeta = false,
+            currentVersionName = "18.0.0",
+        )
+        assertTrue(tvResult is AppUpdater.UpdateCheckResult.UpdateAvailable)
+        assertEquals("tv-player-v18.2.0", (tvResult as AppUpdater.UpdateCheckResult.UpdateAvailable).release.tagName)
+
+        val phoneResult = AppUpdater.evaluateReleaseCandidates(
+            candidates = listOf(desktopRelease, unified, tvPlayer, androidRelease),
+            localVersion = "18.0.0",
+            flavor = "phone",
+            isTv = false,
+            supportedAbis = listOf("arm64-v8a"),
+            includeMinor = true,
+            includeBeta = false,
+            currentVersionName = "18.0.0",
+        )
+        assertTrue(phoneResult is AppUpdater.UpdateCheckResult.UpdateAvailable)
+        assertEquals("android-v18.1.0", (phoneResult as AppUpdater.UpdateCheckResult.UpdateAvailable).release.tagName)
     }
 
     private fun releaseJson(

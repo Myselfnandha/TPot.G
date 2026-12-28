@@ -31,7 +31,7 @@ object AppUpdater {
     private const val RELEASES_LATEST_URL =
         "https://api.github.com/repos/Myselfnandha/TPot.G/releases/latest"
     private const val RELEASES_LIST_URL =
-        "https://api.github.com/repos/Myselfnandha/TPot.G/releases?per_page=15"
+        "https://api.github.com/repos/Myselfnandha/TPot.G/releases?per_page=30"
     private const val PREFS_NAME = "tg_power_updates"
     private const val KEY_AUTO_CHECK = "auto_check_updates"
     private const val KEY_INCLUDE_MINOR = "include_minor_updates"
@@ -126,25 +126,6 @@ object AppUpdater {
         val localVersion = normalizeVersion(BuildConfig.VERSION_NAME)
 
         runCatching {
-            val (latestCode, latestBody) = fetchGitHubApi(RELEASES_LATEST_URL)
-            if (latestCode !in 200..299) {
-                return@withContext UpdateCheckResult.Error(formatHttpError(latestCode, latestBody))
-            }
-
-            val latestJson = JSONObject(latestBody)
-            if (!shouldFallbackToReleaseList(latestJson, flavor, supportedAbis, includeBeta)) {
-                return@withContext evaluateReleaseCandidates(
-                    candidates = listOf(latestJson),
-                    localVersion = localVersion,
-                    flavor = flavor,
-                    isTv = isTv,
-                    supportedAbis = supportedAbis,
-                    includeMinor = includeMinor,
-                    includeBeta = includeBeta,
-                    currentVersionName = BuildConfig.VERSION_NAME,
-                )
-            }
-
             val (listCode, listBody) = fetchGitHubApi(RELEASES_LIST_URL)
             if (listCode !in 200..299) {
                 return@withContext UpdateCheckResult.Error(formatHttpError(listCode, listBody))
@@ -258,6 +239,7 @@ object AppUpdater {
             if (json.optBoolean("draft", false)) continue
             val tagName = json.optString("tag_name", "").trim()
             if (tagName.isEmpty()) continue
+            if (!matchesPlatformTag(tagName, flavor)) continue
             val isPrerelease = json.optBoolean("prerelease", false)
             if (isPrerelease && !includeBeta) continue
             hasPublishedCandidate = true
@@ -739,6 +721,15 @@ object AppUpdater {
             }
         }
         throw IllegalStateException("Too many redirects while downloading APK")
+    }
+
+    internal fun matchesPlatformTag(tagName: String, flavor: String): Boolean {
+        val trimmed = tagName.trim()
+        return when (flavor.trim().lowercase()) {
+            "tv" -> trimmed.startsWith("tv-player-v", ignoreCase = true) ||
+                trimmed.startsWith("android-v", ignoreCase = true)
+            else -> trimmed.startsWith("android-v", ignoreCase = true)
+        }
     }
 
     internal fun normalizeVersion(raw: String): String {
