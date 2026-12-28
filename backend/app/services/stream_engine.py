@@ -207,6 +207,26 @@ class StreamEngine:
         self._seek_state_lock: asyncio.Lock = asyncio.Lock()
         self._file_dc_cache: Dict[Tuple[Any, ...], Tuple[int, float]] = {}
 
+    async def on_network_restored(self) -> None:
+        """Cancel stalled wire tasks and clear stale file-ref/DC caches after reconnect."""
+        logger.info("StreamEngine: network restored; resetting stalled chunks")
+        now = time.monotonic()
+        cancelled = 0
+        for _key, tasks in list(self._active_stream_wire_tasks.items()):
+            for t in list(tasks):
+                if t.done():
+                    continue
+                created = getattr(t, "_created_at", 0.0)
+                if created and (now - created) > 10.0:
+                    t.cancel()
+                    cancelled += 1
+        self._worker_loc_cache.clear()
+        self._file_dc_cache.clear()
+        async with self._seek_state_lock:
+            self._rust_media_epochs = {k: v + 1 for k, v in self._rust_media_epochs.items()}
+        if cancelled:
+            logger.info(f"StreamEngine: cancelled {cancelled} stalled wire tasks on network restore")
+
     def _get_cached_dc_id(self, media_key: Tuple[Any, ...], doc_id: Optional[int] = None) -> Optional[int]:
         now_mono = time.monotonic()
         for key in (media_key, ("doc", int(doc_id)) if doc_id else None):
@@ -982,6 +1002,7 @@ class StreamEngine:
                                         cand_doc_id = getattr(cand_loc, "id", None)
                                         cand_access_hash = getattr(cand_loc, "access_hash", None)
                                         cand_file_ref = getattr(cand_loc, "file_reference", None)
+                                        rust_budget_deadline = time.monotonic() + rust_total_budget
                                         continue
                             elif "SESSION_REVOKED" in err_s or "AUTH_KEY_UNREGISTERED" in err_s:
                                 rust_bridge._trip_account_circuit(t_uid, cand_idx, 60.0)
@@ -1365,6 +1386,7 @@ class StreamEngine:
                 wt = asyncio.create_task(_background_wire_runner())
                 wt._chunk_idx = c_idx
                 wt._chunk_offset = c_offset
+                wt._created_at = time.monotonic()
                 task_obj.wire_task = wt
                 stream_wire_tasks.add(wt)
                 if media_key in self._active_stream_wire_tasks:

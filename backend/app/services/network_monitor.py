@@ -237,6 +237,13 @@ class NetworkMonitor:
                 pass
 
             try:
+                from app.services.stream_engine import stream_engine
+                from app.task_utils import spawn_background_task
+                spawn_background_task(stream_engine.on_network_restored(), name="netmon_stream_recover", task_logger=logger)
+            except Exception:
+                pass
+
+            try:
                 from app.services.telegram_sync import telegram_sync_service
                 from app.task_utils import spawn_background_task
                 spawn_background_task(

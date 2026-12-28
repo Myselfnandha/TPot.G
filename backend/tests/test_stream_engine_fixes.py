@@ -223,3 +223,116 @@ def test_conftest_strips_live_data_dir_file_handlers():
         if base_fn:
             rp = Path(base_fn).resolve()
             assert rp != live_data_dir and live_data_dir not in rp.parents
+
+
+@pytest.mark.asyncio
+async def test_on_network_restored_cancels_stale_wire_tasks_and_clears_caches():
+    """on_network_restored must cancel wire tasks older than 10s, keep fresh ones,
+    clear stale loc/DC caches, and bump rust media epochs."""
+    import time
+
+    engine = StreamEngine()
+    stale_task = asyncio.create_task(asyncio.sleep(60))
+    stale_task._created_at = time.monotonic() - 15.0
+    fresh_task = asyncio.create_task(asyncio.sleep(60))
+    fresh_task._created_at = time.monotonic()
+
+    engine._active_stream_wire_tasks[("123", 1)] = {stale_task, fresh_task}
+    engine._worker_loc_cache[("k",)] = ("loc", 1.0)
+    engine._file_dc_cache[("k",)] = (4, time.monotonic() + 3600)
+    scope_key = ("default", "default", "123", 1, "default")
+    engine._rust_media_epochs[scope_key] = 2
+
+    try:
+        await engine.on_network_restored()
+        await asyncio.sleep(0)
+
+        assert stale_task.cancelled() or stale_task.cancelling() > 0
+        assert not fresh_task.cancelled() and fresh_task.cancelling() == 0
+        assert engine._worker_loc_cache == {}
+        assert engine._file_dc_cache == {}
+        assert engine._rust_media_epochs[scope_key] == 3
+    finally:
+        for t in (stale_task, fresh_task):
+            if not t.done():
+                t.cancel()
+        await asyncio.gather(stale_task, fresh_task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_file_reference_expired_resets_rust_budget_and_retries_with_fresh_ref():
+    """Refreshing a FILE_REFERENCE_EXPIRED error must reset rust_budget_deadline so
+    the retry with the fresh reference does not fail with total Rust budget exhausted."""
+    engine = StreamEngine()
+    fake_client = MagicMock()
+    fake_client.session = SimpleNamespace(dc_id=4)
+    stale_msg = _make_fake_message(101, 202, b"stale-ref", dc_id=4)
+    fresh_msg = _make_fake_message(101, 202, b"fresh-ref", dc_id=4)
+
+    clock = {"now": 1000.0}
+    seen_refs = []
+
+    async def fake_stream_chunk(**kwargs):
+        seen_refs.append(kwargs["file_reference"])
+        if len(seen_refs) == 1:
+            # Simulate a slow first attempt that consumes the entire initial budget.
+            clock["now"] += 25.0
+            raise RuntimeError("FILE_REFERENCE_EXPIRED")
+        return b"Z" * kwargs["limit"]
+
+    fake_rb = SimpleNamespace(
+        get_telemetry=lambda: {"chunks_served": 0, "bytes_delivered_mb": 0.0, "avg_latency_ms": 0.0, "python_fallback_chunks": 0},
+        is_healthy=AsyncMock(return_value=True),
+        wait_until_ready=AsyncMock(return_value=True),
+        _is_account_circuit_open=lambda *a, **kw: False,
+        is_dc_authed=lambda *a, **kw: True,
+        stream_chunk=AsyncMock(side_effect=fake_stream_chunk),
+        python_fallback_chunks=0,
+    )
+
+    async def fake_get_fresh_msg(_c, _cid, _mid, force_refresh=False):
+        assert force_refresh is True
+        return fresh_msg
+
+    import time as real_time
+
+    fake_time_mod = SimpleNamespace(
+        time=real_time.time,
+        monotonic=lambda: clock["now"],
+        sleep=real_time.sleep,
+        perf_counter=real_time.perf_counter,
+    )
+
+    with (
+        patch.object(TelegramClientManager, "get_relay_channel_id", return_value=None),
+        patch.object(TelegramClientManager, "get_active_streaming_clients", new=AsyncMock(return_value=[fake_client])),
+        patch("app.services.stream_engine.utils._get_file_info", side_effect=lambda m: SimpleNamespace(location=m.document, dc_id=4)),
+        patch("app.services.stream_engine.stream_buffer.get_slice", return_value=None),
+        patch("app.services.stream_engine.stream_buffer.push"),
+        patch("app.services.stream_engine.stream_buffer.is_chunk_retained", return_value=False),
+        patch("app.services.stream_engine.stream_cache_service.get_slice", return_value=None),
+        patch("app.services.stream_engine.stream_cache_service.put_slice_async"),
+        patch("app.services.stream_engine.rate_governor.is_client_cooling_down", return_value=False),
+        patch("app.services.stream_engine.rate_governor.acquire_chunk_slot", new=AsyncMock()),
+        patch("app.services.rust_bridge.rust_bridge", fake_rb),
+        patch("app.services.stream_engine.time", fake_time_mod),
+    ):
+        chunks = []
+        async for ch in engine.stream_media(
+            client=fake_client,
+            chat_id=12345,
+            message_id=9,
+            start=0,
+            length=512 * 1024,
+            file_size=512 * 1024,
+            is_media_player=True,
+            clean_name="file_ref_retry.mkv",
+            message=stale_msg,
+            get_fresh_message_fn=fake_get_fresh_msg,
+        ):
+            chunks.append(ch)
+
+    assert len(b"".join(chunks)) == 512 * 1024
+    assert seen_refs[0] == b"stale-ref"
+    assert len(seen_refs) >= 2
+    assert all(ref == b"fresh-ref" for ref in seen_refs[1:])
