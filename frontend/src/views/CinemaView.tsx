@@ -3949,22 +3949,21 @@ export const CinemaView: React.FC = () => {
                                           )}
 
                                           <Button
-                                            size="sm"
+                                            size="icon"
                                             variant="secondary"
                                             onClick={() => void handleTriggerFdm(video)}
                                             aria-label={`Send ${media.cleanTitle} to FDM Downloader`}
-                                            className={`${cardDensity.actionBtn} text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10`}
+                                            className="h-7 w-7 shrink-0 cursor-pointer text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10"
                                             title="Send to FDM Downloader"
                                           >
-                                            <ExternalLink className={cardDensity.actionIcon} />
-                                            <span className="truncate">FDM</span>
+                                            <ExternalLink className="w-3.5 h-3.5" />
                                           </Button>
 
                                           <Button
-                                            size="sm"
+                                            size="icon"
                                             variant="secondary"
                                             asChild
-                                            className={`${cardDensity.actionBtn} text-sky-700 dark:text-sky-400 hover:bg-sky-500/10`}
+                                            className="h-7 w-7 shrink-0 cursor-pointer text-sky-700 dark:text-sky-400 hover:bg-sky-500/10"
                                             title="Direct File Download"
                                           >
                                             <a
@@ -3973,8 +3972,7 @@ export const CinemaView: React.FC = () => {
                                               aria-label={`Download ${media.cleanTitle}`}
                                               onClick={(e) => void handleDirectDownload(e, video)}
                                             >
-                                              <Download className={cardDensity.actionIcon} />
-                                              <span className="truncate">DL</span>
+                                              <Download className="w-3.5 h-3.5" />
                                             </a>
                                           </Button>
 

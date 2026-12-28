@@ -778,7 +778,7 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
   };
 
   const handleLaunchAutoPlaylist = async () => {
-    if (!activeShow || !activeRule) return;
+    if (!activeShow || !activeShow.rule) return;
     try {
       setAutoPlaylistLaunching(true);
       const currentSeasonNum =
@@ -792,7 +792,7 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
       const unwatched = currentSeason.episodes.filter((d) => (d.status ?? 'detected') !== 'watched');
       unwatched.sort((a, b) => (a.episode_start || 0) - (b.episode_start || 0));
       if (!unwatched.length) {
-        addToast({ type: 'info', title: 'Auto Playlist', message: `All ${currentSeason.label} episodes already watched.` });
+        addToast({ type: 'info', title: 'Auto Playlist', message: `All ${currentSeason.seasonLabel} episodes already watched.` });
         return;
       }
       const items: CinemaVideo[] = unwatched.map((d) => ({
@@ -807,7 +807,7 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
         playback_seconds: 0,
         title: d.episode_label,
       }));
-      await api.launchVlcBatch(items, `${activeShow.title} — ${currentSeason.label}`);
+      await api.launchVlcBatch(items, `${activeShow.title} — ${currentSeason.seasonLabel}`);
       addToast({ type: 'success', title: 'Auto Playlist → VLC', message: `${unwatched.length} episode(s) queued for ${activeShow.title}` });
     } catch (err: any) {
       addToast({ type: 'error', title: 'VLC Error', message: err?.message || 'Failed to launch VLC playlist' });
@@ -2516,31 +2516,29 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                                     </Button>
                                   )}
                                   <Button
-                                    size="sm"
+                                    size="icon"
                                     variant="secondary"
                                     disabled={busyActionId === `${det.id}_download`}
                                     onClick={() => handleDetectionAction(det, 'download')}
                                     aria-label={`Send ${det.series_title} ${det.episode_label} to FDM Downloader`}
                                     title="Send to FDM Downloader"
-                                    className="flex-1 min-w-0 h-7 px-2 text-[11px] font-medium gap-1 cursor-pointer text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10"
+                                    className="h-7 w-7 shrink-0 cursor-pointer text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10"
                                   >
-                                    <ExternalLink className="w-3 h-3 shrink-0" />
-                                    <span className="truncate">FDM</span>
+                                    <ExternalLink className="w-3.5 h-3.5" />
                                   </Button>
                                   <Button
-                                    size="sm"
+                                    size="icon"
                                     variant="secondary"
                                     asChild
                                     title="Direct File Download"
-                                    className="flex-1 min-w-0 h-7 px-2 text-[11px] font-medium gap-1 cursor-pointer text-sky-700 dark:text-sky-400 hover:bg-sky-500/10"
+                                    className="h-7 w-7 shrink-0 cursor-pointer text-sky-700 dark:text-sky-400 hover:bg-sky-500/10"
                                   >
                                     <a
                                       href={det.download_url}
                                       download={det.filename}
                                       aria-label={`Download ${det.series_title} ${det.episode_label}`}
                                     >
-                                      <Download className="w-3 h-3 shrink-0" />
-                                      <span className="truncate">DL</span>
+                                      <Download className="w-3.5 h-3.5" />
                                     </a>
                                   </Button>
                                   {det.status !== 'watched' && (
