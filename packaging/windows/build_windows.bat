@@ -38,6 +38,9 @@ if exist "rust_core\target\release\tg-rust-core.exe" (
 if exist "alembic.ini" (
     set "EXTRA_DATA=%EXTRA_DATA% --add-data alembic.ini;."
 )
+if exist "VERSION" (
+    set "EXTRA_DATA=%EXTRA_DATA% --add-data VERSION;."
+)
 
 echo [+] Building standalone executable...
 pyinstaller --noconfirm --onedir --windowed ^

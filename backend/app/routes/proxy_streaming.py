@@ -1,4 +1,5 @@
 import os
+import shutil
 import subprocess
 import sys
 import hashlib
@@ -1593,9 +1594,19 @@ async def _probe_media_streams_impl(
     if probe_target == "pipe:0" and not probe_buffer:
         raise HTTPException(status_code=404, detail="Could not read stream headers.")
 
+    ffprobe_bin = shutil.which("ffprobe")
+    if not ffprobe_bin:
+        logger.debug("ffprobe not available on PATH; returning default stream probe metadata")
+        return {
+            "chat_id": str(chat_id),
+            "message_id": message_id,
+            "audio_tracks": [{"index": 0, "title": "Default Audio", "language": "def"}],
+            "subtitle_tracks": []
+        }
+
     try:
         ffprobe_cmd = [
-            "ffprobe",
+            ffprobe_bin,
             "-v", "quiet",
             "-print_format", "json",
             "-show_streams",

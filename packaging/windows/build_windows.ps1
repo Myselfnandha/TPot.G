@@ -34,6 +34,7 @@ pyinstaller --noconfirm --onedir --windowed `
   --add-data "$(Join-Path $RootDir 'assets');assets" `
   --add-data "$(Join-Path $RootDir 'alembic.ini');." `
   --add-data "$(Join-Path $RootDir 'backend\alembic');backend\alembic" `
+  --add-data "$(Join-Path $RootDir 'VERSION');." `
   --add-binary "$RustBin;." `
   --collect-data "babelfish" `
   --collect-data "guessit" `
@@ -146,7 +147,7 @@ OutputDir=$OutDir
 OutputBaseFilename=TPot.G-$Version-windows-$Arch-setup
 Compression=lzma2
 SolidCompression=yes
-CloseApplications=yes
+CloseApplications=force
 RestartApplications=no
 ArchitecturesInstallIn64BitMode=$ArchMode
 $SetupIconLine
@@ -162,7 +163,30 @@ Name: "{autodesktop}\TPot.G"; Filename: "{app}\tpot.g.exe"
 Filename: "{app}\tpot.g.exe"; Description: "Launch TPot.G"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /T /IM tpot.g.exe"; Flags: runhidden; StatusMsg: "Stopping TPot.G..."; RunOnceId: "StopTPotG"
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM tg-rust-core.exe"; Flags: runhidden; StatusMsg: "Stopping TPot.G background service..."; RunOnceId: "StopRustCore"
+
+[Code]
+procedure StopRunningTPotG();
+var
+  ResultCode: Integer;
+begin
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM tpot.g.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM tg-rust-core.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(600);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  StopRunningTPotG();
+  Result := '';
+end;
+
+function InitializeUninstall(): Boolean;
+begin
+  StopRunningTPotG();
+  Result := True;
+end;
 "@ | Set-Content -Encoding UTF8 $IssPath
   & $IsccPath $IssPath
   if ($LASTEXITCODE -ne 0) {

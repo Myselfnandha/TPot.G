@@ -913,6 +913,9 @@ class StreamEngine:
                             if rust_bridge._is_account_circuit_open(t_uid, cand_idx):
                                 last_rust_err = f"account {cand_idx} circuit open"
                                 break
+                            if dc_id and callable(getattr(rust_bridge, "_is_dc_circuit_open", None)) and rust_bridge._is_dc_circuit_open(t_uid, cand_idx, int(dc_id)):
+                                last_rust_err = f"DC {dc_id} circuit open on account {cand_idx}"
+                                break
                             if dc_id and not rust_bridge.is_dc_authed(t_uid, cand_idx, dc_id):
                                 t_auth_start = time.monotonic()
                                 auth_ok = await rust_bridge.ensure_dc_authed(
