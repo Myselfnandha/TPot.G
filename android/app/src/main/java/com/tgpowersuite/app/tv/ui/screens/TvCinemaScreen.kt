@@ -118,6 +118,30 @@ private object AndroidTvChatPhotoCache {
     }
 }
 
+internal fun findNextEpisode(
+    currentChatId: Long,
+    currentMessageId: Long,
+    currentTitle: String,
+    items: List<TvMediaItem>,
+): TvMediaItem? {
+    val currentEp = items.firstOrNull { it.chatId == currentChatId && it.messageId == currentMessageId }?.episodeInfo
+        ?: LocalDbHelper.parseEpisodeInfo(currentTitle)?.let { TvEpisodeInfo(it.showTitle, it.season, it.episode) }
+        ?: return null
+    val sameShow = items.filter { item ->
+        val ep = item.episodeInfo
+        item.chatId == currentChatId &&
+            item.messageId != currentMessageId &&
+            ep != null &&
+            ep.showTitle.equals(currentEp.showTitle, ignoreCase = true)
+    }
+    return sameShow
+        .filter { it.episodeInfo!!.season == currentEp.season && it.episodeInfo.episode > currentEp.episode }
+        .minByOrNull { it.episodeInfo!!.episode }
+        ?: sameShow
+            .filter { it.episodeInfo!!.season > currentEp.season }
+            .minWithOrNull(compareBy<TvMediaItem> { it.episodeInfo!!.season }.thenBy { it.episodeInfo!!.episode })
+}
+
 @Composable
 fun TvCinemaScreen(
     isVisible: Boolean = true,
@@ -125,6 +149,7 @@ fun TvCinemaScreen(
     onPlayExternalVlc: (CoreMessage, String, Long) -> Unit,
     onFocusHeader: (() -> Unit)? = null,
     onRegisterDownFromHeader: ((() -> Boolean)?) -> Unit = {},
+    onVideosChanged: (List<TvMediaItem>) -> Unit = {},
     sessionVm: MainSessionViewModel? = null,
 ) {
     val context = LocalContext.current
@@ -532,6 +557,10 @@ fun TvCinemaScreen(
                 hasThumb = media?.hasThumb ?: false,
             )
         }
+    }
+
+    LaunchedEffect(mediaItems) {
+        onVideosChanged(mediaItems)
     }
 
     LaunchedEffect(isVisible) {

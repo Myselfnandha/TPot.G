@@ -61,8 +61,10 @@ import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material3.CircularProgressIndicator
@@ -328,6 +330,8 @@ fun TvPlayerScreen(
     request: TvPlayerRequest,
     onClose: () -> Unit,
     onOpenExternalVlc: (Long) -> Unit,
+    nextEpisodeLabel: String? = null,
+    onPlayNextEpisode: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val p = LocalTPotPalette.current
@@ -589,6 +593,10 @@ fun TvPlayerScreen(
     var showSpeed by remember { mutableStateOf(false) }
     var showAudioDialog by remember { mutableStateOf(false) }
     var showSubtitleDialog by remember { mutableStateOf(false) }
+    var showDetailsDialog by remember { mutableStateOf(false) }
+    var sideSeekDeltaMs by remember { mutableLongStateOf(0L) }
+    var sideSeekVisible by remember { mutableStateOf(false) }
+    var sideSeekTick by remember { mutableIntStateOf(0) }
     var activeStreamUrl by remember(request.streamUrl) { mutableStateOf(request.streamUrl) }
     var tracksSnapshot by remember { mutableStateOf<Tracks>(Tracks.EMPTY) }
     val videoTracks = remember(tracksSnapshot) { extractTracks(tracksSnapshot, C.TRACK_TYPE_VIDEO) }
@@ -639,27 +647,27 @@ fun TvPlayerScreen(
         ).toCompactSummary()
     }
     val hasQualityButton = videoTracks.size > 1
+    val hasNextEpisode = nextEpisodeLabel != null && onPlayNextEpisode != null
     val rootFocus = remember { FocusRequester() }
     val backFocus = remember { FocusRequester() }
-    val vlcFocus = remember { FocusRequester() }
+    val nextEpFocus = remember { FocusRequester() }
     val seekbarFocus = remember { FocusRequester() }
-    val rewFocus = remember { FocusRequester() }
     val playPauseFocus = remember { FocusRequester() }
-    val fwdFocus = remember { FocusRequester() }
+    val qualityFocus = remember { FocusRequester() }
     val audioFocus = remember { FocusRequester() }
     val subtitlesFocus = remember { FocusRequester() }
     val speedFocus = remember { FocusRequester() }
-    val qualityFocus = remember { FocusRequester() }
+    val moreFocus = remember { FocusRequester() }
     val retryFocus = remember { FocusRequester() }
     val errorVlcFocus = remember { FocusRequester() }
     var lastFocusedHudTarget by remember { mutableStateOf(playPauseFocus) }
     var pendingDialogReturnTarget by remember { mutableStateOf<FocusRequester?>(null) }
 
     fun resolveHudTarget(candidate: FocusRequester): FocusRequester {
-        return if (candidate === qualityFocus && !hasQualityButton) {
-            speedFocus
-        } else {
-            candidate
+        return when {
+            candidate === qualityFocus && !hasQualityButton -> audioFocus
+            candidate === nextEpFocus && !hasNextEpisode -> backFocus
+            else -> candidate
         }
     }
 
@@ -772,6 +780,27 @@ fun TvPlayerScreen(
             delay(seekAccumulator.debounceMs)
             flushDebouncedSeek()
         }
+    }
+
+    LaunchedEffect(sideSeekTick) {
+        if (sideSeekTick > 0) {
+            delay(1_100L)
+            sideSeekVisible = false
+            sideSeekDeltaMs = 0L
+        }
+    }
+
+    fun triggerSideSeekPill(stepMs: Long) {
+        sideSeekDeltaMs = if (
+            sideSeekVisible &&
+            ((stepMs < 0L && sideSeekDeltaMs < 0L) || (stepMs > 0L && sideSeekDeltaMs > 0L))
+        ) {
+            sideSeekDeltaMs + stepMs
+        } else {
+            stepMs
+        }
+        sideSeekVisible = true
+        sideSeekTick++
     }
 
     fun snapshotPosAndDur(): Pair<Long, Long> {
@@ -1096,9 +1125,12 @@ fun TvPlayerScreen(
                 showSubtitleDialog = false
                 showSpeed = false
                 showQuality = false
+                showDetailsDialog = false
                 pendingDialogReturnTarget = null
                 seekHoldFromHidden = false
                 seekRepeatSeen = false
+                sideSeekVisible = false
+                sideSeekDeltaMs = 0L
                 playbackError = formatPlaybackError(error)
                 val httpCode = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
                 val isRendererErr = error is ExoPlaybackException && error.type == ExoPlaybackException.TYPE_RENDERER
@@ -1335,7 +1367,7 @@ fun TvPlayerScreen(
         }
     }
 
-    // Auto-hide HUD after 6s when playing (never while paused, buffering, seeking, recovering, scrubbing, or in a dialog)
+    // Auto-hide HUD after 4s when playing (never while paused, buffering, seeking, recovering, scrubbing, or in a dialog)
     LaunchedEffect(
         hudVisible,
         isPlaying,
@@ -1346,6 +1378,7 @@ fun TvPlayerScreen(
         showSubtitleDialog,
         showSpeed,
         showQuality,
+        showDetailsDialog,
         hudInteractionTick,
         isScrubbing,
         seekFlushTick,
@@ -1358,17 +1391,17 @@ fun TvPlayerScreen(
                 isBuffering = isBuffering,
                 hasPendingSeek = seekAccumulator.hasPending(),
                 isScrubbing = isScrubbing,
-                anyDialogOpen = showAudioDialog || showSubtitleDialog || showSpeed || showQuality,
+                anyDialogOpen = showAudioDialog || showSubtitleDialog || showSpeed || showQuality || showDetailsDialog,
                 hasError = playbackError != null,
                 recoveryState = recoveryStateMachine.state,
             )
         ) {
-            delay(6_000L)
+            delay(4_000L)
             hudVisible = false
         }
     }
 
-    val anyDialogOpen = showAudioDialog || showSubtitleDialog || showSpeed || showQuality
+    val anyDialogOpen = showAudioDialog || showSubtitleDialog || showSpeed || showQuality || showDetailsDialog
     val hasError = playbackError != null
     val hudInteractive = hudVisible && !hasError
 
@@ -1379,18 +1412,33 @@ fun TvPlayerScreen(
         }
     }
 
-    // Redirect focus if the Quality button disappears while targeted
+    // Redirect focus if the Quality or Next Episode button disappears while targeted
     LaunchedEffect(hasQualityButton) {
         if (!hasQualityButton) {
             val wasQualityTarget = lastFocusedHudTarget === qualityFocus || pendingDialogReturnTarget === qualityFocus
             if (lastFocusedHudTarget === qualityFocus) {
-                lastFocusedHudTarget = speedFocus
+                lastFocusedHudTarget = audioFocus
             }
             if (pendingDialogReturnTarget === qualityFocus) {
-                pendingDialogReturnTarget = speedFocus
+                pendingDialogReturnTarget = audioFocus
             }
             if (wasQualityTarget && hudInteractive && !anyDialogOpen) {
-                requestFocusWithRetry(speedFocus, attempts = 15, delayMs = 20L)
+                requestFocusWithRetry(audioFocus, attempts = 15, delayMs = 20L)
+            }
+        }
+    }
+
+    LaunchedEffect(hasNextEpisode) {
+        if (!hasNextEpisode) {
+            val wasNextTarget = lastFocusedHudTarget === nextEpFocus || pendingDialogReturnTarget === nextEpFocus
+            if (lastFocusedHudTarget === nextEpFocus) {
+                lastFocusedHudTarget = backFocus
+            }
+            if (pendingDialogReturnTarget === nextEpFocus) {
+                pendingDialogReturnTarget = backFocus
+            }
+            if (wasNextTarget && hudInteractive && !anyDialogOpen) {
+                requestFocusWithRetry(backFocus, attempts = 15, delayMs = 20L)
             }
         }
     }
@@ -1455,6 +1503,7 @@ fun TvPlayerScreen(
                 showSubtitleDialog = false
                 showSpeed = false
                 showQuality = false
+                showDetailsDialog = false
             }
             PlayerBackAction.CANCEL_SCRUB -> {
                 isScrubbing = false
@@ -1500,6 +1549,8 @@ fun TvPlayerScreen(
                 when (ev.nativeKeyEvent.keyCode) {
                     KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
                         if (!hudVisible && !hasError) {
+                            sideSeekVisible = false
+                            sideSeekDeltaMs = 0L
                             hudVisible = true
                             true
                         } else false
@@ -1514,7 +1565,7 @@ fun TvPlayerScreen(
                             if (ev.nativeKeyEvent.repeatCount > 0) seekRepeatSeen = true
                             val step = if (ev.nativeKeyEvent.repeatCount > 0) -30_000L else -10_000L
                             queueDebouncedSeek(step)
-                            hudVisible = true
+                            triggerSideSeekPill(step)
                             true
                         } else false
                     }
@@ -1528,7 +1579,7 @@ fun TvPlayerScreen(
                             if (ev.nativeKeyEvent.repeatCount > 0) seekRepeatSeen = true
                             val step = if (ev.nativeKeyEvent.repeatCount > 0) 30_000L else 10_000L
                             queueDebouncedSeek(step)
-                            hudVisible = true
+                            triggerSideSeekPill(step)
                             true
                         } else false
                     }
@@ -1537,7 +1588,9 @@ fun TvPlayerScreen(
                         if (ev.nativeKeyEvent.repeatCount > 0) seekRepeatSeen = true
                         val step = if (ev.nativeKeyEvent.repeatCount > 0) -30_000L else -10_000L
                         queueDebouncedSeek(step)
-                        hudVisible = true
+                        if (!hudVisible) {
+                            triggerSideSeekPill(step)
+                        }
                         true
                     }
                     KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
@@ -1545,7 +1598,9 @@ fun TvPlayerScreen(
                         if (ev.nativeKeyEvent.repeatCount > 0) seekRepeatSeen = true
                         val step = if (ev.nativeKeyEvent.repeatCount > 0) 30_000L else 10_000L
                         queueDebouncedSeek(step)
-                        hudVisible = true
+                        if (!hudVisible) {
+                            triggerSideSeekPill(step)
+                        }
                         true
                     }
                     KeyEvent.KEYCODE_MEDIA_PLAY -> {
@@ -1554,18 +1609,25 @@ fun TvPlayerScreen(
                     }
                     KeyEvent.KEYCODE_MEDIA_PAUSE -> {
                         if (hasError) return@onPreviewKeyEvent true
-                        flushDebouncedSeek(); player.pause(); hudVisible = true; true
+                        flushDebouncedSeek(); player.pause(); sideSeekVisible = false; sideSeekDeltaMs = 0L; hudVisible = true; true
                     }
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_SPACE -> {
                         if (hasError) return@onPreviewKeyEvent true
                         if (ev.nativeKeyEvent.repeatCount > 0) return@onPreviewKeyEvent true
                         togglePlayPause()
+                        sideSeekVisible = false
+                        sideSeekDeltaMs = 0L
                         hudVisible = true
                         true
                     }
                     KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_INFO -> {
                         if (!hasError) {
-                            hudVisible = !hudVisible
+                            val next = !hudVisible
+                            if (next) {
+                                sideSeekVisible = false
+                                sideSeekDeltaMs = 0L
+                            }
+                            hudVisible = next
                             true
                         } else false
                     }
@@ -1575,6 +1637,8 @@ fun TvPlayerScreen(
                         if (!hudVisible && !hasError) {
                             if (ev.nativeKeyEvent.repeatCount > 0) return@onPreviewKeyEvent true
                             togglePlayPause()
+                            sideSeekVisible = false
+                            sideSeekDeltaMs = 0L
                             hudVisible = true
                             true
                         } else false
@@ -1733,6 +1797,74 @@ fun TvPlayerScreen(
         }
 
         CompositionLocalProvider(LocalTPotPalette provides playerPalette) {
+            // Transient side seek pill shown when seeking while HUD is hidden
+            AnimatedVisibility(
+                visible = sideSeekVisible && !hudInteractive && !hasError && sideSeekDeltaMs < 0L,
+                enter = fadeIn(animationSpec = tween(100)),
+                exit = fadeOut(animationSpec = tween(180)),
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 48.dp),
+            ) {
+                val seconds = kotlin.math.abs(sideSeekDeltaMs / 1000L)
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color.Black.copy(alpha = 0.72f))
+                        .border(1.dp, playerPalette.accentBright.copy(alpha = 0.5f), RoundedCornerShape(999.dp))
+                        .padding(horizontal = 18.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FastRewind,
+                        contentDescription = null,
+                        tint = playerPalette.accentBright,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Text(
+                        text = "-${seconds}s",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+            }
+            AnimatedVisibility(
+                visible = sideSeekVisible && !hudInteractive && !hasError && sideSeekDeltaMs > 0L,
+                enter = fadeIn(animationSpec = tween(100)),
+                exit = fadeOut(animationSpec = tween(180)),
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 48.dp),
+            ) {
+                val seconds = kotlin.math.abs(sideSeekDeltaMs / 1000L)
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color.Black.copy(alpha = 0.72f))
+                        .border(1.dp, playerPalette.accentBright.copy(alpha = 0.5f), RoundedCornerShape(999.dp))
+                        .padding(horizontal = 18.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "+${seconds}s",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.FastForward,
+                        contentDescription = null,
+                        tint = playerPalette.accentBright,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+
             AnimatedVisibility(
                 visible = hudInteractive,
                 enter = fadeIn(animationSpec = tween(150)),
@@ -1754,7 +1886,7 @@ fun TvPlayerScreen(
                     )
                     .padding(28.dp),
             ) {
-                // Top Bar
+                // Top Bar (clean: Back + title on left, optional Next Episode on right)
                 Row(
                     modifier = Modifier.fillMaxWidth().align(Alignment.TopStart),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1781,7 +1913,7 @@ fun TvPlayerScreen(
                                 canFocus = hudInteractive
                                 up = backFocus
                                 left = backFocus
-                                right = vlcFocus
+                                right = if (hasNextEpisode) nextEpFocus else backFocus
                                 down = seekbarFocus
                             },
                         compact = true,
@@ -1795,52 +1927,34 @@ fun TvPlayerScreen(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    if (diagnosticsSummary.isNotBlank()) {
-                        Text(
-                            text = diagnosticsSummary,
-                            color = Color.White.copy(alpha = 0.68f),
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                    if (nextEpisodeLabel != null && onPlayNextEpisode != null) {
+                        TvSecondaryButton(
+                            label = nextEpisodeLabel,
+                            icon = Icons.Rounded.SkipNext,
+                            onClick = {
+                                hudInteractionTick++
+                                flushDebouncedSeek()
+                                saveProgressNow()
+                                onPlayNextEpisode()
+                            },
+                            modifier = Modifier
+                                .focusRequester(nextEpFocus)
+                                .onFocusChanged {
+                                    if (it.isFocused) {
+                                        lastFocusedHudTarget = nextEpFocus
+                                        hudInteractionTick++
+                                    }
+                                }
+                                .focusProperties {
+                                    canFocus = hudInteractive
+                                    up = nextEpFocus
+                                    left = backFocus
+                                    right = nextEpFocus
+                                    down = seekbarFocus
+                                },
+                            compact = true,
                         )
                     }
-                    if (activeVideoBadges.isNotEmpty()) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            activeVideoBadges.forEach { badge ->
-                                TrackQualityBadge(badge)
-                            }
-                        }
-                    }
-                    TvSecondaryButton(
-                        label = "Open in VLC",
-                        icon = Icons.AutoMirrored.Rounded.OpenInNew,
-                        onClick = {
-                            hudInteractionTick++
-                            saveProgressNow()
-                            val posMs = player.currentPosition.coerceAtLeast(0L)
-                            player.pause()
-                            onOpenExternalVlc(posMs)
-                        },
-                        modifier = Modifier
-                            .focusRequester(vlcFocus)
-                            .onFocusChanged {
-                                if (it.isFocused) {
-                                    lastFocusedHudTarget = vlcFocus
-                                    hudInteractionTick++
-                                }
-                            }
-                            .focusProperties {
-                                canFocus = hudInteractive
-                                up = vlcFocus
-                                left = backFocus
-                                right = vlcFocus
-                                down = seekbarFocus
-                            },
-                        compact = true,
-                    )
                 }
 
                 // Bottom YouTube-style Timeline Scrub Bar & Controls
@@ -1917,30 +2031,6 @@ fun TvPlayerScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        TvSecondaryButton(
-                            label = "-10s",
-                            icon = Icons.Rounded.FastRewind,
-                            onClick = {
-                                hudInteractionTick++
-                                queueDebouncedSeek(-10_000L)
-                            },
-                            modifier = Modifier
-                                .focusRequester(rewFocus)
-                                .onFocusChanged {
-                                    if (it.isFocused) {
-                                        lastFocusedHudTarget = rewFocus
-                                        hudInteractionTick++
-                                    }
-                                }
-                                .focusProperties {
-                                    canFocus = hudInteractive
-                                    up = seekbarFocus
-                                    down = rewFocus
-                                    left = rewFocus
-                                    right = playPauseFocus
-                                },
-                            compact = true,
-                        )
                         TvPrimaryButton(
                             label = if (playWhenReadyState) "Pause" else "Play",
                             icon = if (playWhenReadyState) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
@@ -1959,35 +2049,37 @@ fun TvPlayerScreen(
                                     canFocus = hudInteractive
                                     up = seekbarFocus
                                     down = playPauseFocus
-                                    left = rewFocus
-                                    right = fwdFocus
-                                },
-                        )
-                        TvSecondaryButton(
-                            label = "+10s",
-                            icon = Icons.Rounded.FastForward,
-                            onClick = {
-                                hudInteractionTick++
-                                queueDebouncedSeek(10_000L)
-                            },
-                            modifier = Modifier
-                                .focusRequester(fwdFocus)
-                                .onFocusChanged {
-                                    if (it.isFocused) {
-                                        lastFocusedHudTarget = fwdFocus
-                                        hudInteractionTick++
-                                    }
-                                }
-                                .focusProperties {
-                                    canFocus = hudInteractive
-                                    up = seekbarFocus
-                                    down = fwdFocus
                                     left = playPauseFocus
-                                    right = audioFocus
+                                    right = if (hasQualityButton) qualityFocus else audioFocus
                                 },
-                            compact = true,
                         )
                         Spacer(Modifier.weight(1f))
+                        if (hasQualityButton) {
+                            TvSecondaryButton(
+                                label = "Quality",
+                                onClick = {
+                                    hudInteractionTick++
+                                    pendingDialogReturnTarget = qualityFocus
+                                    showQuality = true
+                                },
+                                modifier = Modifier
+                                    .focusRequester(qualityFocus)
+                                    .onFocusChanged {
+                                        if (it.isFocused) {
+                                            lastFocusedHudTarget = qualityFocus
+                                            hudInteractionTick++
+                                        }
+                                    }
+                                    .focusProperties {
+                                        canFocus = hudInteractive
+                                        up = seekbarFocus
+                                        down = qualityFocus
+                                        left = playPauseFocus
+                                        right = audioFocus
+                                    },
+                                compact = true,
+                            )
+                        }
                         TvSecondaryButton(
                             label = "Audio",
                             icon = Icons.Rounded.Audiotrack,
@@ -2008,7 +2100,7 @@ fun TvPlayerScreen(
                                     canFocus = hudInteractive
                                     up = seekbarFocus
                                     down = audioFocus
-                                    left = fwdFocus
+                                    left = if (hasQualityButton) qualityFocus else playPauseFocus
                                     right = subtitlesFocus
                                 },
                             compact = true,
@@ -2059,36 +2151,35 @@ fun TvPlayerScreen(
                                     up = seekbarFocus
                                     down = speedFocus
                                     left = subtitlesFocus
-                                    right = if (hasQualityButton) qualityFocus else speedFocus
+                                    right = moreFocus
                                 },
                             compact = true,
                         )
-                        if (hasQualityButton) {
-                            TvSecondaryButton(
-                                label = "Quality",
-                                onClick = {
-                                    hudInteractionTick++
-                                    pendingDialogReturnTarget = qualityFocus
-                                    showQuality = true
-                                },
-                                modifier = Modifier
-                                    .focusRequester(qualityFocus)
-                                    .onFocusChanged {
-                                        if (it.isFocused) {
-                                            lastFocusedHudTarget = qualityFocus
-                                            hudInteractionTick++
-                                        }
+                        TvSecondaryButton(
+                            label = "",
+                            icon = Icons.Rounded.MoreHoriz,
+                            onClick = {
+                                hudInteractionTick++
+                                pendingDialogReturnTarget = moreFocus
+                                showDetailsDialog = true
+                            },
+                            modifier = Modifier
+                                .focusRequester(moreFocus)
+                                .onFocusChanged {
+                                    if (it.isFocused) {
+                                        lastFocusedHudTarget = moreFocus
+                                        hudInteractionTick++
                                     }
-                                    .focusProperties {
-                                        canFocus = hudInteractive
-                                        up = seekbarFocus
-                                        down = qualityFocus
-                                        left = speedFocus
-                                        right = qualityFocus
-                                    },
-                                compact = true,
-                            )
-                        }
+                                }
+                                .focusProperties {
+                                    canFocus = hudInteractive
+                                    up = seekbarFocus
+                                    down = moreFocus
+                                    left = speedFocus
+                                    right = moreFocus
+                                },
+                            compact = true,
+                        )
                     }
                 }
             }
@@ -2196,7 +2287,148 @@ fun TvPlayerScreen(
                 onDismiss = { hudInteractionTick++; showSubtitleDialog = false },
             )
         }
+        if (showDetailsDialog) {
+            TvSidePanel("Details", { hudInteractionTick++; showDetailsDialog = false }) { first ->
+                DetailRow("Title", request.title)
+                if (request.fileSize > 0L) {
+                    DetailRow("File size", formatFileSizeBytes(request.fileSize))
+                }
+                if (!request.mimeType.isNullOrBlank()) {
+                    DetailRow("Container", request.mimeType)
+                }
+                if (diagnosticsSummary.isNotBlank()) {
+                    DetailRow("Summary", diagnosticsSummary)
+                }
+                if (activeVideoBadges.isNotEmpty()) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        activeVideoBadges.forEach { badge ->
+                            TrackQualityBadge(badge)
+                        }
+                    }
+                }
+                val selectedVideoFmt = videoTracks.firstOrNull { it.selected }?.let { opt ->
+                    opt.group.getTrackFormat(opt.trackIndex)
+                }
+                if (selectedVideoFmt != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(playerPalette.borderSubtle.copy(alpha = 0.5f)),
+                    )
+                    Text(
+                        text = "Video",
+                        color = playerPalette.textSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    val vCodec = selectedVideoFmt.codecs?.takeIf { it.isNotBlank() }
+                        ?: selectedVideoFmt.sampleMimeType
+                        ?: "Unknown"
+                    DetailRow("Codec", vCodec)
+                    if (selectedVideoFmt.width > 0 && selectedVideoFmt.height > 0) {
+                        val fpsText = if (selectedVideoFmt.frameRate > 0f) {
+                            String.format(Locale.US, " · %.2f fps", selectedVideoFmt.frameRate)
+                        } else {
+                            ""
+                        }
+                        DetailRow("Resolution", "${selectedVideoFmt.width}×${selectedVideoFmt.height}$fpsText")
+                    }
+                    playbackCapabilities.activeSelection.videoDecoderName?.let { dec ->
+                        DetailRow("Decoder", dec)
+                    }
+                }
+                val selectedAudioFmt = audioTracks.firstOrNull { it.selected }?.let { opt ->
+                    opt.group.getTrackFormat(opt.trackIndex)
+                }
+                if (selectedAudioFmt != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(playerPalette.borderSubtle.copy(alpha = 0.5f)),
+                    )
+                    Text(
+                        text = "Audio",
+                        color = playerPalette.textSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    val aCodec = selectedAudioFmt.codecs?.takeIf { it.isNotBlank() }
+                        ?: selectedAudioFmt.sampleMimeType
+                        ?: "Unknown"
+                    DetailRow("Codec", aCodec)
+                    if (selectedAudioFmt.channelCount > 0) {
+                        DetailRow("Channels", "${selectedAudioFmt.channelCount}ch")
+                    }
+                    if (selectedAudioFmt.sampleRate > 0) {
+                        DetailRow("Sample rate", "${selectedAudioFmt.sampleRate} Hz")
+                    }
+                    playbackCapabilities.activeSelection.audioDecoderName?.let { dec ->
+                        DetailRow("Decoder", dec)
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(playerPalette.borderSubtle.copy(alpha = 0.5f)),
+                )
+                TvActionButton(
+                    label = "Open in VLC",
+                    onClick = {
+                        hudInteractionTick++
+                        showDetailsDialog = false
+                        saveProgressNow()
+                        val posMs = player.currentPosition.coerceAtLeast(0L)
+                        player.pause()
+                        onOpenExternalVlc(posMs)
+                    },
+                    modifier = first,
+                )
+            }
         }
+        }
+    }
+}
+
+@Composable
+private fun DetailRow(label: String, value: String) {
+    val p = LocalTPotPalette.current
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = label,
+            color = p.textMuted,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+        )
+        Text(
+            text = value,
+            color = p.textPrimary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Normal,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+private fun formatFileSizeBytes(bytes: Long): String {
+    if (bytes <= 0L) return "Unknown"
+    val kb = bytes / 1024.0
+    val mb = kb / 1024.0
+    val gb = mb / 1024.0
+    return when {
+        gb >= 1.0 -> String.format(Locale.US, "%.2f GB", gb)
+        mb >= 1.0 -> String.format(Locale.US, "%.1f MB", mb)
+        kb >= 1.0 -> String.format(Locale.US, "%.0f KB", kb)
+        else -> "$bytes B"
     }
 }
 

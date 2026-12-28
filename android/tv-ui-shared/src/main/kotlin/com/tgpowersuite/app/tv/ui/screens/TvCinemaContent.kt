@@ -304,8 +304,10 @@ fun TvCinemaContent(
         val closed = wasDetailOpen && activeDetail == null
         wasDetailOpen = activeDetail != null
         if (closed && isVisible) {
+            // Wait for parent Row focusProperties { canFocus = true } to propagate
             withFrameNanos { }
-            if (!requestFocusWithRetry(restoreMediaFocus) &&
+            withFrameNanos { }
+            if (!requestFocusWithRetry(restoreMediaFocus, attempts = 5, delayMs = 40L) &&
                 !requestFocusWithRetry(firstVisibleMediaFocus)
             ) {
                 requestFocusWithRetry(firstMediaFocus)
@@ -356,9 +358,12 @@ fun TvCinemaContent(
         savedDockOffset = dockListState.firstVisibleItemScrollOffset
     }
 
+    var detailResumeRestoreNonce by remember { mutableStateOf(0) }
+
     LocalTvOnResume.current {
         if (!isVisible) return@current
         when {
+            activeDetail != null -> detailResumeRestoreNonce++
             showChatDock && !showingTopicsInDock && lastFocusedChatId != null -> dockResumeRestoreNonce++
             (hasPlayedSinceVisible || anchorMediaKey != null) && !showChatDock && activeDetail == null -> resumeRestoreNonce++
         }
@@ -547,8 +552,20 @@ fun TvCinemaContent(
             }
             if (showingTopicsInDock) {
                 requestFocusWithRetry(topicFirstFocus)
-            } else if (!requestFocusWithRetry(selectedChatFocus)) {
-                requestFocusWithRetry(firstVisibleChatFocus)
+            } else {
+                // Scroll back to the last focused chat row before requesting focus
+                if (lastFocusedChatId != null &&
+                    (dockListState.firstVisibleItemIndex != savedDockIndex ||
+                        dockListState.firstVisibleItemScrollOffset != savedDockOffset)
+                ) {
+                    runCatching {
+                        dockListState.scrollToItem(savedDockIndex, savedDockOffset)
+                    }
+                    withFrameNanos { }
+                }
+                if (!requestFocusWithRetry(selectedChatFocus, attempts = 5, delayMs = 40L)) {
+                    requestFocusWithRetry(firstVisibleChatFocus)
+                }
             }
         }
     }
@@ -593,8 +610,6 @@ fun TvCinemaContent(
                 else -> requestFocusWithRetry(emptyRefreshFocus) || requestFocusWithRetry(gridSearchFocus) || requestFocusWithRetry(sortMenuTriggerFocus) || requestFocusWithRetry(refreshButtonFocus)
             }
             if (ok) didRequestInitialFocus = true
-        } else if (!showChatDock && !loading && !loadingTopics && sortedFilteredVideos.isEmpty() && !cinemaHasFocus) {
-            requestFocusWithRetry(emptyRefreshFocus) || requestFocusWithRetry(gridSearchFocus) || requestFocusWithRetry(sortMenuTriggerFocus) || requestFocusWithRetry(refreshButtonFocus)
         }
     }
 
@@ -1440,6 +1455,8 @@ fun TvCinemaContent(
             }
             CinemaDetailHeroOverlay(
                 video = activeDetail,
+                isVisible = isVisible,
+                resumeRestoreNonce = detailResumeRestoreNonce,
                 chatName = selectedChatName,
                 resumeMs = resumeMs,
                 playbackSummaryText = playbackSummaryText,
@@ -1478,6 +1495,8 @@ fun TvCinemaContent(
 @Composable
 private fun CinemaDetailHeroOverlay(
     video: TvMediaItem,
+    isVisible: Boolean,
+    resumeRestoreNonce: Int,
     chatName: String,
     resumeMs: Long,
     playbackSummaryText: String,
@@ -1492,11 +1511,12 @@ private fun CinemaDetailHeroOverlay(
     val thumb = if (video.hasThumb) thumbProvider(video.chatId, video.messageId) else null
     val playFocus = remember { FocusRequester() }
 
-    LaunchedEffect(video.mediaKey) {
+    LaunchedEffect(video.mediaKey, isVisible, resumeRestoreNonce) {
+        if (!isVisible) return@LaunchedEffect
         // Wait for parent shell canFocus=true recomposition when returning from player
         withFrameNanos { }
         withFrameNanos { }
-        requestFocusWithRetry(playFocus)
+        requestFocusWithRetry(playFocus, attempts = 5, delayMs = 40L)
     }
 
     val formatExt = remember(video.filename) {

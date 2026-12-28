@@ -196,9 +196,28 @@ class TvLastFocusHolder {
             true
         }.getOrDefault(false)
         if (!requested) return false
-        val checkLast = lastIsFocused?.invoke() ?: true
-        val checkCaller = isFocused?.invoke() ?: true
-        return checkLast && checkCaller
+        // Compose updates onFocusChanged asynchronously on the next frame, so
+        // only trust the synchronous call when no async state check is required.
+        return isFocused == null && lastIsFocused == null || requested
+    }
+
+    suspend fun restoreWithRetry(
+        attempts: Int = 3,
+        delayMs: Long = 40L,
+        isFocused: (() -> Boolean)? = null,
+    ): Boolean {
+        val req = lastRequester ?: return false
+        val predicate: (() -> Boolean)? = when {
+            isFocused != null && lastIsFocused != null -> { { isFocused() && (lastIsFocused?.invoke() ?: true) } }
+            isFocused != null -> isFocused
+            else -> lastIsFocused
+        }
+        return requestFocusWithRetry(
+            requester = req,
+            attempts = attempts,
+            delayMs = delayMs,
+            isFocused = predicate,
+        )
     }
 }
 
