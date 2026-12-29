@@ -1302,6 +1302,7 @@ impl StreamEngine {
     pub async fn prewarm_header_and_tail(
         &self,
         client: &Client,
+        pool_handle: Option<SenderPoolHandle>,
         tenant_id: &str,
         dc_id: i32,
         doc_id: i64,
@@ -1316,14 +1317,16 @@ impl StreamEngine {
         }
         let chunk_size = 512 * 1024;
         let c1 = client.clone();
+        let h1 = pool_handle.clone();
         let ref1 = file_reference.clone();
         let t1 = tenant_id.to_string();
         let s = self.clone_ref();
 
         tokio::spawn(async move {
             let _ = s
-                .fetch_chunk(
+                .fetch_chunk_with_handle(
                     &c1,
+                    h1.as_ref(),
                     &t1,
                     dc_id,
                     doc_id,
@@ -1341,14 +1344,16 @@ impl StreamEngine {
             let raw_tail = (file_size - chunk_size as i64).max(0);
             let tail_offset = raw_tail - (raw_tail % 4096);
             let c2 = client.clone();
+            let h2 = pool_handle;
             let ref2 = file_reference;
             let t2 = tenant_id.to_string();
             let s2 = self.clone_ref();
 
             tokio::spawn(async move {
                 let _ = s2
-                    .fetch_chunk(
+                    .fetch_chunk_with_handle(
                         &c2,
+                        h2.as_ref(),
                         &t2,
                         dc_id,
                         doc_id,

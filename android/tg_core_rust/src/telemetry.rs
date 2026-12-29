@@ -782,8 +782,16 @@ pub struct TelemetryMetrics {
     pub network: NetworkEstimatorSnapshot,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ActiveStreamInfo {
+    pub chat_id: String,
+    pub message_id: i32,
+}
+
 pub struct ActiveStreamGuard {
     active_streams: Arc<AtomicUsize>,
+    entry_id: Option<u64>,
+    active_stream_entries: Arc<Mutex<Vec<(u64, ActiveStreamInfo)>>>,
 }
 
 impl Drop for ActiveStreamGuard {
@@ -791,6 +799,15 @@ impl Drop for ActiveStreamGuard {
         let prev = self.active_streams.load(Ordering::Relaxed);
         if prev > 0 {
             let _ = self.active_streams.fetch_sub(1, Ordering::Relaxed);
+        }
+        if let Some(id) = self.entry_id {
+            let mut guard = self
+                .active_stream_entries
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(pos) = guard.iter().position(|(eid, _)| *eid == id) {
+                guard.remove(pos);
+            }
         }
     }
 }
@@ -825,6 +842,8 @@ pub struct TelemetryStore {
     singleflight_hits: AtomicU64,
     cache_misses: AtomicU64,
     active_streams: Arc<AtomicUsize>,
+    next_stream_id: AtomicU64,
+    active_stream_entries: Arc<Mutex<Vec<(u64, ActiveStreamInfo)>>>,
     inner: Mutex<MutableTelemetry>,
 }
 
@@ -1399,6 +1418,8 @@ impl TelemetryStore {
             singleflight_hits: AtomicU64::new(0),
             cache_misses: AtomicU64::new(0),
             active_streams: Arc::new(AtomicUsize::new(0)),
+            next_stream_id: AtomicU64::new(1),
+            active_stream_entries: Arc::new(Mutex::new(Vec::new())),
             inner: Mutex::new(MutableTelemetry::default()),
         }
     }
@@ -1407,7 +1428,47 @@ impl TelemetryStore {
         self.active_streams.fetch_add(1, Ordering::Relaxed);
         ActiveStreamGuard {
             active_streams: Arc::clone(&self.active_streams),
+            entry_id: None,
+            active_stream_entries: Arc::clone(&self.active_stream_entries),
         }
+    }
+
+    pub fn track_active_stream_entry(&self, chat_id: i64, message_id: i32) -> ActiveStreamGuard {
+        let id = self.next_stream_id.fetch_add(1, Ordering::Relaxed);
+        self.active_streams.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut guard = self
+                .active_stream_entries
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.push((
+                id,
+                ActiveStreamInfo {
+                    chat_id: chat_id.to_string(),
+                    message_id,
+                },
+            ));
+        }
+        ActiveStreamGuard {
+            active_streams: Arc::clone(&self.active_streams),
+            entry_id: Some(id),
+            active_stream_entries: Arc::clone(&self.active_stream_entries),
+        }
+    }
+
+    /// Returns deduplicated currently-active streaming `(chat_id, message_id)` entries.
+    pub fn active_streams_list(&self) -> Vec<ActiveStreamInfo> {
+        let guard = self
+            .active_stream_entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut out = Vec::with_capacity(guard.len());
+        for (_, info) in guard.iter() {
+            if !out.contains(info) {
+                out.push(info.clone());
+            }
+        }
+        out
     }
 
     pub fn record_ram_hit(&self) {
@@ -1833,6 +1894,7 @@ mod tests {
 
         let snap = store.snapshot();
         assert_eq!(snap.active_streams, 0);
+        assert!(store.active_streams_list().is_empty());
         assert_eq!(snap.chunks_served, 2);
         assert_eq!(snap.bytes_delivered, 1_048_576);
         assert_eq!(snap.avg_latency_ms, 1200.0);

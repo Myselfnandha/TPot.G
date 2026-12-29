@@ -720,6 +720,56 @@ class RustBridge:
             logger.debug(f"register_tenant_client notice: {e}")
             return False
 
+    def _get_prewarm_dcs(self) -> tuple[int, ...]:
+        raw = os.getenv("TPOTG_PREWARM_DCS", "").strip()
+        if not raw:
+            return (4,)
+        dcs: list[int] = []
+        for part in raw.split(","):
+            part = part.strip()
+            if not part:
+                continue
+            try:
+                dc = int(part)
+                if 1 <= dc <= 5 and dc not in dcs:
+                    dcs.append(dc)
+            except ValueError:
+                continue
+        return tuple(dcs)
+
+    def _schedule_dc_prewarm(self, account_idx: int = 0, tenant_id: Optional[str] = None) -> None:
+        if os.getenv("TG_TEST_MODE", "").strip() == "1":
+            return
+        dcs = self._get_prewarm_dcs()
+        if not dcs:
+            return
+
+        async def _prewarm_all() -> None:
+            for dc_id in dcs:
+                if self.is_dc_authed(tenant_id, account_idx, dc_id):
+                    continue
+                try:
+                    await self.ensure_dc_authed(
+                        dc_id=dc_id,
+                        account_idx=account_idx,
+                        tenant_id=tenant_id,
+                        timeout=30.0,
+                    )
+                except Exception as e:
+                    logger.debug(
+                        f"Pre-warm DC {dc_id} auth notice (acc={account_idx}, tenant={tenant_id or 'default'}): {e}"
+                    )
+
+        try:
+            task = asyncio.create_task(_prewarm_all())
+            task.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
+            if not hasattr(self, "_prewarm_tasks"):
+                self._prewarm_tasks: set[asyncio.Task] = set()
+            self._prewarm_tasks.add(task)
+            task.add_done_callback(self._prewarm_tasks.discard)
+        except RuntimeError:
+            pass
+
     async def ensure_sessions_registered(self) -> bool:
         if getattr(self, "_registering_sessions", False):
             return False
@@ -747,6 +797,7 @@ class RustBridge:
                 reg_any = reg_any or ok1
                 if ok1:
                     logger.info("Successfully registered primary Telegram session with Rust core")
+                    self._schedule_dc_prewarm(account_idx=0)
 
             s2 = (
                 os.getenv("TG_SESSION_STRING_2", "").strip()
@@ -769,6 +820,7 @@ class RustBridge:
                 reg_any = reg_any or ok2
                 if ok2:
                     logger.info("Successfully registered secondary Telegram session with Rust core")
+                    self._schedule_dc_prewarm(account_idx=1)
 
             try:
                 from app.telegram_client import TelegramClientManager

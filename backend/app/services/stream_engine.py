@@ -227,6 +227,34 @@ class StreamEngine:
         if cancelled:
             logger.info(f"StreamEngine: cancelled {cancelled} stalled wire tasks on network restore")
 
+    def get_active_streams(self) -> List[Dict[str, Any]]:
+        """Return deduplicated list of currently active streams from in-memory tracking maps."""
+        seen: Set[Tuple[str, int]] = set()
+        streams: List[Dict[str, Any]] = []
+        keys = set(self._active_stream_wire_tasks.keys()) | set(self._active_stop_events.keys())
+        for mk in keys:
+            if not isinstance(mk, tuple) or len(mk) < 2:
+                continue
+            tasks = self._active_stream_wire_tasks.get(mk)
+            stops = self._active_stop_events.get(mk)
+            has_live_task = bool(tasks and any(not t.done() for t in list(tasks)))
+            has_active_stop = bool(stops and any(not ev.is_set() for ev in list(stops)))
+            if not (has_live_task or has_active_stop):
+                continue
+            raw_cid = str(mk[-2]).strip()
+            try:
+                mid = int(mk[-1])
+            except (TypeError, ValueError):
+                continue
+            if not raw_cid or mid <= 0:
+                continue
+            pair = (raw_cid, mid)
+            if pair in seen:
+                continue
+            seen.add(pair)
+            streams.append({"chat_id": raw_cid, "message_id": mid})
+        return streams
+
     def _get_cached_dc_id(self, media_key: Tuple[Any, ...], doc_id: Optional[int] = None) -> Optional[int]:
         now_mono = time.monotonic()
         for key in (media_key, ("doc", int(doc_id)) if doc_id else None):

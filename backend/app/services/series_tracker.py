@@ -23,7 +23,7 @@ import urllib.parse
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union
 
 import aiosqlite
 from telethon import events, errors, utils
@@ -643,6 +643,15 @@ class SeriesTrackerService:
             for col_name, col_def in (
                 ("fetched_season", "INTEGER NOT NULL DEFAULT 0"),
                 ("fetched_episode", "INTEGER NOT NULL DEFAULT 0"),
+                ("ended_seasons_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("poster_url", "TEXT DEFAULT NULL"),
+                ("overview", "TEXT DEFAULT NULL"),
+                ("web_status", "TEXT DEFAULT NULL"),
+                ("web_seasons", "INTEGER DEFAULT NULL"),
+                ("web_latest_season", "INTEGER DEFAULT NULL"),
+                ("web_latest_episode", "INTEGER DEFAULT NULL"),
+                ("language", "TEXT DEFAULT NULL"),
+                ("genres_json", "TEXT NOT NULL DEFAULT '[]'"),
             ):
                 try:
                     conn.execute(f"ALTER TABLE tracked_series ADD COLUMN {col_name} {col_def};")
@@ -703,12 +712,17 @@ class SeriesTrackerService:
             conn.commit()
 
     def _row_to_rule(self, row: sqlite3.Row) -> Dict[str, Any]:
+        keys = row.keys()
         last_s = int(row["last_season"] or 0)
         last_e = int(row["last_episode"] or 0)
-        fetched_s = int(row["fetched_season"] or 0) if "fetched_season" in row.keys() else last_s
-        fetched_e = int(row["fetched_episode"] or 0) if "fetched_episode" in row.keys() else last_e
+        fetched_s = int(row["fetched_season"] or 0) if "fetched_season" in keys else last_s
+        fetched_e = int(row["fetched_episode"] or 0) if "fetched_episode" in keys else last_e
         if (last_s, last_e) > (fetched_s, fetched_e):
             fetched_s, fetched_e = last_s, last_e
+        raw_ended = json.loads(row["ended_seasons_json"] or "[]") if "ended_seasons_json" in keys else []
+        ended_seasons = sorted({int(s) for s in raw_ended if isinstance(s, (int, str)) and str(s).isdigit() and int(s) > 0})
+        raw_genres = json.loads(row["genres_json"] or "[]") if "genres_json" in keys else []
+        genres = [str(g).strip() for g in raw_genres if str(g).strip()]
         return {
             "id": row["id"],
             "user_id": row["user_id"],
@@ -719,6 +733,15 @@ class SeriesTrackerService:
             "last_episode": last_e,
             "fetched_season": fetched_s,
             "fetched_episode": fetched_e,
+            "ended_seasons": ended_seasons,
+            "poster_url": row["poster_url"] if "poster_url" in keys else None,
+            "overview": row["overview"] if "overview" in keys else None,
+            "web_status": row["web_status"] if "web_status" in keys else None,
+            "web_seasons": int(row["web_seasons"]) if ("web_seasons" in keys and row["web_seasons"] is not None) else None,
+            "web_latest_season": int(row["web_latest_season"]) if ("web_latest_season" in keys and row["web_latest_season"] is not None) else None,
+            "web_latest_episode": int(row["web_latest_episode"]) if ("web_latest_episode" in keys and row["web_latest_episode"] is not None) else None,
+            "language": row["language"] if "language" in keys else None,
+            "genres": genres,
             "min_quality": int(row["min_quality"] or 0),
             "preferred_quality": int(row["preferred_quality"] or 0),
             "quality_wait_secs": int(row["quality_wait_secs"] if row["quality_wait_secs"] is not None else 25),
@@ -808,27 +831,29 @@ class SeriesTrackerService:
         user_id: str = "default",
         rule_id: Optional[str] = None,
         limit: int = 80,
+        status_mode: str = "all",
     ) -> List[Dict[str, Any]]:
+        clauses = ["user_id = ?"]
+        params: List[Any] = [user_id]
+        if rule_id:
+            clauses.append("rule_id = ?")
+            params.append(rule_id)
+        if status_mode == "active":
+            clauses.append("status != 'watched'")
+        elif status_mode == "watched":
+            clauses.append("status = 'watched'")
+        where_sql = " AND ".join(clauses)
+        params.append(limit)
         async with aiosqlite.connect(str(self.db_path), timeout=10.0) as db:
             db.row_factory = sqlite3.Row
-            if rule_id:
-                cur = await db.execute(
-                    """
-                    SELECT * FROM tracked_episode_releases
-                    WHERE user_id = ? AND rule_id = ?
-                    ORDER BY updated_at DESC LIMIT ?;
-                    """,
-                    (user_id, rule_id, limit),
-                )
-            else:
-                cur = await db.execute(
-                    """
-                    SELECT * FROM tracked_episode_releases
-                    WHERE user_id = ?
-                    ORDER BY updated_at DESC LIMIT ?;
-                    """,
-                    (user_id, limit),
-                )
+            cur = await db.execute(
+                f"""
+                SELECT * FROM tracked_episode_releases
+                WHERE {where_sql}
+                ORDER BY updated_at DESC LIMIT ?;
+                """,
+                tuple(params),
+            )
             rows = await cur.fetchall()
             return [self._row_to_detection(r) for r in rows]
 
@@ -891,6 +916,15 @@ class SeriesTrackerService:
         auto_download: bool = False,
         auto_save_me: bool = True,
         enabled: bool = True,
+        ended_seasons: Optional[List[int]] = None,
+        poster_url: Optional[str] = None,
+        overview: Optional[str] = None,
+        web_status: Optional[str] = None,
+        web_seasons: Optional[int] = None,
+        web_latest_season: Optional[int] = None,
+        web_latest_episode: Optional[int] = None,
+        language: Optional[str] = None,
+        genres: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         cleaned_title = clean_show_title(title) or title.strip()
         norm_key = normalize_show_key(cleaned_title)
@@ -900,6 +934,16 @@ class SeriesTrackerService:
         now = time.time()
         clean_aliases = [a.strip() for a in (aliases or []) if a and a.strip()]
         clean_channels = [str(c).strip() for c in (source_channels or []) if str(c).strip()]
+        clean_ended_json = (
+            json.dumps(sorted({int(s) for s in ended_seasons if int(s) > 0}))
+            if ended_seasons is not None
+            else None
+        )
+        clean_genres_json = (
+            json.dumps([str(g).strip() for g in genres if str(g).strip()])
+            if genres is not None
+            else None
+        )
         target_s = max(0, int(last_season))
         target_e = max(0, int(last_episode))
 
@@ -918,7 +962,16 @@ class SeriesTrackerService:
                     SET title = ?, aliases_json = ?, last_season = ?, last_episode = ?,
                         min_quality = ?, preferred_quality = ?, quality_wait_secs = ?,
                         source_channels_json = ?, auto_notify = ?, auto_download = ?,
-                        auto_save_me = ?, enabled = ?, updated_at = ?
+                        auto_save_me = ?, enabled = ?, updated_at = ?,
+                        ended_seasons_json = COALESCE(?, ended_seasons_json),
+                        poster_url = COALESCE(?, poster_url),
+                        overview = COALESCE(?, overview),
+                        web_status = COALESCE(?, web_status),
+                        web_seasons = COALESCE(?, web_seasons),
+                        web_latest_season = COALESCE(?, web_latest_season),
+                        web_latest_episode = COALESCE(?, web_latest_episode),
+                        language = COALESCE(?, language),
+                        genres_json = COALESCE(?, genres_json)
                     WHERE id = ? AND user_id = ?;
                     """,
                     (
@@ -935,6 +988,15 @@ class SeriesTrackerService:
                         int(bool(auto_save_me)),
                         int(bool(enabled)),
                         now,
+                        clean_ended_json,
+                        poster_url,
+                        overview,
+                        web_status,
+                        web_seasons,
+                        web_latest_season,
+                        web_latest_episode,
+                        language,
+                        clean_genres_json,
                         rule_id,
                         user_id,
                     ),
@@ -949,8 +1011,10 @@ class SeriesTrackerService:
                         last_season, last_episode, fetched_season, fetched_episode,
                         min_quality, preferred_quality, quality_wait_secs,
                         source_channels_json, auto_notify, auto_download,
-                        auto_save_me, enabled, last_scanned_at, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?);
+                        auto_save_me, enabled, last_scanned_at, created_at, updated_at,
+                        ended_seasons_json, poster_url, overview, web_status,
+                        web_seasons, web_latest_season, web_latest_episode, language, genres_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """,
                     (
                         rule_id,
@@ -972,6 +1036,15 @@ class SeriesTrackerService:
                         int(bool(enabled)),
                         now,
                         now,
+                        clean_ended_json or "[]",
+                        poster_url,
+                        overview,
+                        web_status,
+                        web_seasons,
+                        web_latest_season,
+                        web_latest_episode,
+                        language,
+                        clean_genres_json or "[]",
                     ),
                 )
 
@@ -1021,6 +1094,8 @@ class SeriesTrackerService:
         norm_k: Optional[str] = None
         aliases_json: Optional[str] = None
         source_channels_json: Optional[str] = None
+        ended_seasons_json: Optional[str] = None
+        genres_json: Optional[str] = None
 
         if "title" in patch and patch["title"]:
             c_title = clean_show_title(str(patch["title"])) or str(patch["title"]).strip()
@@ -1034,6 +1109,14 @@ class SeriesTrackerService:
         if "source_channels" in patch and patch["source_channels"] is not None:
             source_channels_json = json.dumps([str(c).strip() for c in patch["source_channels"] if str(c).strip()])
 
+        if "ended_seasons" in patch and patch["ended_seasons"] is not None:
+            ended_seasons_json = json.dumps(
+                sorted({int(s) for s in patch["ended_seasons"] if int(s) > 0})
+            )
+
+        if "genres" in patch and patch["genres"] is not None:
+            genres_json = json.dumps([str(g).strip() for g in patch["genres"] if str(g).strip()])
+
         scalar_vals: Dict[str, Any] = {}
         cutoff_changed = False
         for col, coerce in allowed_scalars.items():
@@ -1041,6 +1124,14 @@ class SeriesTrackerService:
                 scalar_vals[col] = coerce(patch[col])
                 if col in ("last_season", "last_episode"):
                     cutoff_changed = True
+
+        poster_url = patch.get("poster_url") if "poster_url" in patch else None
+        overview = patch.get("overview") if "overview" in patch else None
+        web_status = patch.get("web_status") if "web_status" in patch else None
+        web_seasons = int(patch["web_seasons"]) if ("web_seasons" in patch and patch["web_seasons"] is not None) else None
+        web_latest_season = int(patch["web_latest_season"]) if ("web_latest_season" in patch and patch["web_latest_season"] is not None) else None
+        web_latest_episode = int(patch["web_latest_episode"]) if ("web_latest_episode" in patch and patch["web_latest_episode"] is not None) else None
+        language = patch.get("language") if "language" in patch else None
 
         async with aiosqlite.connect(str(self.db_path), timeout=10.0) as db:
             db.row_factory = sqlite3.Row
@@ -1052,6 +1143,15 @@ class SeriesTrackerService:
                     normalized_title = COALESCE(?, normalized_title),
                     aliases_json = COALESCE(?, aliases_json),
                     source_channels_json = COALESCE(?, source_channels_json),
+                    ended_seasons_json = COALESCE(?, ended_seasons_json),
+                    genres_json = COALESCE(?, genres_json),
+                    poster_url = COALESCE(?, poster_url),
+                    overview = COALESCE(?, overview),
+                    web_status = COALESCE(?, web_status),
+                    web_seasons = COALESCE(?, web_seasons),
+                    web_latest_season = COALESCE(?, web_latest_season),
+                    web_latest_episode = COALESCE(?, web_latest_episode),
+                    language = COALESCE(?, language),
                     last_season = COALESCE(?, last_season),
                     last_episode = COALESCE(?, last_episode),
                     min_quality = COALESCE(?, min_quality),
@@ -1069,6 +1169,15 @@ class SeriesTrackerService:
                     norm_k,
                     aliases_json,
                     source_channels_json,
+                    ended_seasons_json,
+                    genres_json,
+                    poster_url,
+                    overview,
+                    web_status,
+                    web_seasons,
+                    web_latest_season,
+                    web_latest_episode,
+                    language,
                     scalar_vals.get("last_season"),
                     scalar_vals.get("last_episode"),
                     scalar_vals.get("min_quality"),
@@ -1169,7 +1278,16 @@ class SeriesTrackerService:
                 (now, detection_id),
             )
 
-            if det_end > det_start > 0:
+            if det_start == 0 and det_end == 0:
+                await db.execute(
+                    """
+                    UPDATE tracked_episode_releases
+                    SET status = 'watched', updated_at = ?
+                    WHERE rule_id = ? AND user_id = ? AND season = ? AND status != 'watched';
+                    """,
+                    (now, rule_id, user_id, det_season),
+                )
+            elif det_end > det_start > 0:
                 await db.execute(
                     """
                     UPDATE tracked_episode_releases
@@ -1191,7 +1309,19 @@ class SeriesTrackerService:
             new_last_e = prev_last_e
             if r_row:
                 curr_pos = (new_last_s, new_last_e)
-                new_pos = (det_season, det_end)
+                if det_start == 0 and det_end == 0:
+                    max_ep_cur = await db.execute(
+                        """
+                        SELECT MAX(episode_end) AS max_ep FROM tracked_episode_releases
+                        WHERE rule_id = ? AND user_id = ? AND season = ? AND episode_end > 0;
+                        """,
+                        (rule_id, user_id, det_season),
+                    )
+                    max_ep_row = await max_ep_cur.fetchone()
+                    max_season_ep = int(max_ep_row["max_ep"] or 0) if max_ep_row else 0
+                    new_pos = (det_season, max_season_ep)
+                else:
+                    new_pos = (det_season, det_end)
                 if new_pos > curr_pos:
                     new_last_s, new_last_e = new_pos
                 curr_fetched = (
@@ -1614,6 +1744,94 @@ class SeriesTrackerService:
             await self._emit_state_update("series_tracker:rules_updated", {"rule_id": rule_id}, user_id)
         return count
 
+    async def end_season(self, rule_id: str, season: int, user_id: str = "default") -> Optional[Dict[str, Any]]:
+        """Mark a specific season as ended so future episodes in that season are skipped."""
+        season_num = max(1, int(season))
+        rule = await self.get_rule(rule_id=rule_id, user_id=user_id)
+        if rule is None:
+            return None
+        ended = sorted(set(rule.get("ended_seasons") or []) | {season_num})
+        return await self.update_rule(rule_id=rule_id, user_id=user_id, patch={"ended_seasons": ended})
+
+    async def reopen_season(self, rule_id: str, season: int, user_id: str = "default") -> Optional[Dict[str, Any]]:
+        """Remove a specific season from `ended_seasons` so new episodes can be tracked again."""
+        season_num = max(1, int(season))
+        rule = await self.get_rule(rule_id=rule_id, user_id=user_id)
+        if rule is None:
+            return None
+        ended = sorted(s for s in (rule.get("ended_seasons") or []) if int(s) != season_num)
+        return await self.update_rule(rule_id=rule_id, user_id=user_id, patch={"ended_seasons": ended})
+
+    async def mark_season_watched(
+        self,
+        rule_id: str,
+        season: int,
+        user_id: str = "default",
+    ) -> Optional[Tuple[int, Dict[str, Any]]]:
+        """Mark all active detections in a specific season watched and advance cutoff past them."""
+        season_num = max(1, int(season))
+        now = time.time()
+        async with aiosqlite.connect(str(self.db_path), timeout=10.0) as db:
+            db.row_factory = sqlite3.Row
+            r_cur = await db.execute(
+                "SELECT * FROM tracked_series WHERE id = ? AND user_id = ? LIMIT 1;",
+                (rule_id, user_id),
+            )
+            r_row = await r_cur.fetchone()
+            if not r_row:
+                return None
+
+            cur = await db.execute(
+                """
+                SELECT MAX(episode_end) AS max_ep FROM tracked_episode_releases
+                WHERE rule_id = ? AND user_id = ? AND season = ? AND episode_end > 0;
+                """,
+                (rule_id, user_id, season_num),
+            )
+            max_row = await cur.fetchone()
+            max_ep = int(max_row["max_ep"] or 0) if max_row else 0
+
+            upd = await db.execute(
+                """
+                UPDATE tracked_episode_releases
+                SET status = 'watched', updated_at = ?
+                WHERE rule_id = ? AND user_id = ? AND season = ? AND status != 'watched';
+                """,
+                (now, rule_id, user_id, season_num),
+            )
+            count = int(upd.rowcount or 0)
+
+            curr_pos = (int(r_row["last_season"] or 0), int(r_row["last_episode"] or 0))
+            target_pos = (season_num, max_ep)
+            if target_pos > curr_pos:
+                new_last_s, new_last_e = target_pos
+                curr_fetched = (
+                    int(r_row["fetched_season"] or new_last_s),
+                    int(r_row["fetched_episode"] or new_last_e),
+                )
+                new_fetched = max(curr_fetched, (new_last_s, new_last_e))
+                await db.execute(
+                    """
+                    UPDATE tracked_series
+                    SET last_season = ?, last_episode = ?, fetched_season = ?, fetched_episode = ?, updated_at = ?
+                    WHERE id = ? AND user_id = ?;
+                    """,
+                    (new_last_s, new_last_e, new_fetched[0], new_fetched[1], now, rule_id, user_id),
+                )
+            await db.commit()
+            c2 = await db.execute("SELECT * FROM tracked_series WHERE id = ? AND user_id = ? LIMIT 1;", (rule_id, user_id))
+            updated_row = await c2.fetchone()
+            if updated_row is None:
+                return None
+            updated_rule = self._row_to_rule(updated_row)
+
+        await self._emit_state_update(
+            "series_tracker:rules_updated",
+            {"rule_id": rule_id, "rule": updated_rule, "season": season_num, "reason": "season_watched"},
+            user_id,
+        )
+        return count, updated_rule
+
 
     def attach_to_client(self, client: Any, user_id: Optional[str] = None) -> None:
         """Attach live Telegram NewMessage listener and start periodic watcher if runtime active."""
@@ -1735,8 +1953,11 @@ class SeriesTrackerService:
         ep_end: int,
         last_season: int,
         last_ep: int,
+        ended_seasons: Optional[Sequence[int]] = None,
     ) -> bool:
-        """Check whether `(eff_season, ep_start, ep_end)` comes strictly after `(last_season, last_ep)`."""
+        """Check whether `(eff_season, ep_start, ep_end)` comes strictly after `(last_season, last_ep)` and is not ended."""
+        if ended_seasons and eff_season in set(int(s) for s in ended_seasons):
+            return False
         if ep_start == 0 and ep_end == 0:
             return eff_season > last_season or (eff_season == last_season and last_ep == 0)
         return (eff_season, ep_end) > (last_season, last_ep)
@@ -1758,6 +1979,15 @@ class SeriesTrackerService:
         if not _match_show_tokens(parsed, rule["title"], rule.get("aliases") or []):
             return None
 
+        try:
+            from app.services.show_metadata import build_file_match_profile, has_year_mismatch
+
+            profile = build_file_match_profile(rule)
+            if has_year_mismatch(parsed.raw_filename, profile):
+                return None
+        except Exception:
+            pass
+
         min_q = int(rule.get("min_quality") or 0)
         if min_q > 0:
             if parsed.resolution > 0:
@@ -1774,12 +2004,20 @@ class SeriesTrackerService:
 
         last_season = int(rule.get("last_season") or 0)
         last_ep = int(rule.get("last_episode") or 0)
+        ended_seasons = rule.get("ended_seasons") or []
 
         eff_season = parsed.season
-        if not parsed.season_explicit and last_season > 1 and parsed.episode_end > last_ep:
+        if not parsed.season_explicit and last_season > 1 and last_ep > 0 and parsed.episode_end > last_ep:
             eff_season = last_season
 
-        if not self._is_after_cutoff(eff_season, parsed.episode_start, parsed.episode_end, last_season, last_ep):
+        if not self._is_after_cutoff(
+            eff_season,
+            parsed.episode_start,
+            parsed.episode_end,
+            last_season,
+            last_ep,
+            ended_seasons=ended_seasons,
+        ):
             return None
 
         if parsed.episode_start == 0 and parsed.episode_end == 0:
@@ -1943,6 +2181,7 @@ class SeriesTrackerService:
             ep_end,
             int(rule["last_season"]),
             int(rule["last_episode"]),
+            ended_seasons=rule.get("ended_seasons") or [],
         ):
             return None
 
@@ -1952,6 +2191,18 @@ class SeriesTrackerService:
 
         async with aiosqlite.connect(str(self.db_path), timeout=10.0) as db:
             db.row_factory = sqlite3.Row
+            # If a season pack for this season is already marked watched, block re-detection of any episode in this season
+            wp_cur = await db.execute(
+                """
+                SELECT 1 FROM tracked_episode_releases
+                WHERE rule_id = ? AND season = ? AND episode_start = 0 AND episode_end = 0 AND status = 'watched'
+                LIMIT 1;
+                """,
+                (rule_id, season),
+            )
+            if await wp_cur.fetchone() is not None:
+                return None
+
             cur = await db.execute(
                 """
                 SELECT * FROM tracked_episode_releases

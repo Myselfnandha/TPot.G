@@ -1241,6 +1241,15 @@ class ApiService {
     auto_save_me?: boolean;
     enabled?: boolean;
     scan_now?: boolean;
+    ended_seasons?: number[];
+    poster_url?: string | null;
+    overview?: string | null;
+    web_status?: string | null;
+    web_seasons?: number | null;
+    web_latest_season?: number | null;
+    web_latest_episode?: number | null;
+    language?: string | null;
+    genres?: string[];
   }): Promise<{ success: boolean; rule: import('@/types').TrackedSeriesRule; scan?: any }> {
     return this.request('/api/series-tracker/rules', {
       method: 'POST',
@@ -1265,6 +1274,15 @@ class ApiService {
       auto_save_me: boolean;
       enabled: boolean;
       scan_now: boolean;
+      ended_seasons: number[];
+      poster_url: string | null;
+      overview: string | null;
+      web_status: string | null;
+      web_seasons: number | null;
+      web_latest_season: number | null;
+      web_latest_episode: number | null;
+      language: string | null;
+      genres: string[];
     }>
   ): Promise<{ success: boolean; rule: import('@/types').TrackedSeriesRule; scan?: any }> {
     return this.request(`/api/series-tracker/rules/${encodeURIComponent(ruleId)}`, {
@@ -1280,6 +1298,38 @@ class ApiService {
     return this.request(`/api/series-tracker/rules/${encodeURIComponent(ruleId)}/mark-watched`, {
       method: 'POST',
     });
+  }
+
+  async markSeriesSeasonWatched(
+    ruleId: string,
+    season: number
+  ): Promise<{ success: boolean; marked_count: number; season: number; rule?: import('@/types').TrackedSeriesRule }> {
+    return this.request(
+      `/api/series-tracker/rules/${encodeURIComponent(ruleId)}/seasons/${encodeURIComponent(String(season))}/mark-watched`,
+      {
+        method: 'POST',
+      }
+    );
+  }
+
+  async endSeriesSeason(
+    ruleId: string,
+    season: number,
+    ended: boolean
+  ): Promise<{ success: boolean; rule?: import('@/types').TrackedSeriesRule }> {
+    const action = ended ? 'end' : 'reopen';
+    return this.request(
+      `/api/series-tracker/rules/${encodeURIComponent(ruleId)}/seasons/${encodeURIComponent(String(season))}/${action}`,
+      {
+        method: 'POST',
+      }
+    );
+  }
+
+  async lookupShowMetadata(query: string): Promise<ShowMetadataLookupResponse> {
+    return this.request<ShowMetadataLookupResponse>(
+      `/api/series-tracker/lookup?q=${encodeURIComponent(query.trim())}`
+    );
   }
 
   async deleteSeriesRule(ruleId: string): Promise<{ success: boolean; rule_id: string }> {
@@ -1308,8 +1358,8 @@ class ApiService {
 
   async triggerSeriesDetectionAction(
     detectionId: string,
-    action: 'save_me' | 'download' | 'watched'
-  ): Promise<{ success: boolean; detection: import('@/types').TrackedEpisodeRelease }> {
+    action: 'save_me' | 'download' | 'watched' | 'unwatch'
+  ): Promise<{ success: boolean; detection: import('@/types').TrackedEpisodeRelease; rule?: import('@/types').TrackedSeriesRule }> {
     return this.request(`/api/series-tracker/detections/${encodeURIComponent(detectionId)}/actions/${action}`, {
       method: 'POST',
     });
@@ -1380,6 +1430,7 @@ class ApiService {
       region?: string;
       not_on_ott?: boolean;
       page?: number;
+      forceRefresh?: boolean;
     } = {}
   ): Promise<ReleasesResponse> {
     const search = new URLSearchParams();
@@ -1389,6 +1440,9 @@ class ApiService {
     search.set('region', params.region ?? 'IN');
     search.set('not_on_ott', String(Boolean(params.not_on_ott)));
     search.set('page', String(params.page ?? 1));
+    if (params.forceRefresh) {
+      search.set('force_refresh', 'true');
+    }
     return this.request<ReleasesResponse>(`/api/releases?${search.toString()}`);
   }
 
@@ -1495,6 +1549,31 @@ export interface PlaybackDiagnosticsSummary {
   player_telemetry_confirmed?: boolean;
   accounts_serving?: number | null;
   updated_at?: number | null;
+}
+
+export interface ShowMetadataResult {
+  title: string;
+  poster_url?: string | null;
+  overview?: string | null;
+  web_status?: string | null;
+  web_seasons?: number | null;
+  web_latest_season?: number | null;
+  web_latest_episode?: number | null;
+  language?: string | null;
+  genres?: string[];
+  network?: string | null;
+  premiered?: string | null;
+  web_url?: string | null;
+  imdb_id?: string | null;
+  tvmaze_id?: number | null;
+  aliases?: string[];
+  source?: string | null;
+}
+
+export interface ShowMetadataLookupResponse {
+  success?: boolean;
+  query?: string;
+  metadata?: ShowMetadataResult | null;
 }
 
 export interface PlaybackDiagnosticsResponse {

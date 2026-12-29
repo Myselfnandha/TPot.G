@@ -25,15 +25,19 @@ import {
   Cpu,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   Flame,
   FolderDown,
   HardDrive,
+  KeyRound,
   Moon,
   Package,
   Palette,
   Play,
   RefreshCw,
   RotateCcw,
+  Save,
   Settings,
   ShieldCheck,
   Smartphone,
@@ -50,6 +54,7 @@ import type { SecondaryAuthStatus } from '@/types';
 type SettingsSectionId =
   | 'playback'
   | 'accounts'
+  | 'releases'
   | 'storage'
   | 'devices'
   | 'appearance'
@@ -74,6 +79,12 @@ const SETTINGS_SECTIONS: Array<{
     icon: Users,
   },
   {
+    id: 'releases',
+    label: 'Releases & Metadata',
+    description: 'API keys for TMDB, OMDb, and MDBList discovery, OTT availability, and ratings',
+    icon: KeyRound,
+  },
+  {
     id: 'storage',
     label: 'Storage & offline',
     description: 'Cache usage, clearing temporary chunks, and offline library saving',
@@ -96,6 +107,49 @@ const SETTINGS_SECTIONS: Array<{
     label: 'System',
     description: 'Playback diagnostics, backend connection test, updates, and reset',
     icon: Cpu,
+  },
+];
+
+type MetadataKeyName = 'TMDB_API_KEY' | 'OMDB_API_KEY' | 'MDBLIST_API_KEY';
+
+const METADATA_API_KEY_FIELDS: Array<{
+  key: MetadataKeyName;
+  label: string;
+  badge: string;
+  description: string;
+  placeholder: string;
+  helpUrl: string;
+  helpLabel: string;
+}> = [
+  {
+    key: 'TMDB_API_KEY',
+    label: 'TMDB API Key',
+    badge: 'Recommended',
+    description:
+      'Enables full release windows, Tamil & regional language discovery, India CBFC certifications, cast, posters, and JustWatch OTT availability.',
+    placeholder: 'Paste your TMDB v3 API key',
+    helpUrl: 'https://www.themoviedb.org/settings/api',
+    helpLabel: 'themoviedb.org/settings/api',
+  },
+  {
+    key: 'OMDB_API_KEY',
+    label: 'OMDb API Key',
+    badge: 'Optional',
+    description:
+      'Provides IMDb, Rotten Tomatoes, and Metacritic details as well as fallback lookup when TMDB metadata is unavailable.',
+    placeholder: 'Paste your OMDb API key',
+    helpUrl: 'https://www.omdbapi.com/apikey.aspx',
+    helpLabel: 'omdbapi.com/apikey.aspx',
+  },
+  {
+    key: 'MDBLIST_API_KEY',
+    label: 'MDBList API Key',
+    badge: 'Optional',
+    description:
+      'Aggregates ratings across 7 platforms including IMDb, Rotten Tomatoes Critics & Audience, Metacritic, Letterboxd, Trakt, and TMDB.',
+    placeholder: 'Paste your MDBList API key',
+    helpUrl: 'https://mdblist.com/preferences/',
+    helpLabel: 'mdblist.com/preferences',
   },
 ];
 
@@ -234,6 +288,101 @@ export const SettingsView: React.FC = () => {
   const [restartDismissed, setRestartDismissed] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const autoInstallAttemptedRef = React.useRef<string | null>(null);
+
+  const [apiKeys, setApiKeys] = useState<Record<MetadataKeyName, string>>({
+    TMDB_API_KEY: '',
+    OMDB_API_KEY: '',
+    MDBLIST_API_KEY: '',
+  });
+  const [apiKeysConfigured, setApiKeysConfigured] = useState<Record<MetadataKeyName, boolean>>({
+    TMDB_API_KEY: false,
+    OMDB_API_KEY: false,
+    MDBLIST_API_KEY: false,
+  });
+  const [apiKeysDirty, setApiKeysDirty] = useState<Record<MetadataKeyName, boolean>>({
+    TMDB_API_KEY: false,
+    OMDB_API_KEY: false,
+    MDBLIST_API_KEY: false,
+  });
+  const [showApiKeys, setShowApiKeys] = useState<Record<MetadataKeyName, boolean>>({
+    TMDB_API_KEY: false,
+    OMDB_API_KEY: false,
+    MDBLIST_API_KEY: false,
+  });
+  const [loadingApiKeys, setLoadingApiKeys] = useState(false);
+  const [savingApiKeys, setSavingApiKeys] = useState(false);
+  const [apiKeysError, setApiKeysError] = useState<string | null>(null);
+  const [apiKeysLoaded, setApiKeysLoaded] = useState(false);
+
+  const loadApiKeys = async () => {
+    setLoadingApiKeys(true);
+    setApiKeysError(null);
+    try {
+      const res = await api.getSettings();
+      const nextVals: Record<MetadataKeyName, string> = {
+        TMDB_API_KEY: String(res.TMDB_API_KEY ?? ''),
+        OMDB_API_KEY: String(res.OMDB_API_KEY ?? ''),
+        MDBLIST_API_KEY: String(res.MDBLIST_API_KEY ?? ''),
+      };
+      setApiKeys(nextVals);
+      setApiKeysConfigured({
+        TMDB_API_KEY: nextVals.TMDB_API_KEY.trim().length > 0,
+        OMDB_API_KEY: nextVals.OMDB_API_KEY.trim().length > 0,
+        MDBLIST_API_KEY: nextVals.MDBLIST_API_KEY.trim().length > 0,
+      });
+      setApiKeysDirty({
+        TMDB_API_KEY: false,
+        OMDB_API_KEY: false,
+        MDBLIST_API_KEY: false,
+      });
+      setApiKeysLoaded(true);
+    } catch (err) {
+      if (!(err instanceof ApiRequestError && (err.status === 401 || err.status === 403))) {
+        setApiKeysError(err instanceof Error ? err.message : 'Unable to load API key settings.');
+      }
+    } finally {
+      setLoadingApiKeys(false);
+    }
+  };
+
+  const handleSaveApiKeys = async () => {
+    const payload: Record<string, string> = {};
+    for (const field of METADATA_API_KEY_FIELDS) {
+      if (!apiKeysDirty[field.key]) continue;
+      const val = apiKeys[field.key].trim();
+      if (val.includes('••••')) continue;
+      payload[field.key] = val;
+    }
+    if (Object.keys(payload).length === 0) return;
+
+    setSavingApiKeys(true);
+    setApiKeysError(null);
+    try {
+      await api.updateSettings(payload);
+      addToast({
+        type: 'success',
+        title: 'API Keys Saved',
+        message: 'Releases & Metadata API keys have been updated. Refresh the Releases tab to fetch fresh results.',
+      });
+      await loadApiKeys();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to save API keys.';
+      setApiKeysError(msg);
+      addToast({
+        type: 'error',
+        title: 'Save Failed',
+        message: msg,
+      });
+    } finally {
+      setSavingApiKeys(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeSection === 'releases' && !apiKeysLoaded && !loadingApiKeys) {
+      void loadApiKeys();
+    }
+  }, [activeSection, apiKeysLoaded, loadingApiKeys]);
 
   const loadCacheStatus = async () => {
     try {
@@ -1097,6 +1246,140 @@ export const SettingsView: React.FC = () => {
                     No additional Telegram accounts connected. Only your primary account is currently available for streaming and downloads.
                   </div>
                 )}
+              </div>
+            </div>
+          )}
+
+          {activeSection === 'releases' && (
+            <div className="rounded-2xl border border-border/80 bg-card/90 divide-y divide-border/70 shadow-xs">
+              <div className="p-5 flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1 max-w-xl">
+                  <div className="flex items-center gap-2">
+                    <KeyRound className="w-4 h-4 text-primary shrink-0" />
+                    <h3 className="text-sm font-semibold text-foreground">
+                      Releases &amp; Metadata API Keys
+                    </h3>
+                  </div>
+                  <p className="text-xs text-foreground/75 leading-relaxed">
+                    Configure keys stored securely in your backend <code className="font-mono text-foreground">.env</code> and SQLite database. Without these keys, Releases runs in a limited public fallback mode.
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={loadingApiKeys || savingApiKeys}
+                  onClick={() => void loadApiKeys()}
+                  className="h-8 text-xs gap-1.5 cursor-pointer shrink-0"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingApiKeys ? 'animate-spin' : ''}`} />
+                  <span>Reload</span>
+                </Button>
+              </div>
+
+              {apiKeysError && (
+                <div className="px-5 py-3 bg-destructive/10 text-xs text-destructive">
+                  {apiKeysError}
+                </div>
+              )}
+
+              {METADATA_API_KEY_FIELDS.map((field) => {
+                const isConfigured = apiKeysConfigured[field.key];
+                const isDirty = apiKeysDirty[field.key];
+                const isVisible = showApiKeys[field.key];
+                const inputId = `settings-${field.key.toLowerCase()}`;
+                return (
+                  <div key={field.key} className="p-5 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <label htmlFor={inputId} className="text-sm font-medium text-foreground">
+                          {field.label}
+                        </label>
+                        <code className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-muted text-foreground/80">
+                          {field.key}
+                        </code>
+                        <Badge
+                          variant="outline"
+                          className={
+                            isConfigured
+                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30 text-[10px]'
+                              : 'bg-muted text-foreground/70 text-[10px]'
+                          }
+                        >
+                          {isConfigured ? 'Configured' : 'Not set'}
+                        </Badge>
+                        {isDirty && (
+                          <Badge
+                            variant="outline"
+                            className="bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30 text-[10px]"
+                          >
+                            Unsaved
+                          </Badge>
+                        )}
+                      </div>
+                      <a
+                        href={field.helpUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] text-primary hover:underline"
+                      >
+                        <span>{field.helpLabel}</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    </div>
+                    <p className="text-xs text-foreground/75 leading-relaxed">{field.description}</p>
+                    <div className="flex items-center gap-2">
+                      <input
+                        id={inputId}
+                        type={isVisible ? 'text' : 'password'}
+                        value={apiKeys[field.key]}
+                        disabled={loadingApiKeys || savingApiKeys}
+                        autoComplete="off"
+                        spellCheck={false}
+                        placeholder={field.placeholder}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setApiKeys((prev) => ({ ...prev, [field.key]: val }));
+                          setApiKeysDirty((prev) => ({ ...prev, [field.key]: true }));
+                        }}
+                        className="flex-1 h-9 rounded-lg border border-input bg-background text-foreground px-3 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+                      />
+                      <Button
+                        type="button"
+                        size="icon-sm"
+                        variant="outline"
+                        onClick={() =>
+                          setShowApiKeys((prev) => ({ ...prev, [field.key]: !prev[field.key] }))
+                        }
+                        aria-label={`${isVisible ? 'Hide' : 'Show'} ${field.label}`}
+                        title={isVisible ? 'Hide key' : 'Show key'}
+                        className="h-9 w-9 shrink-0 cursor-pointer"
+                      >
+                        {isVisible ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })}
+
+              <div className="p-5 flex flex-wrap items-center justify-between gap-3 bg-accent/15">
+                <p className="text-xs text-foreground/70">
+                  Leave unchanged masked fields as-is to keep your existing saved keys. Clear a field and save to remove it.
+                </p>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={
+                    savingApiKeys ||
+                    loadingApiKeys ||
+                    !METADATA_API_KEY_FIELDS.some((f) => apiKeysDirty[f.key])
+                  }
+                  onClick={() => void handleSaveApiKeys()}
+                  className="h-9 px-4 text-xs gap-1.5 cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{savingApiKeys ? 'Saving...' : 'Save API Keys'}</span>
+                </Button>
               </div>
             </div>
           )}

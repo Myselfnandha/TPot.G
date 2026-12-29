@@ -994,6 +994,55 @@ impl StreamEngine {
         seen.retain(|(s, d, _, _), _| !(*s == slot && *d == dc_id));
     }
 
+    /// Spawns a best-effort non-blocking background task to pre-authenticate
+    /// `dc_id` (e.g. DC 4 express lane) for `slot` so first-time playback on
+    /// that DC avoids cold MTProto auth export/import latency.
+    pub fn spawn_dc_prewarm(
+        self: &Arc<Self>,
+        pool: Arc<MultiAccountPool>,
+        slot: usize,
+        dc_id: i32,
+    ) {
+        let engine = Arc::clone(self);
+        tokio::spawn(async move {
+            let Some(slot_entry) = pool.get_slot(slot).await else {
+                return;
+            };
+            if !slot_entry.authorized.load(Ordering::Acquire) {
+                return;
+            }
+            let home_dc = slot_entry.session.home_dc_id().unwrap_or(dc_id);
+            if dc_id == home_dc {
+                return;
+            }
+            let (client, _) = slot_entry.express_client_and_handle();
+            let res = tokio::time::timeout(
+                std::time::Duration::from_secs(15),
+                engine.ensure_dc_authed(&client, slot, dc_id, home_dc),
+            )
+            .await;
+            match res {
+                Ok(Ok(())) => {
+                    engine
+                        .telemetry
+                        .record_info("prewarm", &format!("slot={slot} pre-warmed DC {dc_id}"));
+                }
+                Ok(Err(e)) => {
+                    engine.telemetry.record_info(
+                        "prewarm",
+                        &format!("slot={slot} DC {dc_id} pre-warm skipped: {e}"),
+                    );
+                }
+                Err(_) => {
+                    engine.telemetry.record_info(
+                        "prewarm",
+                        &format!("slot={slot} DC {dc_id} pre-warm timed out"),
+                    );
+                }
+            }
+        });
+    }
+
     async fn authed_dc_gen(&self, slot: usize, dc_id: i32) -> Option<u64> {
         let map = self.dc_auth_states.read().await;
         match map.get(&(slot, dc_id)) {

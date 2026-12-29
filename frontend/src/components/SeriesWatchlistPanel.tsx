@@ -10,7 +10,7 @@ import type {
   TrackedEpisodeRelease,
   TrackedSeriesRule,
 } from '@/types';
-import { api } from '@/services/api';
+import { api, type ShowMetadataResult } from '@/services/api';
 import { socketService } from '@/services/socket';
 import { readStorage } from '@/lib/clipboard';
 import { formatBytes } from '@/lib/formatters';
@@ -35,6 +35,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import {
   AlertCircle,
+  Ban,
   Bell,
   Bookmark,
   Bot,
@@ -46,6 +47,7 @@ import {
   ChevronUp,
   Download,
   ExternalLink,
+  Loader2,
   MoreVertical,
   Pause,
   Pencil,
@@ -55,15 +57,31 @@ import {
   RotateCcw,
   Search,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Tv,
   Undo2,
   X,
 } from 'lucide-react';
 
+/** Extended rule type carrying optional web metadata & ended_seasons fields from backend. */
+type ExtendedSeriesRule = TrackedSeriesRule & {
+  ended_seasons?: number[];
+  poster_url?: string | null;
+  overview?: string | null;
+  web_status?: string | null;
+  web_seasons?: number | null;
+  web_latest_season?: number | null;
+  web_latest_episode?: number | null;
+  language?: string | null;
+  genres?: string[];
+};
+
 interface SeriesWatchlistPanelProps {
   compact?: boolean;
   onPlayVideo?: (video: CinemaVideo) => void;
+  snifferHeaderSlot?: React.ReactNode;
+  snifferDrawerSlot?: React.ReactNode;
 }
 
 const QUALITY_TARGET_OPTIONS = [
@@ -112,13 +130,6 @@ function getDetectionThumbUrl(det: TrackedEpisodeRelease): string {
   return `/stream/${encodeURIComponent(String(det.chat_id))}/${det.message_id}/thumb`;
 }
 
-function formatSnifferSeasonPill(det: TrackedEpisodeRelease): string | null {
-  if (det.season && det.season > 0) {
-    return `S${String(det.season).padStart(2, '0')}`;
-  }
-  return det.episode_label || null;
-}
-
 function formatSnifferEpisodePill(det: TrackedEpisodeRelease): string | null {
   if (det.episode_start && det.episode_start > 0) {
     const start = String(det.episode_start).padStart(2, '0');
@@ -143,22 +154,65 @@ function formatSnifferEpisodePill(det: TrackedEpisodeRelease): string | null {
   return null;
 }
 
+function isEndedStatus(status?: string | null): boolean {
+  if (!status) return false;
+  return /end|cancel|finish|complete/i.test(status);
+}
+
+function extractYear(premiered?: string | null): string {
+  if (!premiered) return '';
+  const m = String(premiered).match(/\d{4}/);
+  return m ? m[0] : '';
+}
+
+function getWebStatusBadgeClass(status?: string | null): string {
+  if (!status) return 'border-border/60 text-muted-foreground';
+  if (/run|air|return|ongo/i.test(status)) {
+    return 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400';
+  }
+  if (isEndedStatus(status)) {
+    return 'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-400';
+  }
+  return 'border-sky-500/35 bg-sky-500/10 text-sky-700 dark:text-sky-400';
+}
+
+function getShortQualityLabel(qualityLabel?: string | null, qualityScore?: number): string {
+  const raw = (qualityLabel || '').trim();
+  if (/2160|4k|uhd/i.test(raw)) return '4K';
+  if (/1080/i.test(raw)) return '1080p';
+  if (/720/i.test(raw)) return '720p';
+  if (/480/i.test(raw)) return '480p';
+  if (/360/i.test(raw)) return '360p';
+  if (qualityScore && qualityScore >= 2160) return '4K';
+  if (qualityScore && qualityScore >= 1080) return '1080p';
+  if (qualityScore && qualityScore >= 720) return '720p';
+  if (qualityScore && qualityScore >= 480) return '480p';
+  return raw.split(/\s+/)[0] || 'HD';
+}
+
 export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
   compact = false,
   onPlayVideo,
+  snifferHeaderSlot,
+  snifferDrawerSlot,
 }) => {
   const { addToast } = useApp();
-  const [rules, setRules] = useState<TrackedSeriesRule[]>([]);
+  const [rules, setRules] = useState<ExtendedSeriesRule[]>([]);
   const [detections, setDetections] = useState<TrackedEpisodeRelease[]>([]);
   const [status, setStatus] = useState<SeriesTrackerStatus | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
+
+  // User-selected quality variant detection ID per episode slot key
+  const [selectedVariantBySlot, setSelectedVariantBySlot] = useState<Record<string, string>>({});
+
+  // Add vs Edit form state (Add renders at top; Edit renders inline under selected show header)
   const [showAddForm, setShowAddForm] = useState(false);
   const [editingRuleId, setEditingRuleId] = useState<string | null>(null);
+
   const [showCompactRules, setShowCompactRules] = useState(false);
   const [showAllCompactDetections, setShowAllCompactDetections] = useState(false);
-  const [showWatchedHistory, setShowWatchedHistory] = useState(false);
   const [selectedRuleFilter, setSelectedRuleFilter] = useState<string | null>(null);
   const [selectedShowId, setSelectedShowId] = useState<string | null>(null);
   const [activeSeasons, setActiveSeasons] = useState<Record<string, number>>({});
@@ -168,6 +222,7 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
   const [confirmDeleteRuleId, setConfirmDeleteRuleId] = useState<string | null>(null);
   const [autoPlaylistLaunching, setAutoPlaylistLaunching] = useState(false);
   const [continueWatching, setContinueWatching] = useState<ContinueWatchingItem[]>([]);
+  const [activeStreamSet, setActiveStreamSet] = useState<Set<string>>(() => new Set());
   const [defaultPlayerPref, setDefaultPlayerPref] = useState<'vlc' | 'web'>(() =>
     readStorage('tg_player_pref', 'vlc') === 'web' ? 'web' : 'vlc'
   );
@@ -176,9 +231,6 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
     seriesTitle: string;
     episodeLabel: string;
   } | null>(null);
-  const [recentlyAutoWatched, setRecentlyAutoWatched] = useState<
-    Record<string, { label: string; timestamp: number }>
-  >({});
   const [lastScanNotice, setLastScanNotice] = useState<{
     scannedChats?: number;
     globalHits?: number;
@@ -189,6 +241,7 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
     error?: string | null;
   } | null>(null);
 
+  // Discovery / Search Bots config (shown ONLY when adding or editing a tracked show)
   const [showDiscoveryConfig, setShowDiscoveryConfig] = useState(false);
   const [discoveryBots, setDiscoveryBots] = useState<DiscoveryBotDialog[]>([]);
   const [selectedBotIds, setSelectedBotIds] = useState<string[]>([]);
@@ -200,14 +253,26 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
   const [discoveringRuleId, setDiscoveringRuleId] = useState<string | null>(null);
   const [showDiscoveryLogs, setShowDiscoveryLogs] = useState(false);
 
+  // Web metadata lookup state
+  const [metaLoading, setMetaLoading] = useState(false);
+  const [metaResult, setMetaResult] = useState<ShowMetadataResult | null>(null);
+  const [metaNotFound, setMetaNotFound] = useState(false);
+  const [metaError, setMetaError] = useState<string | null>(null);
+  const [userEditedCutoff, setUserEditedCutoff] = useState(false);
+  const [userEditedAliases, setUserEditedAliases] = useState(false);
+
   const mountedRef = useRef(true);
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const metaDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const metaReqSeqRef = useRef(0);
   const discoveryStatusSeqRef = useRef<Record<string, number>>({});
+  const discoveryPollStartRef = useRef<Record<string, number>>({});
   const prevDiscoveryStatusRef = useRef<{ ruleId: string | null; status: string | undefined }>({
     ruleId: null,
     status: undefined,
   });
 
+  // Form fields
   const [title, setTitle] = useState('');
   const [aliasesInput, setAliasesInput] = useState('');
   const [lastSeason, setLastSeason] = useState('1');
@@ -233,10 +298,28 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
     setAutoNotify(true);
     setAutoSaveMe(true);
     setAutoDownload(false);
+    setMetaResult(null);
+    setMetaNotFound(false);
+    setMetaError(null);
+    setMetaLoading(false);
+    setUserEditedCutoff(false);
+    setUserEditedAliases(false);
+    setShowDiscoveryConfig(false);
+    if (metaDebounceRef.current) {
+      clearTimeout(metaDebounceRef.current);
+      metaDebounceRef.current = null;
+    }
   }, []);
 
-  const startEditRule = useCallback((rule: TrackedSeriesRule) => {
+  const startEditRule = useCallback((rule: ExtendedSeriesRule) => {
+    if (editingRuleId === rule.id) {
+      resetForm();
+      return;
+    }
+    setShowAddForm(false);
     setEditingRuleId(rule.id);
+    setSelectedShowId(rule.id);
+    setSelectedRuleFilter(rule.id);
     setTitle(rule.title);
     setAliasesInput((rule.aliases || []).join(', '));
     setLastSeason(String(rule.last_season ?? 0));
@@ -248,8 +331,104 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
     setAutoNotify(Boolean(rule.auto_notify));
     setAutoSaveMe(Boolean(rule.auto_save_me));
     setAutoDownload(Boolean(rule.auto_download));
-    setShowAddForm(true);
-  }, []);
+    setUserEditedCutoff(true);
+    setUserEditedAliases((rule.aliases || []).length > 0);
+    setMetaNotFound(false);
+    setMetaError(null);
+    setMetaLoading(false);
+    setMetaResult(
+      rule.poster_url || rule.web_status || rule.overview || rule.web_seasons
+        ? {
+            title: rule.title,
+            poster_url: rule.poster_url,
+            overview: rule.overview,
+            web_status: rule.web_status,
+            web_seasons: rule.web_seasons,
+            web_latest_season: rule.web_latest_season,
+            web_latest_episode: rule.web_latest_episode,
+            language: rule.language,
+            genres: rule.genres,
+            aliases: rule.aliases,
+          }
+        : null
+    );
+    setShowDiscoveryConfig(false);
+  }, [editingRuleId, resetForm]);
+
+  const applyMetadataToForm = useCallback(
+    (meta: ShowMetadataResult, force = false) => {
+      if ((force || !userEditedAliases) && Array.isArray(meta.aliases) && meta.aliases.length > 0) {
+        const cleaned = meta.aliases.filter((a) => a && a.trim().toLowerCase() !== title.trim().toLowerCase());
+        if (cleaned.length > 0) {
+          setAliasesInput(cleaned.slice(0, 6).join(', '));
+        }
+      }
+      if (force || !userEditedCutoff) {
+        const targetS = meta.web_latest_season ?? meta.web_seasons;
+        if (typeof targetS === 'number' && targetS > 0) {
+          setLastSeason(String(targetS));
+        }
+        if (typeof meta.web_latest_episode === 'number' && meta.web_latest_episode >= 0) {
+          setLastEpisode(String(meta.web_latest_episode));
+        }
+      }
+    },
+    [title, userEditedAliases, userEditedCutoff]
+  );
+
+  const fetchShowMetadata = useCallback(
+    async (query: string, autoFill = true) => {
+      const clean = query.trim();
+      if (clean.length < 2) return;
+      const reqId = ++metaReqSeqRef.current;
+      setMetaLoading(true);
+      setMetaNotFound(false);
+      setMetaError(null);
+      try {
+        const res = await api.lookupShowMetadata(clean);
+        if (!mountedRef.current || reqId !== metaReqSeqRef.current) return;
+        const meta = res?.metadata || null;
+        if (meta) {
+          setMetaResult(meta);
+          setMetaNotFound(false);
+          if (autoFill) applyMetadataToForm(meta, false);
+        } else {
+          setMetaResult(null);
+          setMetaNotFound(true);
+        }
+      } catch (err: any) {
+        if (!mountedRef.current || reqId !== metaReqSeqRef.current) return;
+        setMetaError(err?.message || 'Metadata lookup unavailable');
+      } finally {
+        if (mountedRef.current && reqId === metaReqSeqRef.current) {
+          setMetaLoading(false);
+        }
+      }
+    },
+    [applyMetadataToForm]
+  );
+
+  // Debounced auto-lookup while adding a new show
+  useEffect(() => {
+    if (!showAddForm || editingRuleId) return;
+    const clean = title.trim();
+    if (clean.length < 3) {
+      setMetaResult(null);
+      setMetaNotFound(false);
+      setMetaError(null);
+      return;
+    }
+    if (metaDebounceRef.current) clearTimeout(metaDebounceRef.current);
+    metaDebounceRef.current = setTimeout(() => {
+      void fetchShowMetadata(clean, true);
+    }, 550);
+    return () => {
+      if (metaDebounceRef.current) {
+        clearTimeout(metaDebounceRef.current);
+        metaDebounceRef.current = null;
+      }
+    };
+  }, [title, showAddForm, editingRuleId, fetchShowMetadata]);
 
   const loadState = useCallback(async () => {
     setLoading(true);
@@ -260,7 +439,7 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
         api.getContinueWatching().catch(() => [] as ContinueWatchingItem[]),
       ]);
       if (!mountedRef.current) return;
-      setRules(state.rules || []);
+      setRules((state.rules || []) as ExtendedSeriesRule[]);
       setDetections(state.detections || []);
       setStatus(state.status || null);
       setContinueWatching(Array.isArray(cwItems) ? cwItems : []);
@@ -347,6 +526,7 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
   const handleRunDiscovery = useCallback(async (ruleId: string, showTitle: string) => {
     if (discoveringRuleId) return;
     setDiscoveringRuleId(ruleId);
+    discoveryPollStartRef.current[ruleId] = Date.now();
     let previousStatus: DiscoveryRuleStatus | undefined;
     discoveryStatusSeqRef.current[ruleId] = (discoveryStatusSeqRef.current[ruleId] || 0) + 1;
     setDiscoveryStatuses((prev) => {
@@ -363,7 +543,7 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
       const res = await api.runShowDiscovery({ rule_id: ruleId });
       const results = Array.isArray(res.results) ? res.results : [];
       const first = results[0];
-      await loadDiscoveryStatus(ruleId);
+      await Promise.all([loadDiscoveryStatus(ruleId), loadState()]);
       if (results.length === 0) {
         addToast({
           type: 'warning',
@@ -379,7 +559,6 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
             : `Status: ${first?.status || 'completed'} • Joined ${first?.joined_count ?? 0}/3 chat(s)${first?.met_target_quality ? ' • Target quality met' : ''}.`,
         });
       }
-      await loadState();
     } catch (err: any) {
       const errMsg = err?.message || 'Could not run bot discovery.';
       addToast({ type: 'error', title: 'Discovery Failed', message: errMsg });
@@ -403,7 +582,7 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
           },
         };
       });
-      await loadDiscoveryStatus(ruleId);
+      await Promise.all([loadDiscoveryStatus(ruleId), loadState()]);
     } finally {
       if (mountedRef.current) setDiscoveringRuleId(null);
     }
@@ -422,6 +601,80 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
     });
     return map;
   }, [continueWatching]);
+
+  // Poll GET /api/system/active_streams every 3s while mounted to show blurred "Currently Streaming" overlay
+  useEffect(() => {
+    let active = true;
+    let controller: AbortController | null = null;
+
+    const pollActiveStreams = async () => {
+      if (!active) return;
+      controller?.abort();
+      controller = new AbortController();
+      try {
+        const token = api.getStoredToken();
+        const headers: Record<string, string> = { Accept: 'application/json' };
+        if (token) {
+          headers['Authorization'] = `Bearer ${token}`;
+          headers['X-API-Key'] = token;
+        }
+        const res = await fetch('/api/system/active_streams', {
+          credentials: 'include',
+          headers,
+          signal: controller.signal,
+        });
+        if (!res.ok || !active) return;
+        const data = (await res.json()) as {
+          streams?: Array<{ chat_id?: string | number; message_id?: number }>;
+        };
+        const nextSet = new Set<string>();
+        const list = Array.isArray(data?.streams) ? data.streams : [];
+        for (const s of list) {
+          if (s?.chat_id === undefined || s?.chat_id === null || !Number.isFinite(Number(s?.message_id))) {
+            continue;
+          }
+          const rawCid = String(s.chat_id).trim();
+          const normCid = rawCid.replace(/^-100/, '').replace(/^-/, '');
+          const mid = Number(s.message_id);
+          nextSet.add(`${rawCid}_${mid}`);
+          if (normCid !== rawCid) {
+            nextSet.add(`${normCid}_${mid}`);
+            nextSet.add(`-100${normCid}_${mid}`);
+          }
+        }
+        if (active) {
+          setActiveStreamSet(nextSet);
+        }
+      } catch {
+        // Fail silently when offline, unauthenticated, or aborted
+      }
+    };
+
+    void pollActiveStreams();
+    const timer = window.setInterval(() => {
+      void pollActiveStreams();
+    }, 3000);
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      controller?.abort();
+    };
+  }, []);
+
+  const isCurrentlyStreaming = useCallback(
+    (chatId: string | number, messageId: number): boolean => {
+      if (activeStreamSet.size === 0) return false;
+      const rawCid = String(chatId).trim();
+      const normCid = rawCid.replace(/^-100/, '').replace(/^-/, '');
+      return (
+        activeStreamSet.has(`${rawCid}_${messageId}`) ||
+        activeStreamSet.has(`${normCid}_${messageId}`) ||
+        activeStreamSet.has(`-100${normCid}_${messageId}`)
+      );
+    },
+    [activeStreamSet]
+  );
 
   const getWatchProgress = useCallback(
     (chatId: string | number, messageId: number): ContinueWatchingItem | undefined => {
@@ -479,13 +732,6 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
         const episodeLabel = String(payload.episode_label || '');
         if (detectionId) {
           setAutoWatchedBanner({ detectionId, seriesTitle, episodeLabel });
-          setRecentlyAutoWatched((prev) => ({
-            ...prev,
-            [detectionId]: {
-              label: `${seriesTitle}${episodeLabel ? ` ${episodeLabel}` : ''}`,
-              timestamp: Date.now(),
-            },
-          }));
         }
         addToast({
           type: 'success',
@@ -523,6 +769,19 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
       const seasonNum = Math.max(0, Number(lastSeason) || 0);
       const epNum = Math.max(0, Number(lastEpisode) || 0);
 
+      const metaPatch = metaResult
+        ? {
+            poster_url: metaResult.poster_url ?? null,
+            overview: metaResult.overview ?? null,
+            web_status: metaResult.web_status ?? null,
+            web_seasons: metaResult.web_seasons ?? null,
+            web_latest_season: metaResult.web_latest_season ?? null,
+            web_latest_episode: metaResult.web_latest_episode ?? null,
+            language: metaResult.language ?? null,
+            genres: Array.isArray(metaResult.genres) ? metaResult.genres : [],
+          }
+        : {};
+
       let savedRule: TrackedSeriesRule;
       let foundCount = 0;
 
@@ -540,6 +799,7 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
           auto_save_me: autoSaveMe,
           auto_download: autoDownload,
           scan_now: true,
+          ...metaPatch,
         });
         savedRule = res.rule;
         foundCount = res.scan?.matched || 0;
@@ -558,9 +818,12 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
           auto_download: autoDownload,
           enabled: true,
           scan_now: true,
+          ...metaPatch,
         });
         savedRule = res.rule;
         foundCount = res.scan?.matched || 0;
+        setSelectedShowId(savedRule.id);
+        setSelectedRuleFilter(savedRule.id);
       }
 
       addToast({
@@ -636,7 +899,7 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
   };
 
   const handleToggleRuleField = async (
-    rule: TrackedSeriesRule,
+    rule: ExtendedSeriesRule,
     field: 'enabled' | 'auto_notify' | 'auto_save_me' | 'auto_download'
   ) => {
     const key = `rule_${rule.id}_${field}`;
@@ -656,7 +919,7 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
     }
   };
 
-  const handleDeleteRule = async (rule: TrackedSeriesRule) => {
+  const handleDeleteRule = async (rule: ExtendedSeriesRule) => {
     const key = `delete_${rule.id}`;
     if (busyActionId) return;
     setConfirmDeleteRuleId(null);
@@ -670,6 +933,9 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
       if (selectedRuleFilter === rule.id) {
         setSelectedRuleFilter(null);
       }
+      if (selectedShowId === rule.id) {
+        setSelectedShowId(null);
+      }
       addToast({ type: 'info', title: 'Stopped Tracking', message: `Removed "${rule.title}" from watchlist.` });
       await loadState();
     } catch (err: any) {
@@ -679,39 +945,33 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
     }
   };
 
-  const handleDetectionAction = async (det: TrackedEpisodeRelease, action: 'save_me' | 'download' | 'watched') => {
+  const handleDetectionAction = async (
+    det: TrackedEpisodeRelease,
+    action: 'save_me' | 'download' | 'watched' | 'unwatch'
+  ) => {
     setBusyActionId(`${det.id}_${action}`);
     try {
       await api.triggerSeriesDetectionAction(det.id, action);
       const messages = {
         save_me: `Saved ${det.series_title} ${det.episode_label} to Saved Messages.`,
         download: `Sent ${det.quality_label} release to download manager.`,
-        watched: `Marked ${det.episode_label} watched and advanced cutoff.`,
+        watched: `Marked ${det.episode_label} watched and moved to Watched tab.`,
+        unwatch: `Restored ${det.episode_label} to Active tab.`,
       };
       addToast({ type: 'success', title: 'Action Complete', message: messages[action] });
       await loadState();
     } catch (err: any) {
       addToast({ type: 'error', title: 'Action Failed', message: err.message });
     } finally {
-      setBusyActionId(null);
+      if (mountedRef.current) setBusyActionId(null);
     }
   };
-
-  const dismissRecentlyAutoWatched = useCallback((detectionId: string) => {
-    setRecentlyAutoWatched((prev) => {
-      if (!(detectionId in prev)) return prev;
-      const next = { ...prev };
-      delete next[detectionId];
-      return next;
-    });
-    setAutoWatchedBanner((prev) => (prev?.detectionId === detectionId ? null : prev));
-  }, []);
 
   const handleUndoAutoWatched = async (detectionId: string) => {
     setBusyActionId(`${detectionId}_unwatch`);
     try {
-      await api.triggerSeriesDetectionAction(detectionId, 'unwatch' as 'watched');
-      dismissRecentlyAutoWatched(detectionId);
+      await api.triggerSeriesDetectionAction(detectionId, 'unwatch');
+      setAutoWatchedBanner((prev) => (prev?.detectionId === detectionId ? null : prev));
       addToast({
         type: 'info',
         title: 'Restored Episode',
@@ -733,7 +993,7 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
     } catch (err: any) {
       addToast({ type: 'error', title: 'Dismiss Failed', message: err.message });
     } finally {
-      setBusyActionId(null);
+      if (mountedRef.current) setBusyActionId(null);
     }
   };
 
@@ -744,13 +1004,54 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
       addToast({
         type: 'success',
         title: `Updated "${titleLabel}"`,
-        message: `Marked ${res.marked_count} episode(s) watched and advanced target cutoff.`,
+        message: `Marked ${res.marked_count} episode(s) watched and moved to Watched tab.`,
       });
       await loadState();
     } catch (err: any) {
       addToast({ type: 'error', title: 'Update Failed', message: err.message });
     } finally {
-      setBusyActionId(null);
+      if (mountedRef.current) setBusyActionId(null);
+    }
+  };
+
+  const handleMarkSeasonWatched = async (ruleId: string, seasonNumber: number, seasonLabel: string) => {
+    setBusyActionId(`mark_season_${ruleId}_${seasonNumber}`);
+    try {
+      const res = await api.markSeriesSeasonWatched(ruleId, seasonNumber);
+      addToast({
+        type: 'success',
+        title: `${seasonLabel} Marked Watched`,
+        message: `Moved ${res.marked_count} episode(s) to Watched tab.`,
+      });
+      await loadState();
+    } catch (err: any) {
+      addToast({ type: 'error', title: 'Season Update Failed', message: err?.message || 'Could not mark season watched.' });
+    } finally {
+      if (mountedRef.current) setBusyActionId(null);
+    }
+  };
+
+  const handleToggleSeasonEnded = async (
+    ruleId: string,
+    seasonNumber: number,
+    seasonLabel: string,
+    currentlyEnded: boolean
+  ) => {
+    setBusyActionId(`end_season_${ruleId}_${seasonNumber}`);
+    try {
+      await api.endSeriesSeason(ruleId, seasonNumber, !currentlyEnded);
+      addToast({
+        type: 'info',
+        title: !currentlyEnded ? `${seasonLabel} Ended` : `${seasonLabel} Reopened`,
+        message: !currentlyEnded
+          ? `Stopped tracking new episodes in ${seasonLabel}.`
+          : `Resumed tracking ${seasonLabel}.`,
+      });
+      await loadState();
+    } catch (err: any) {
+      addToast({ type: 'error', title: 'Season Update Failed', message: err?.message || 'Could not update season status.' });
+    } finally {
+      if (mountedRef.current) setBusyActionId(null);
     }
   };
 
@@ -764,7 +1065,7 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
     } catch (err: any) {
       addToast({ type: 'error', title: 'Clear Failed', message: err.message });
     } finally {
-      setBusyActionId(null);
+      if (mountedRef.current) setBusyActionId(null);
     }
   };
 
@@ -776,6 +1077,175 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
       addToast({ type: 'error', title: 'VLC Error', message: err.message });
     }
   };
+
+  const handlePlay = (det: TrackedEpisodeRelease, forceBrowser: boolean = false) => {
+    const playerPref = readStorage('tg_player_pref', 'vlc');
+    if (playerPref === 'vlc' && !forceBrowser) {
+      void handleLaunchVlc(det);
+      return;
+    }
+    const prog = getWatchProgress(det.chat_id, det.message_id);
+    const resumeSec = prog ? (prog.playback_seconds || prog.last_position_seconds || 0) : 0;
+    const videoObj: CinemaVideo = {
+      chat_id: det.chat_id,
+      message_id: det.message_id,
+      filename: det.filename,
+      size: det.file_size || 0,
+      playback_seconds: resumeSec,
+      last_chunk_index: prog?.last_chunk_index,
+      last_byte_offset: prog?.last_byte_offset,
+    };
+    if (onPlayVideo) {
+      onPlayVideo(videoObj);
+    } else {
+      setPreviewVideo(videoObj);
+    }
+  };
+
+  const activeDetections = useMemo(
+    () =>
+      detections
+        .filter((d) => d.status !== 'watched')
+        .sort((a, b) => a.season - b.season || a.episode_start - b.episode_start || b.updated_at - a.updated_at),
+    [detections]
+  );
+
+  // Build Active (activeCount > 0) and Caught Up (0 active EPs) show groups.
+  // Seasons inside each show include both unwatched and watched episodes so watched
+  // episodes render lightly faded below a single horizontal divider inside the show view.
+  const { activeShowGroups, caughtUpShowGroups } = useMemo(() => {
+    const ruleById = new Map(rules.map((r) => [r.id, r]));
+    const grouped = new Map<string, TrackedEpisodeRelease[]>();
+
+    for (const rule of rules) {
+      grouped.set(rule.id, []);
+    }
+    for (const det of detections) {
+      const key = det.rule_id || det.series_title || 'unknown';
+      const arr = grouped.get(key);
+      if (arr) arr.push(det);
+      else grouped.set(key, [det]);
+    }
+
+    const buildSeasons = (dets: TrackedEpisodeRelease[]) => {
+      const sorted = [...dets].sort(
+        (a, b) => a.season - b.season || a.episode_start - b.episode_start || b.updated_at - a.updated_at
+      );
+      const seasonMap = new Map<number, TrackedEpisodeRelease[]>();
+      for (const det of sorted) {
+        const sNum = det.season || 1;
+        const arr = seasonMap.get(sNum);
+        if (arr) arr.push(det);
+        else seasonMap.set(sNum, [det]);
+      }
+      return Array.from(seasonMap.entries())
+        .sort(([a], [b]) => a - b)
+        .map(([seasonNumber, episodes]) => {
+          const unwatchedEpisodes = episodes.filter((e) => e.status !== 'watched');
+          const watchedEpisodes = episodes.filter((e) => e.status === 'watched');
+          return {
+            seasonNumber,
+            seasonLabel: seasonNumber === 0 ? 'Specials' : `Season ${seasonNumber}`,
+            episodes,
+            unwatchedEpisodes,
+            watchedEpisodes,
+            totalBytes: episodes.reduce((sum, ep) => sum + (ep.file_size || 0), 0),
+          };
+        });
+    };
+
+    type ShowGroup = {
+      id: string;
+      title: string;
+      rule: ExtendedSeriesRule | null;
+      allCount: number;
+      activeCount: number;
+      watchedCount: number;
+      visibleCount: number;
+      seasons: ReturnType<typeof buildSeasons>;
+      totalBytes: number;
+      latestTimestamp: number;
+      latestDateFormatted: string;
+      leadDetection: TrackedEpisodeRelease | null;
+    };
+
+    const activeList: ShowGroup[] = [];
+    const caughtUpList: ShowGroup[] = [];
+
+    for (const [key, allDets] of grouped.entries()) {
+      const rule = ruleById.get(key) || null;
+      const showTitle = rule?.title || allDets[0]?.series_title || 'Unknown Series';
+      const activeDets = allDets.filter((d) => d.status !== 'watched');
+      const watchedDets = allDets.filter((d) => d.status === 'watched');
+      const latestTimestamp = allDets.reduce(
+        (maxTs, d) => Math.max(maxTs, d.posted_at || d.detected_at || d.updated_at || 0),
+        0
+      );
+
+      if (activeDets.length > 0) {
+        activeList.push({
+          id: rule?.id || key,
+          title: showTitle,
+          rule,
+          allCount: allDets.length,
+          activeCount: activeDets.length,
+          watchedCount: watchedDets.length,
+          visibleCount: activeDets.length,
+          seasons: buildSeasons(allDets),
+          totalBytes: activeDets.reduce((sum, d) => sum + (d.file_size || 0), 0),
+          latestTimestamp,
+          latestDateFormatted: latestTimestamp ? formatMediaDate(latestTimestamp) : '',
+          leadDetection: activeDets[0] || allDets[0] || null,
+        });
+      } else if (rule) {
+        caughtUpList.push({
+          id: rule.id,
+          title: showTitle,
+          rule,
+          allCount: allDets.length,
+          activeCount: 0,
+          watchedCount: watchedDets.length,
+          visibleCount: watchedDets.length,
+          seasons: buildSeasons(allDets),
+          totalBytes: watchedDets.reduce((sum, d) => sum + (d.file_size || 0), 0),
+          latestTimestamp,
+          latestDateFormatted: latestTimestamp ? formatMediaDate(latestTimestamp) : '',
+          leadDetection: allDets[0] || null,
+        });
+      }
+    }
+
+    activeList.sort((a, b) => {
+      if (b.latestTimestamp !== a.latestTimestamp) return b.latestTimestamp - a.latestTimestamp;
+      const aEnabled = a.rule?.enabled ?? true;
+      const bEnabled = b.rule?.enabled ?? true;
+      if (aEnabled !== bEnabled) return aEnabled ? -1 : 1;
+      return a.title.localeCompare(b.title);
+    });
+
+    caughtUpList.sort((a, b) => {
+      const aEnabled = a.rule?.enabled ?? true;
+      const bEnabled = b.rule?.enabled ?? true;
+      if (aEnabled !== bEnabled) return aEnabled ? -1 : 1;
+      return a.title.localeCompare(b.title);
+    });
+
+    return {
+      activeShowGroups: activeList,
+      caughtUpShowGroups: caughtUpList,
+    };
+  }, [detections, rules]);
+
+  const allShowGroups = useMemo(
+    () => [...activeShowGroups, ...caughtUpShowGroups],
+    [activeShowGroups, caughtUpShowGroups]
+  );
+
+  const activeShow = useMemo(() => {
+    if (allShowGroups.length === 0) return null;
+    const targetId = selectedShowId || selectedRuleFilter;
+    return (targetId ? allShowGroups.find((g) => g.id === targetId) : null) || allShowGroups[0];
+  }, [allShowGroups, selectedRuleFilter, selectedShowId]);
 
   const handleLaunchAutoPlaylist = async () => {
     if (!activeShow || !activeShow.rule) return;
@@ -816,142 +1286,6 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
     }
   };
 
-  const handlePlay = (det: TrackedEpisodeRelease, forceBrowser: boolean = false) => {
-    const playerPref = readStorage('tg_player_pref', 'vlc');
-    if (playerPref === 'vlc' && !forceBrowser) {
-      void handleLaunchVlc(det);
-      return;
-    }
-    const prog = getWatchProgress(det.chat_id, det.message_id);
-    const resumeSec = prog ? (prog.playback_seconds || prog.last_position_seconds || 0) : 0;
-    const videoObj: CinemaVideo = {
-      chat_id: det.chat_id,
-      message_id: det.message_id,
-      filename: det.filename,
-      size: det.file_size || 0,
-      playback_seconds: resumeSec,
-      last_chunk_index: prog?.last_chunk_index,
-      last_byte_offset: prog?.last_byte_offset,
-    };
-    if (onPlayVideo) {
-      onPlayVideo(videoObj);
-    } else {
-      setPreviewVideo(videoObj);
-    }
-  };
-
-  const activeDetections = useMemo(
-    () =>
-      detections
-        .filter((d) => d.status !== 'watched')
-        .sort((a, b) => a.season - b.season || a.episode_start - b.episode_start || b.updated_at - a.updated_at),
-    [detections]
-  );
-
-  const showGroups = useMemo(() => {
-    const ruleById = new Map(rules.map((r) => [r.id, r]));
-    const grouped = new Map<string, TrackedEpisodeRelease[]>();
-
-    for (const rule of rules) {
-      grouped.set(rule.id, []);
-    }
-
-    for (const det of detections) {
-      const key = det.rule_id || det.series_title || 'unknown';
-      const arr = grouped.get(key);
-      if (arr) {
-        arr.push(det);
-      } else {
-        grouped.set(key, [det]);
-      }
-    }
-
-    const groups = Array.from(grouped.entries()).map(([key, allDets]) => {
-      const rule = ruleById.get(key) || null;
-      const showTitle = rule?.title || allDets[0]?.series_title || 'Unknown Series';
-      const activeCount = allDets.filter((d) => d.status !== 'watched').length;
-      const watchedCount = allDets.length - activeCount;
-
-      const visibleDets = allDets
-        .filter((d) => showWatchedHistory || d.status !== 'watched' || Boolean(recentlyAutoWatched[d.id]))
-        .sort((a, b) => {
-          const aWatched = a.status === 'watched' && !recentlyAutoWatched[a.id] ? 1 : 0;
-          const bWatched = b.status === 'watched' && !recentlyAutoWatched[b.id] ? 1 : 0;
-          if (aWatched !== bWatched) return aWatched - bWatched;
-          if (aWatched === 0) {
-            return a.season - b.season || a.episode_start - b.episode_start || b.updated_at - a.updated_at;
-          }
-          return b.updated_at - a.updated_at;
-        });
-
-      const seasonMap = new Map<number, TrackedEpisodeRelease[]>();
-      for (const det of visibleDets) {
-        const sNum = det.season || 1;
-        const arr = seasonMap.get(sNum);
-        if (arr) {
-          arr.push(det);
-        } else {
-          seasonMap.set(sNum, [det]);
-        }
-      }
-
-      const seasons = Array.from(seasonMap.entries())
-        .sort(([a], [b]) => a - b)
-        .map(([seasonNumber, episodes]) => ({
-          seasonNumber,
-          seasonLabel: seasonNumber === 0 ? 'Specials' : `Season ${seasonNumber}`,
-          episodes,
-          totalBytes: episodes.reduce((sum, ep) => sum + (ep.file_size || 0), 0),
-        }));
-
-      const totalBytes = visibleDets.reduce((sum, d) => sum + (d.file_size || 0), 0);
-      const latestTimestamp = allDets.reduce(
-        (maxTs, d) => Math.max(maxTs, d.posted_at || d.detected_at || d.updated_at || 0),
-        0
-      );
-      const leadDetection =
-        allDets.find((d) => d.status !== 'watched') ||
-        [...allDets].sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0))[0] ||
-        null;
-
-      return {
-        id: rule?.id || key,
-        title: showTitle,
-        rule,
-        allCount: allDets.length,
-        activeCount,
-        watchedCount,
-        visibleCount: visibleDets.length,
-        seasons,
-        totalBytes,
-        latestTimestamp,
-        latestDateFormatted: latestTimestamp ? formatMediaDate(latestTimestamp) : '',
-        leadDetection,
-      };
-    });
-
-    return groups.sort((a, b) => {
-      if ((a.activeCount > 0) !== (b.activeCount > 0)) {
-        return a.activeCount > 0 ? -1 : 1;
-      }
-      if (b.latestTimestamp !== a.latestTimestamp) {
-        return b.latestTimestamp - a.latestTimestamp;
-      }
-      const aEnabled = a.rule?.enabled ?? true;
-      const bEnabled = b.rule?.enabled ?? true;
-      if (aEnabled !== bEnabled) {
-        return aEnabled ? -1 : 1;
-      }
-      return a.title.localeCompare(b.title);
-    });
-  }, [detections, rules, showWatchedHistory, recentlyAutoWatched]);
-
-  const activeShow = useMemo(() => {
-    if (showGroups.length === 0) return null;
-    const targetId = selectedRuleFilter || selectedShowId;
-    return (targetId ? showGroups.find((g) => g.id === targetId) : null) || showGroups[0];
-  }, [showGroups, selectedRuleFilter, selectedShowId]);
-
   const activeRuleId = activeShow?.rule?.id || null;
   const activeRuleDiscoveryStatus = activeRuleId ? discoveryStatuses[activeRuleId]?.status : undefined;
 
@@ -979,29 +1313,544 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
     prevDiscoveryStatusRef.current = { ruleId: activeRuleId, status: activeRuleDiscoveryStatus };
   }, [activeRuleId, activeRuleDiscoveryStatus, loadState]);
 
+  // Poll discovery status while running, with a graceful 90s timeout guard for stuck 'running' rows
   useEffect(() => {
     if (!activeRuleId || activeRuleDiscoveryStatus !== 'running') return;
+    if (!discoveryPollStartRef.current[activeRuleId]) {
+      discoveryPollStartRef.current[activeRuleId] = Date.now();
+    }
     const timer = setInterval(() => {
-      if (mountedRef.current) {
-        void loadDiscoveryStatus(activeRuleId);
+      if (!mountedRef.current) return;
+      const elapsed = Date.now() - (discoveryPollStartRef.current[activeRuleId] || 0);
+      if (elapsed > 90_000) {
+        clearInterval(timer);
+        return;
       }
+      void loadDiscoveryStatus(activeRuleId);
     }, 3000);
     return () => clearInterval(timer);
   }, [activeRuleId, activeRuleDiscoveryStatus, loadDiscoveryStatus]);
-
-  const isBannerVisibleInActiveGrid = useMemo(() => {
-    if (!autoWatchedBanner || !activeShow) return false;
-    const currentSeasonNum = activeSeasons[activeShow.id] ?? activeShow.seasons[0]?.seasonNumber ?? 1;
-    const currentSeason =
-      activeShow.seasons.find((s) => s.seasonNumber === currentSeasonNum) || activeShow.seasons[0] || null;
-    return Boolean(currentSeason?.episodes.some((d) => d.id === autoWatchedBanner.detectionId));
-  }, [autoWatchedBanner, activeShow, activeSeasons]);
 
   const handlePickChat = (chat: ChatItem) => {
     const ch = chat.username ? `@${chat.username}` : String(chat.id);
     setSourceChannels((prev) => (prev.includes(ch) ? prev : [...prev, ch]));
   };
 
+  // Shared Search Bots configuration panel (ONLY rendered inside Add or Edit context!)
+  const renderDiscoveryConfigPanel = () => {
+    if (!showDiscoveryConfig) return null;
+    return (
+      <div className="p-3 rounded-xl border border-primary/25 bg-card/90 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Bot className="w-3.5 h-3.5 text-primary shrink-0" />
+            <span className="text-xs font-semibold text-foreground">Search Bots &amp; Auto-Join Discovery</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={discoveryLoadingBots}
+              onClick={() => void loadDiscoveryConfig(true)}
+              className="h-6.5 px-2 text-[11px] gap-1 cursor-pointer"
+            >
+              <RefreshCw className={`w-3 h-3 ${discoveryLoadingBots ? 'animate-spin' : ''}`} />
+              <span>Refresh</span>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="default"
+              disabled={discoverySaving}
+              onClick={() => void handleSaveDiscoveryConfig()}
+              className="h-6.5 px-2.5 text-[11px] gap-1 cursor-pointer"
+            >
+              <Check className="w-3 h-3" />
+              <span>{discoverySaving ? 'Saving...' : 'Save Bots'}</span>
+            </Button>
+          </div>
+        </div>
+
+        {discoveryLoadingBots ? (
+          <div className="text-[11px] text-muted-foreground py-1">Loading bot dialogs...</div>
+        ) : discoveryBots.length === 0 ? (
+          <div className="text-[11px] text-muted-foreground py-1">
+            No bot dialogs detected. Start a chat with a search bot in Telegram, then click Refresh.
+          </div>
+        ) : (
+          <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto pr-1">
+            {discoveryBots.map((bot) => {
+              const botId = String(bot.id);
+              const checked = selectedBotIds.includes(botId);
+              return (
+                <label
+                  key={botId}
+                  className={`inline-flex items-center gap-1.5 text-[11px] px-2 py-0.5 rounded-lg border cursor-pointer transition-colors ${
+                    checked
+                      ? 'border-primary/50 bg-primary/10 text-primary font-medium'
+                      : 'border-border/60 bg-background/60 text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  <Checkbox
+                    checked={checked}
+                    onCheckedChange={() => handleToggleDiscoveryBot(botId)}
+                    className="h-3 w-3"
+                  />
+                  <span className="truncate max-w-[160px]">{bot.title || bot.username || botId}</span>
+                  {bot.username && <span className="text-[9px] opacity-70">@{bot.username}</span>}
+                </label>
+              );
+            })}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-border/30">
+          <label className="inline-flex items-center gap-1.5 text-[11px] text-foreground cursor-pointer">
+            <Checkbox
+              checked={publicOnly}
+              onCheckedChange={(v) => setPublicOnly(Boolean(v))}
+              className="h-3 w-3"
+            />
+            <ShieldCheck className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span>Public chats only</span>
+          </label>
+          <label className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
+            <span>Re-discover:</span>
+            <select
+              value={staleDays}
+              onChange={(e) => setStaleDays(Math.min(7, Math.max(5, Number(e.target.value) || 5)))}
+              className="h-6.5 rounded-md border border-border/60 bg-background px-1.5 text-[11px] text-foreground"
+              aria-label="Stale re-discovery threshold in days"
+            >
+              <option value={5}>5d</option>
+              <option value={6}>6d</option>
+              <option value={7}>7d</option>
+            </select>
+          </label>
+        </div>
+      </div>
+    );
+  };
+
+  // Shared metadata preview card for Add / Edit forms
+  const renderMetadataPreview = () => {
+    if (metaLoading) {
+      return (
+        <div className="flex items-center gap-2 px-3 py-2 rounded-lg border border-border/50 bg-muted/30 text-[11px] text-muted-foreground">
+          <Loader2 className="w-3.5 h-3.5 animate-spin text-primary shrink-0" />
+          <span>Looking up show details from web...</span>
+        </div>
+      );
+    }
+    if (metaError) {
+      return (
+        <div className="px-3 py-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 text-[11px] text-amber-800 dark:text-amber-300">
+          {metaError}
+        </div>
+      );
+    }
+    if (metaNotFound) {
+      return (
+        <div className="px-3 py-1.5 rounded-lg border border-border/50 bg-muted/25 text-[11px] text-muted-foreground">
+          No web metadata found for &ldquo;{title.trim()}&rdquo;. You can still track it manually.
+        </div>
+      );
+    }
+    if (!metaResult) return null;
+
+    const year = extractYear(metaResult.premiered);
+    const latestStr =
+      metaResult.web_latest_season && metaResult.web_latest_episode !== undefined && metaResult.web_latest_episode !== null
+        ? formatCutoffBadge(metaResult.web_latest_season, metaResult.web_latest_episode)
+        : null;
+
+    return (
+      <div className="flex gap-3 p-2.5 rounded-xl border border-primary/25 bg-primary/5">
+        {metaResult.poster_url ? (
+          <img
+            src={metaResult.poster_url}
+            alt={metaResult.title}
+            className="w-12 h-[72px] rounded-md object-cover border border-border/60 shrink-0 bg-zinc-900"
+            onError={(e) => {
+              (e.currentTarget as HTMLElement).style.display = 'none';
+            }}
+          />
+        ) : (
+          <div className="w-12 h-[72px] rounded-md bg-muted border border-border/60 shrink-0 flex items-center justify-center text-[10px] font-bold text-primary/80">
+            {getSeriesInitials(metaResult.title || title)}
+          </div>
+        )}
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-xs font-semibold text-foreground truncate">{metaResult.title}</span>
+            {year && <span className="text-[10px] text-muted-foreground font-mono">({year})</span>}
+            {metaResult.web_status && (
+              <Badge variant="outline" className={`text-[9px] h-4 px-1.5 ${getWebStatusBadgeClass(metaResult.web_status)}`}>
+                {metaResult.web_status}
+              </Badge>
+            )}
+            {metaResult.language && (
+              <Badge variant="secondary" className="text-[9px] h-4 px-1.5">
+                {metaResult.language}
+              </Badge>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-muted-foreground font-mono">
+            {metaResult.web_seasons ? <span>{metaResult.web_seasons} Season{metaResult.web_seasons === 1 ? '' : 's'}</span> : null}
+            {latestStr && <span>• Latest {latestStr}</span>}
+            {metaResult.network && <span>• {metaResult.network}</span>}
+            {Array.isArray(metaResult.genres) && metaResult.genres.length > 0 && (
+              <span className="font-sans">• {metaResult.genres.slice(0, 3).join(', ')}</span>
+            )}
+          </div>
+          {metaResult.overview && (
+            <p className="text-[10px] text-muted-foreground line-clamp-2 leading-snug">
+              {metaResult.overview}
+            </p>
+          )}
+          <div className="flex items-center gap-2 pt-0.5">
+            <button
+              type="button"
+              onClick={() => applyMetadataToForm(metaResult, true)}
+              className="text-[10px] text-primary hover:underline inline-flex items-center gap-1 cursor-pointer font-medium"
+            >
+              <Sparkles className="w-2.5 h-2.5" />
+              Apply season/ep &amp; aliases
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  // Shared Add/Edit form body
+  const renderRuleForm = (mode: 'add' | 'edit') => (
+    <form
+      onSubmit={handleSaveRule}
+      className={
+        mode === 'edit'
+          ? 'p-3.5 rounded-xl border border-primary/30 bg-background/80 space-y-3 mt-2'
+          : 'shrink-0 p-3.5 rounded-xl border border-primary/30 bg-background/80 space-y-3'
+      }
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-semibold text-foreground">
+          {mode === 'edit' ? `Edit Settings: ${title}` : 'Track New Series'}
+        </span>
+        <div className="flex items-center gap-2">
+          <span className="text-[11px] font-mono text-primary">
+            {formatNextPreview(lastSeason, lastEpisode)}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              resetForm();
+              if (mode === 'add') setShowAddForm(false);
+            }}
+            className="text-muted-foreground hover:text-foreground p-0.5 cursor-pointer"
+            aria-label="Close form"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-4 gap-2.5">
+        <div className="md:col-span-2 space-y-1">
+          <label htmlFor={`sw-title-${mode}`} className="text-[11px] font-medium text-muted-foreground">
+            Series / Show Title
+          </label>
+          <div className="flex items-center gap-1.5">
+            <Input
+              id={`sw-title-${mode}`}
+              placeholder="e.g. Heart Beat"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              className="h-8 text-xs flex-1"
+            />
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={metaLoading || title.trim().length < 2}
+              onClick={() => void fetchShowMetadata(title, mode === 'add')}
+              className="h-8 px-2.5 text-[11px] gap-1 shrink-0 cursor-pointer"
+              title="Fetch poster, status, seasons & aliases from web"
+            >
+              {metaLoading ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+              <span className="hidden sm:inline">Fetch Details</span>
+            </Button>
+          </div>
+        </div>
+        <div className="space-y-1">
+          <label htmlFor={`sw-season-${mode}`} className="text-[11px] font-medium text-muted-foreground">
+            Target Season
+          </label>
+          <Input
+            id={`sw-season-${mode}`}
+            type="number"
+            min={0}
+            max={99}
+            value={lastSeason}
+            onChange={(e) => {
+              setUserEditedCutoff(true);
+              setLastSeason(e.target.value);
+            }}
+            className="h-8 text-xs"
+          />
+        </div>
+        <div className="space-y-1">
+          <label htmlFor={`sw-episode-${mode}`} className="text-[11px] font-medium text-muted-foreground">
+            After Episode
+          </label>
+          <Input
+            id={`sw-episode-${mode}`}
+            type="number"
+            min={0}
+            max={9999}
+            value={lastEpisode}
+            onChange={(e) => {
+              setUserEditedCutoff(true);
+              setLastEpisode(e.target.value);
+            }}
+            className="h-8 text-xs"
+          />
+        </div>
+      </div>
+
+      {renderMetadataPreview()}
+
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+        <div className="space-y-1">
+          <label htmlFor={`sw-pref-q-${mode}`} className="text-[11px] font-medium text-muted-foreground">
+            Quality Picker
+          </label>
+          <select
+            id={`sw-pref-q-${mode}`}
+            value={preferredQuality}
+            onChange={(e) => setPreferredQuality(Number(e.target.value))}
+            className="w-full h-8 rounded-md border border-input bg-background text-foreground px-2.5 text-xs focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer"
+          >
+            {QUALITY_TARGET_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value} className="bg-card text-foreground">
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="space-y-1">
+          <label htmlFor={`sw-min-q-${mode}`} className="text-[11px] font-medium text-muted-foreground">
+            Min Resolution
+          </label>
+          <select
+            id={`sw-min-q-${mode}`}
+            value={minQuality}
+            onChange={(e) => setMinQuality(Number(e.target.value))}
+            className="w-full h-8 rounded-md border border-input bg-background text-foreground px-2.5 text-xs focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer"
+          >
+            {MIN_QUALITY_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value} className="bg-card text-foreground">
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="space-y-1">
+          <label htmlFor={`sw-aliases-${mode}`} className="text-[11px] font-medium text-muted-foreground">
+            Aliases (comma separated)
+          </label>
+          <Input
+            id={`sw-aliases-${mode}`}
+            placeholder="e.g. HeartBeat Tamil, HB S03"
+            value={aliasesInput}
+            onChange={(e) => {
+              setUserEditedAliases(true);
+              setAliasesInput(e.target.value);
+            }}
+            className="h-8 text-xs"
+          />
+        </div>
+      </div>
+
+      {/* Contextual toggles (Notify / Save to Me / Auto FDM / Wait / Search Bots) live ONLY here */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1.5 border-t border-border/30">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <button
+            type="button"
+            onClick={() => setAutoNotify((v) => !v)}
+            aria-pressed={autoNotify}
+            className={`text-[11px] px-2.5 py-1 rounded-md border inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+              autoNotify
+                ? 'border-primary/40 bg-primary/10 text-primary font-medium'
+                : 'border-border/60 text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            <Bell className="w-3 h-3" /> Notify
+          </button>
+          <button
+            type="button"
+            onClick={() => setAutoSaveMe((v) => !v)}
+            aria-pressed={autoSaveMe}
+            className={`text-[11px] px-2.5 py-1 rounded-md border inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+              autoSaveMe
+                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 font-medium'
+                : 'border-border/60 text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            <Bookmark className="w-3 h-3" /> Save to Me
+          </button>
+          <button
+            type="button"
+            onClick={() => setAutoDownload((v) => !v)}
+            aria-pressed={autoDownload}
+            className={`text-[11px] px-2.5 py-1 rounded-md border inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+              autoDownload
+                ? 'border-sky-500/40 bg-sky-500/15 text-sky-700 dark:text-sky-400 font-medium'
+                : 'border-border/60 text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            <Download className="w-3 h-3" /> Auto FDM
+          </button>
+          <select
+            aria-label="Quality batch wait window"
+            value={qualityWaitSecs}
+            onChange={(e) => setQualityWaitSecs(Number(e.target.value))}
+            className="h-7 rounded-md border border-input bg-background text-foreground px-1.5 text-[11px] cursor-pointer"
+          >
+            <option value={0}>Instant</option>
+            <option value={25}>25s Wait</option>
+            <option value={60}>60s Wait</option>
+          </select>
+        </div>
+
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <Button
+            type="button"
+            variant={showDiscoveryConfig ? 'secondary' : 'outline'}
+            size="sm"
+            onClick={() => {
+              const next = !showDiscoveryConfig;
+              setShowDiscoveryConfig(next);
+              if (next) void loadDiscoveryConfig(true);
+            }}
+            className="h-7.5 text-[11px] gap-1 cursor-pointer"
+          >
+            <Bot className="w-3 h-3" />
+            <span>Search Bots</span>
+            {selectedBotIds.length > 0 && (
+              <Badge variant="secondary" className="text-[9px] h-4 px-1">
+                {selectedBotIds.length}
+              </Badge>
+            )}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setChannelPickerOpen(true)}
+            className="h-7.5 text-[11px] gap-1 cursor-pointer"
+          >
+            <Plus className="w-3 h-3" />
+            <span>{sourceChannels.length ? `${sourceChannels.length} Chat(s)` : 'All Chats'}</span>
+          </Button>
+          <Button type="submit" size="sm" disabled={scanning} className="h-7.5 text-[11px] px-3.5 cursor-pointer">
+            {scanning ? 'Saving...' : mode === 'edit' ? 'Save & Scan' : 'Start Watching'}
+          </Button>
+        </div>
+      </div>
+
+      {sourceChannels.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {sourceChannels.map((ch) => (
+            <span key={ch} className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-md bg-muted border border-border font-mono">
+              {ch}
+              <button
+                type="button"
+                onClick={() => setSourceChannels((prev) => prev.filter((x) => x !== ch))}
+                aria-label={`Remove ${ch}`}
+                className="text-muted-foreground hover:text-destructive cursor-pointer"
+              >
+                <X className="w-2.5 h-2.5" />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+
+      {mode === 'edit' && editingRuleId && (() => {
+        const editRule = rules.find((r) => r.id === editingRuleId);
+        if (!editRule) return null;
+        return (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border/30">
+            <div className="flex items-center gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={busyActionId !== null}
+                onClick={() => void handleToggleRuleField(editRule, 'enabled')}
+                className="h-7 px-2.5 text-[11px] gap-1.5 cursor-pointer"
+              >
+                {editRule.enabled ? (
+                  <>
+                    <Pause className="w-3 h-3 text-amber-600 dark:text-amber-400" />
+                    <span>Pause Watching</span>
+                  </>
+                ) : (
+                  <>
+                    <Play className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                    <span>Resume Watching</span>
+                  </>
+                )}
+              </Button>
+            </div>
+
+            {confirmDeleteRuleId === editRule.id ? (
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] text-destructive font-medium">Stop tracking this show?</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="destructive"
+                  disabled={busyActionId === `delete_${editRule.id}`}
+                  onClick={() => void handleDeleteRule(editRule)}
+                  className="h-7 px-2.5 text-[11px] cursor-pointer"
+                >
+                  Confirm Remove
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setConfirmDeleteRuleId(null)}
+                  className="h-7 px-2 text-[11px] cursor-pointer"
+                >
+                  Cancel
+                </Button>
+              </div>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={busyActionId !== null}
+                onClick={() => setConfirmDeleteRuleId(editRule.id)}
+                className="h-7 px-2.5 text-[11px] gap-1.5 text-destructive hover:bg-destructive/10 cursor-pointer"
+              >
+                <Trash2 className="w-3 h-3" />
+                <span>Stop Tracking</span>
+              </Button>
+            )}
+          </div>
+        );
+      })()}
+
+      {renderDiscoveryConfigPanel()}
+    </form>
+  );
+
+  // Compact / Docked sidebar mode
   if (compact) {
     const compactVisible = showAllCompactDetections ? activeDetections : activeDetections.slice(0, 4);
     return (
@@ -1015,9 +1864,12 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
           >
             <Tv className="w-3.5 h-3.5 text-primary shrink-0" />
             <span className="text-xs font-semibold truncate">Auto Watch Series ({rules.length})</span>
-            {rules.length > 0 && (
-              showCompactRules ? <ChevronUp className="w-3 h-3 text-muted-foreground shrink-0" /> : <ChevronDown className="w-3 h-3 text-muted-foreground shrink-0" />
-            )}
+            {rules.length > 0 &&
+              (showCompactRules ? (
+                <ChevronUp className="w-3 h-3 text-muted-foreground shrink-0" />
+              ) : (
+                <ChevronDown className="w-3 h-3 text-muted-foreground shrink-0" />
+              ))}
             {activeDetections.length > 0 && (
               <Badge variant="default" className="text-[9px] h-4 px-1.5 shrink-0">
                 {activeDetections.length} New
@@ -1040,7 +1892,7 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
               size="icon"
               variant="ghost"
               onClick={() => {
-                if (showAddForm) {
+                if (showAddForm || editingRuleId) {
                   resetForm();
                   setShowAddForm(false);
                 } else {
@@ -1049,204 +1901,19 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                 }
               }}
               className="h-6 w-6 cursor-pointer"
-              title={showAddForm ? 'Close track series form' : 'Track upcoming series'}
-              aria-label={showAddForm ? 'Close track series form' : 'Track upcoming series'}
+              title={showAddForm || editingRuleId ? 'Close form' : 'Track upcoming series'}
+              aria-label={showAddForm || editingRuleId ? 'Close form' : 'Track upcoming series'}
             >
-              {showAddForm ? <X className="w-3 h-3 text-primary" /> : <Plus className="w-3 h-3 text-primary" />}
-            </Button>
-          </div>
-        </div>
-
-      {showDiscoveryConfig && (
-        <div className="shrink-0 p-3 rounded-xl border border-primary/25 bg-background/70 space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Bot className="w-4 h-4 text-primary shrink-0" />
-              <span className="text-xs font-semibold text-foreground">Search Bots &amp; Auto-Join Discovery</span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                disabled={discoveryLoadingBots}
-                onClick={() => void loadDiscoveryConfig(true)}
-                className="h-7 px-2 text-[11px] gap-1 cursor-pointer"
-              >
-                <RefreshCw className={`w-3 h-3 ${discoveryLoadingBots ? 'animate-spin' : ''}`} />
-                <span>Refresh Bots</span>
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="default"
-                disabled={discoverySaving}
-                onClick={() => void handleSaveDiscoveryConfig()}
-                className="h-7 px-2.5 text-[11px] gap-1 cursor-pointer"
-              >
-                <Check className="w-3 h-3" />
-                <span>{discoverySaving ? 'Saving...' : 'Save'}</span>
-              </Button>
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <p className="text-[11px] text-muted-foreground">
-              Select Telegram search bots to query when tracking a new show or clicking Discover.
-            </p>
-            {discoveryLoadingBots ? (
-              <div className="text-[11px] text-muted-foreground py-1">Loading bot dialogs...</div>
-            ) : discoveryBots.length === 0 ? (
-              <div className="text-[11px] text-muted-foreground py-1">
-                No bot dialogs detected. Start a chat with a search bot in Telegram, then click Refresh Bots.
-              </div>
-            ) : (
-              <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto pr-1">
-                {discoveryBots.map((bot) => {
-                  const botId = String(bot.id);
-                  const checked = selectedBotIds.includes(botId);
-                  return (
-                    <label
-                      key={botId}
-                      className={`inline-flex items-center gap-1.5 text-[11px] px-2.5 py-1 rounded-lg border cursor-pointer transition-colors ${
-                        checked
-                          ? 'border-primary/50 bg-primary/10 text-primary font-medium'
-                          : 'border-border/60 bg-card/60 text-muted-foreground hover:text-foreground'
-                      }`}
-                    >
-                      <Checkbox
-                        checked={checked}
-                        onCheckedChange={() => handleToggleDiscoveryBot(botId)}
-                        className="h-3.5 w-3.5"
-                      />
-                      <span className="truncate max-w-[180px]">{bot.title || bot.username || botId}</span>
-                      {bot.username && (
-                        <span className="text-[10px] opacity-70">@{bot.username}</span>
-                      )}
-                    </label>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-border/30">
-            <label className="inline-flex items-center gap-2 text-[11px] text-foreground cursor-pointer">
-              <Checkbox
-                checked={publicOnly}
-                onCheckedChange={(v) => setPublicOnly(Boolean(v))}
-                className="h-3.5 w-3.5"
-              />
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <span>Public chats only (skip private t.me/+ join&rarr;leave)</span>
-            </label>
-            <label className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
-              <span>Stale re-discovery:</span>
-              <select
-                value={staleDays}
-                onChange={(e) => setStaleDays(Math.min(7, Math.max(5, Number(e.target.value) || 5)))}
-                className="h-7 rounded-md border border-border/60 bg-background px-2 text-[11px] text-foreground"
-                aria-label="Stale re-discovery threshold in days"
-              >
-                <option value={5}>5 days (default)</option>
-                <option value={6}>6 days</option>
-                <option value={7}>7 days</option>
-              </select>
-            </label>
-          </div>
-        </div>
-      )}
-
-      {(lastScanNotice || status?.last_sweep_at || status?.last_scan_stats?.last_error) && (() => {
-        const stats = lastScanNotice
-          ? {
-              scannedChats: lastScanNotice.scannedChats ?? status?.last_scan_stats?.scanned_chats,
-              globalHits: lastScanNotice.globalHits ?? status?.last_scan_stats?.global_hits,
-              matched: lastScanNotice.matched ?? status?.last_scan_stats?.matched,
-              timestamp: lastScanNotice.timestamp,
-              reason: lastScanNotice.reason,
-              cooldownRemaining: lastScanNotice.cooldownRemaining,
-              error: lastScanNotice.error ?? status?.last_scan_stats?.last_error,
-            }
-          : {
-              scannedChats: status?.last_scan_stats?.scanned_chats,
-              globalHits: status?.last_scan_stats?.global_hits,
-              matched: status?.last_scan_stats?.matched,
-              timestamp: status?.last_sweep_at || 0,
-              reason: null as string | null,
-              cooldownRemaining: undefined as number | undefined,
-              error: status?.last_scan_stats?.last_error || null,
-            };
-
-        const isWarning = stats.reason === 'flood_wait_cooldown' || Boolean(stats.error);
-        const relTime = stats.timestamp ? formatTimeAgo(stats.timestamp) : '';
-
-        return (
-          <div
-            className={`shrink-0 px-3 py-1.5 rounded-lg border text-[11px] flex flex-wrap items-center justify-between gap-2 font-mono ${
-              isWarning
-                ? 'bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-300'
-                : 'bg-muted/35 border-border/50 text-muted-foreground'
-            }`}
-          >
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
-              <span className="font-semibold text-foreground/90">Last Scan:</span>
-              {stats.reason === 'flood_wait_cooldown' ? (
-                <span>Cooldown ({stats.cooldownRemaining || 30}s FloodWait)</span>
-              ) : stats.error ? (
-                <span className="truncate">{stats.error}</span>
+              {showAddForm || editingRuleId ? (
+                <X className="w-3 h-3 text-primary" />
               ) : (
-                <>
-                  {typeof stats.scannedChats === 'number' && <span>{stats.scannedChats} chats</span>}
-                  {typeof stats.globalHits === 'number' && stats.globalHits > 0 && (
-                    <span>• {stats.globalHits} search hits</span>
-                  )}
-                  {typeof stats.matched === 'number' && (
-                    <span className={stats.matched > 0 ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : ''}>
-                      • {stats.matched} matched
-                    </span>
-                  )}
-                </>
+                <Plus className="w-3 h-3 text-primary" />
               )}
-            </div>
-            {relTime && <span className="shrink-0 opacity-80">{relTime}</span>}
-          </div>
-        );
-      })()}
-
-      {autoWatchedBanner && !isBannerVisibleInActiveGrid && (
-        <div className="shrink-0 px-3 py-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200 text-xs flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-            <span className="truncate">
-              Marked <span className="font-semibold">{autoWatchedBanner.seriesTitle}</span>
-              {autoWatchedBanner.episodeLabel ? ` ${autoWatchedBanner.episodeLabel}` : ''} watched (≥90% playback).
-            </span>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={busyActionId !== null}
-              onClick={() => void handleUndoAutoWatched(autoWatchedBanner.detectionId)}
-              className="h-6 px-2 text-[11px] gap-1 border-emerald-500/40 hover:bg-emerald-500/20 cursor-pointer"
-            >
-              <Undo2 className="w-3 h-3" />
-              <span>Undo</span>
             </Button>
-            <button
-              type="button"
-              onClick={() => setAutoWatchedBanner(null)}
-              aria-label="Dismiss auto-watched notice"
-              className="p-1 text-emerald-700/70 dark:text-emerald-300/70 hover:text-foreground cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
           </div>
         </div>
-      )}
 
-      {loadError && (
+        {loadError && (
           <div className="p-2 rounded-lg bg-destructive/10 border border-destructive/20 text-destructive text-[11px] flex items-center justify-between gap-2">
             <span className="truncate">{loadError}</span>
             <Button size="sm" variant="outline" onClick={loadState} className="h-6 px-2 text-[10px] shrink-0 cursor-pointer">
@@ -1255,15 +1922,36 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
           </div>
         )}
 
-        {showAddForm && (
+        {(showAddForm || editingRuleId) && (
           <form onSubmit={handleSaveRule} className="space-y-1.5 pt-1 border-t border-border/40">
-            <Input
-              aria-label="Series title"
-              placeholder="Show title (e.g. Heart Beat)"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              className="h-7 text-xs"
-            />
+            <div className="flex items-center gap-1">
+              <Input
+                aria-label="Series title"
+                placeholder="Show title (e.g. Heart Beat)"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                className="h-7 text-xs flex-1"
+              />
+              <Button
+                type="button"
+                size="icon"
+                variant="outline"
+                disabled={metaLoading || title.trim().length < 2}
+                onClick={() => void fetchShowMetadata(title, !editingRuleId)}
+                className="h-7 w-7 shrink-0 cursor-pointer"
+                title="Fetch show details"
+              >
+                {metaLoading ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+              </Button>
+            </div>
+            {metaResult && (
+              <div className="text-[10px] px-2 py-1 rounded bg-primary/10 text-foreground flex items-center justify-between gap-1">
+                <span className="truncate font-medium">{metaResult.title}</span>
+                {metaResult.web_status && (
+                  <span className="text-[9px] text-muted-foreground shrink-0">{metaResult.web_status}</span>
+                )}
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-1.5">
               <Input
                 aria-label="Latest seen season"
@@ -1271,7 +1959,10 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                 min={0}
                 placeholder="Season"
                 value={lastSeason}
-                onChange={(e) => setLastSeason(e.target.value)}
+                onChange={(e) => {
+                  setUserEditedCutoff(true);
+                  setLastSeason(e.target.value);
+                }}
                 className="h-7 text-xs"
               />
               <Input
@@ -1280,7 +1971,10 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                 min={0}
                 placeholder="After Ep"
                 value={lastEpisode}
-                onChange={(e) => setLastEpisode(e.target.value)}
+                onChange={(e) => {
+                  setUserEditedCutoff(true);
+                  setLastEpisode(e.target.value);
+                }}
                 className="h-7 text-xs"
               />
             </div>
@@ -1295,11 +1989,36 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                   <option key={opt.value} value={opt.value}>{opt.label}</option>
                 ))}
               </select>
-              <label className="inline-flex items-center gap-1.5 text-[11px] px-1 cursor-pointer">
-                <Checkbox checked={autoDownload} onCheckedChange={(v) => setAutoDownload(Boolean(v))} />
+              <Button
+                type="button"
+                variant={showDiscoveryConfig ? 'secondary' : 'outline'}
+                size="sm"
+                onClick={() => {
+                  const next = !showDiscoveryConfig;
+                  setShowDiscoveryConfig(next);
+                  if (next) void loadDiscoveryConfig(true);
+                }}
+                className="h-7 text-[10px] gap-1 cursor-pointer"
+              >
+                <Bot className="w-3 h-3" />
+                <span>Search Bots</span>
+              </Button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-[10px] pt-0.5">
+              <label className="inline-flex items-center gap-1 cursor-pointer">
+                <Checkbox checked={autoNotify} onCheckedChange={(v) => setAutoNotify(Boolean(v))} className="h-3 w-3" />
+                <span>Notify</span>
+              </label>
+              <label className="inline-flex items-center gap-1 cursor-pointer">
+                <Checkbox checked={autoSaveMe} onCheckedChange={(v) => setAutoSaveMe(Boolean(v))} className="h-3 w-3" />
+                <span>Save Me</span>
+              </label>
+              <label className="inline-flex items-center gap-1 cursor-pointer">
+                <Checkbox checked={autoDownload} onCheckedChange={(v) => setAutoDownload(Boolean(v))} className="h-3 w-3" />
                 <span>Auto FDM</span>
               </label>
             </div>
+            {renderDiscoveryConfigPanel()}
             <div className="text-[10px] text-primary/90 font-mono px-0.5">
               {formatNextPreview(lastSeason, lastEpisode)}
             </div>
@@ -1327,7 +2046,6 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                     disabled={busyActionId !== null}
                     onClick={() => startEditRule(rule)}
                     aria-label={`Edit ${rule.title}`}
-                    title="Edit target episode & settings"
                     className="p-1 text-muted-foreground hover:text-primary cursor-pointer disabled:opacity-50"
                   >
                     <Pencil className="w-3 h-3" />
@@ -1339,7 +2057,11 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                     aria-label={rule.enabled ? `Pause ${rule.title}` : `Resume ${rule.title}`}
                     className="p-1 text-muted-foreground hover:text-foreground cursor-pointer disabled:opacity-50"
                   >
-                    {rule.enabled ? <Pause className="w-3 h-3 text-amber-600 dark:text-amber-400" /> : <Play className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />}
+                    {rule.enabled ? (
+                      <Pause className="w-3 h-3 text-amber-600 dark:text-amber-400" />
+                    ) : (
+                      <Play className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                    )}
                   </button>
                   {confirmDeleteRuleId === rule.id ? (
                     <button
@@ -1391,23 +2113,9 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                 onClick={() => handleDetectionAction(det, 'download')}
                 className="h-6 text-[10px] px-1.5 cursor-pointer"
                 title="Send to FDM"
-                aria-label={`Send ${det.series_title} ${det.episode_label} to FDM`}
               >
                 <Download className="w-2.5 h-2.5" />
               </Button>
-              {!det.saved_to_me && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={busyActionId === `${det.id}_save_me`}
-                  onClick={() => handleDetectionAction(det, 'save_me')}
-                  className="h-6 text-[10px] px-1.5 cursor-pointer"
-                  title="Forward to Saved Messages"
-                  aria-label={`Save ${det.series_title} ${det.episode_label} to Saved Messages`}
-                >
-                  Me
-                </Button>
-              )}
               <Button
                 size="sm"
                 variant="outline"
@@ -1415,7 +2123,6 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                 onClick={() => handleDetectionAction(det, 'watched')}
                 className="h-6 text-[10px] px-1.5 text-emerald-700 dark:text-emerald-400 cursor-pointer"
                 title="Mark watched"
-                aria-label={`Mark ${det.series_title} ${det.episode_label} watched`}
               >
                 <Check className="w-2.5 h-2.5" />
               </Button>
@@ -1435,70 +2142,78 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
     );
   }
 
+  // Compute inline scan summary for the single unified header
+  const scanSummary = lastScanNotice
+    ? {
+        scannedChats: lastScanNotice.scannedChats ?? status?.last_scan_stats?.scanned_chats,
+        matched: lastScanNotice.matched ?? status?.last_scan_stats?.matched,
+        timestamp: lastScanNotice.timestamp,
+        reason: lastScanNotice.reason,
+        cooldownRemaining: lastScanNotice.cooldownRemaining,
+        error: lastScanNotice.error ?? status?.last_scan_stats?.last_error,
+      }
+    : status?.last_sweep_at || status?.last_scan_stats?.last_error
+    ? {
+        scannedChats: status?.last_scan_stats?.scanned_chats,
+        matched: status?.last_scan_stats?.matched,
+        timestamp: status?.last_sweep_at || 0,
+        reason: null as string | null,
+        cooldownRemaining: undefined as number | undefined,
+        error: status?.last_scan_stats?.last_error || null,
+      }
+    : null;
+
   return (
-    <div className="p-4 sm:p-5 rounded-2xl border border-border/60 bg-card/65 backdrop-blur-md shadow-sm flex flex-col gap-3 lg:flex-1 lg:min-h-0 lg:overflow-hidden">
-      <div className="shrink-0 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="w-10 h-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
-            <Tv className="w-5 h-5" />
+    <div className="p-3.5 sm:p-4 rounded-2xl border border-border/60 bg-card/65 backdrop-blur-md shadow-sm flex flex-col gap-3 lg:flex-1 lg:min-h-0 lg:overflow-hidden">
+      {/* Unified Single Header Bar */}
+      <div className="shrink-0 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5">
+        <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
+          <div className="w-8 h-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
+            <Tv className="w-4 h-4" />
           </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              <h2 className="text-sm font-semibold text-foreground">Auto Watch Series &amp; Best-Quality Picker</h2>
-              <Badge
-                variant="outline"
-                className={`text-[10px] ${
-                  status?.running
-                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30'
-                    : 'bg-muted/50 text-muted-foreground'
-                }`}
-              >
-                {status?.running ? `Live + ${Math.round((status.scan_interval_secs || 300) / 60)}m Auto Scan` : 'Ready'}
-              </Badge>
-              {status?.last_sweep_at ? (
-                <span className="text-[10px] text-muted-foreground font-mono">
-                  Last scan {formatTimeAgo(status.last_sweep_at)}
-                  {status.last_scan_stats?.scanned_chats ? ` • ${status.last_scan_stats.scanned_chats} chats` : ''}
-                </span>
-              ) : null}
-            </div>
-            <p className="text-xs text-muted-foreground mt-0.5">
-              Watches live messages, recent &amp; archived chats, and Telegram global search for episodes strictly after your target cutoff.
-            </p>
-          </div>
+          <h2 className="text-sm font-bold text-foreground tracking-tight">Show Tracker</h2>
+          <Badge
+            variant="outline"
+            className={`text-[10px] h-5 px-1.5 ${
+              status?.running
+                ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30'
+                : 'bg-muted/50 text-muted-foreground'
+            }`}
+          >
+            {status?.running ? `Auto ${Math.round((status.scan_interval_secs || 300) / 60)}m` : 'Ready'}
+          </Badge>
+          {snifferHeaderSlot}
+          {scanSummary && (
+            <span
+              className={`text-[10px] font-mono hidden md:inline ${
+                scanSummary.reason === 'flood_wait_cooldown' || scanSummary.error
+                  ? 'text-amber-700 dark:text-amber-400'
+                  : 'text-muted-foreground'
+              }`}
+              title={scanSummary.error || undefined}
+            >
+              {scanSummary.reason === 'flood_wait_cooldown'
+                ? `Cooldown ${scanSummary.cooldownRemaining || 30}s`
+                : scanSummary.error
+                ? `Scan err`
+                : `${scanSummary.scannedChats ?? 0} chats • ${scanSummary.matched ?? 0} new${scanSummary.timestamp ? ` • ${formatTimeAgo(scanSummary.timestamp)}` : ''}`}
+            </span>
+          )}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0 flex-wrap">
-          <Button
-            variant={showDiscoveryConfig ? 'secondary' : 'outline'}
-            size="sm"
-            onClick={() => {
-              const next = !showDiscoveryConfig;
-              setShowDiscoveryConfig(next);
-              if (next) void loadDiscoveryConfig(true);
-            }}
-            className="h-9 text-xs gap-1.5 cursor-pointer"
-          >
-            <Bot className="w-3.5 h-3.5" />
-            <span>Search Bots</span>
-            {selectedBotIds.length > 0 && (
-              <Badge variant="secondary" className="text-[9px] h-4 px-1 ml-0.5">
-                {selectedBotIds.length}
-              </Badge>
-            )}
-          </Button>
+        <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
           <Button
             variant="outline"
             size="sm"
             onClick={() => handleScanNow()}
             disabled={scanning || rules.length === 0}
-            className="h-9 text-xs gap-1.5 cursor-pointer"
+            className="h-8 text-xs gap-1.5 cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${scanning ? 'animate-spin' : ''}`} />
             <span>{scanning ? 'Scanning...' : 'Scan Now'}</span>
           </Button>
           <Button
-            variant="default"
+            variant={showAddForm ? 'secondary' : 'default'}
             size="sm"
             onClick={() => {
               if (showAddForm) {
@@ -1509,178 +2224,25 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                 setShowAddForm(true);
               }
             }}
-            className="h-9 text-xs gap-1.5 cursor-pointer"
+            className="h-8 text-xs gap-1.5 cursor-pointer"
           >
             {showAddForm ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
-            <span>{showAddForm ? 'Close Form' : 'Track Show'}</span>
+            <span>{showAddForm ? 'Close' : 'Track Show'}</span>
           </Button>
         </div>
       </div>
 
-      {showDiscoveryConfig && (
-        <div className="shrink-0 p-3 rounded-xl border border-primary/25 bg-background/70 space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Bot className="w-4 h-4 text-primary shrink-0" />
-              <span className="text-xs font-semibold text-foreground">Search Bots &amp; Auto-Join Discovery</span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                disabled={discoveryLoadingBots}
-                onClick={() => void loadDiscoveryConfig(true)}
-                className="h-7 px-2 text-[11px] gap-1 cursor-pointer"
-              >
-                <RefreshCw className={`w-3 h-3 ${discoveryLoadingBots ? 'animate-spin' : ''}`} />
-                <span>Refresh Bots</span>
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="default"
-                disabled={discoverySaving}
-                onClick={() => void handleSaveDiscoveryConfig()}
-                className="h-7 px-2.5 text-[11px] gap-1 cursor-pointer"
-              >
-                <Check className="w-3 h-3" />
-                <span>{discoverySaving ? 'Saving...' : 'Save'}</span>
-              </Button>
-            </div>
-          </div>
+      {/* Collapsible Sniffer Channels & Feed Drawer (injected by SnifferView) */}
+      {snifferDrawerSlot}
 
-          <div className="space-y-1.5">
-            <p className="text-[11px] text-muted-foreground">
-              Select Telegram search bots to query when tracking a new show or clicking Discover.
-            </p>
-            {discoveryLoadingBots ? (
-              <div className="text-[11px] text-muted-foreground py-1">Loading bot dialogs...</div>
-            ) : discoveryBots.length === 0 ? (
-              <div className="text-[11px] text-muted-foreground py-1">
-                No bot dialogs detected. Start a chat with a search bot in Telegram, then click Refresh Bots.
-              </div>
-            ) : (
-              <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto pr-1">
-                {discoveryBots.map((bot) => {
-                  const botId = String(bot.id);
-                  const checked = selectedBotIds.includes(botId);
-                  return (
-                    <label
-                      key={botId}
-                      className={`inline-flex items-center gap-1.5 text-[11px] px-2.5 py-1 rounded-lg border cursor-pointer transition-colors ${
-                        checked
-                          ? 'border-primary/50 bg-primary/10 text-primary font-medium'
-                          : 'border-border/60 bg-card/60 text-muted-foreground hover:text-foreground'
-                      }`}
-                    >
-                      <Checkbox
-                        checked={checked}
-                        onCheckedChange={() => handleToggleDiscoveryBot(botId)}
-                        className="h-3.5 w-3.5"
-                      />
-                      <span className="truncate max-w-[180px]">{bot.title || bot.username || botId}</span>
-                      {bot.username && (
-                        <span className="text-[10px] opacity-70">@{bot.username}</span>
-                      )}
-                    </label>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-border/30">
-            <label className="inline-flex items-center gap-2 text-[11px] text-foreground cursor-pointer">
-              <Checkbox
-                checked={publicOnly}
-                onCheckedChange={(v) => setPublicOnly(Boolean(v))}
-                className="h-3.5 w-3.5"
-              />
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <span>Public chats only (skip private t.me/+ join&rarr;leave)</span>
-            </label>
-            <label className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
-              <span>Stale re-discovery:</span>
-              <select
-                value={staleDays}
-                onChange={(e) => setStaleDays(Math.min(7, Math.max(5, Number(e.target.value) || 5)))}
-                className="h-7 rounded-md border border-border/60 bg-background px-2 text-[11px] text-foreground"
-                aria-label="Stale re-discovery threshold in days"
-              >
-                <option value={5}>5 days (default)</option>
-                <option value={6}>6 days</option>
-                <option value={7}>7 days</option>
-              </select>
-            </label>
-          </div>
-        </div>
-      )}
-
-      {(lastScanNotice || status?.last_sweep_at || status?.last_scan_stats?.last_error) && (() => {
-        const stats = lastScanNotice
-          ? {
-              scannedChats: lastScanNotice.scannedChats ?? status?.last_scan_stats?.scanned_chats,
-              globalHits: lastScanNotice.globalHits ?? status?.last_scan_stats?.global_hits,
-              matched: lastScanNotice.matched ?? status?.last_scan_stats?.matched,
-              timestamp: lastScanNotice.timestamp,
-              reason: lastScanNotice.reason,
-              cooldownRemaining: lastScanNotice.cooldownRemaining,
-              error: lastScanNotice.error ?? status?.last_scan_stats?.last_error,
-            }
-          : {
-              scannedChats: status?.last_scan_stats?.scanned_chats,
-              globalHits: status?.last_scan_stats?.global_hits,
-              matched: status?.last_scan_stats?.matched,
-              timestamp: status?.last_sweep_at || 0,
-              reason: null as string | null,
-              cooldownRemaining: undefined as number | undefined,
-              error: status?.last_scan_stats?.last_error || null,
-            };
-
-        const isWarning = stats.reason === 'flood_wait_cooldown' || Boolean(stats.error);
-        const relTime = stats.timestamp ? formatTimeAgo(stats.timestamp) : '';
-
-        return (
-          <div
-            className={`shrink-0 px-3 py-1.5 rounded-lg border text-[11px] flex flex-wrap items-center justify-between gap-2 font-mono ${
-              isWarning
-                ? 'bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-300'
-                : 'bg-muted/35 border-border/50 text-muted-foreground'
-            }`}
-          >
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
-              <span className="font-semibold text-foreground/90">Last Scan:</span>
-              {stats.reason === 'flood_wait_cooldown' ? (
-                <span>Cooldown ({stats.cooldownRemaining || 30}s FloodWait)</span>
-              ) : stats.error ? (
-                <span className="truncate">{stats.error}</span>
-              ) : (
-                <>
-                  {typeof stats.scannedChats === 'number' && <span>{stats.scannedChats} chats</span>}
-                  {typeof stats.globalHits === 'number' && stats.globalHits > 0 && (
-                    <span>• {stats.globalHits} search hits</span>
-                  )}
-                  {typeof stats.matched === 'number' && (
-                    <span className={stats.matched > 0 ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : ''}>
-                      • {stats.matched} matched
-                    </span>
-                  )}
-                </>
-              )}
-            </div>
-            {relTime && <span className="shrink-0 opacity-80">{relTime}</span>}
-          </div>
-        );
-      })()}
-
-      {autoWatchedBanner && !isBannerVisibleInActiveGrid && (
-        <div className="shrink-0 px-3 py-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200 text-xs flex items-center justify-between gap-2">
+      {/* Auto-watched notification banner */}
+      {autoWatchedBanner && (
+        <div className="shrink-0 px-3 py-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200 text-xs flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
             <span className="truncate">
-              Marked <span className="font-semibold">{autoWatchedBanner.seriesTitle}</span>
-              {autoWatchedBanner.episodeLabel ? ` ${autoWatchedBanner.episodeLabel}` : ''} watched (≥90% playback).
+              Moved <span className="font-semibold">{autoWatchedBanner.seriesTitle}</span>
+              {autoWatchedBanner.episodeLabel ? ` ${autoWatchedBanner.episodeLabel}` : ''} to Watched (≥90% playback).
             </span>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
@@ -1698,7 +2260,7 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
               type="button"
               onClick={() => setAutoWatchedBanner(null)}
               aria-label="Dismiss auto-watched notice"
-              className="p-1 text-emerald-700/70 dark:text-emerald-300/70 hover:text-foreground cursor-pointer"
+              className="p-0.5 text-emerald-700/70 dark:text-emerald-300/70 hover:text-foreground cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -1707,7 +2269,7 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
       )}
 
       {loadError && (
-        <div className="shrink-0 p-3 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-xs flex items-center justify-between gap-2">
+        <div className="shrink-0 p-2.5 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-xs flex items-center justify-between gap-2">
           <span className="flex items-center gap-2 min-w-0">
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span className="truncate">{loadError}</span>
@@ -1718,179 +2280,29 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
         </div>
       )}
 
-      {showAddForm && (
-        <form onSubmit={handleSaveRule} className="shrink-0 p-4 rounded-xl border border-primary/30 bg-background/70 space-y-3 lg:max-h-[45%] lg:overflow-y-auto scrollbar-thin">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-foreground">
-              {editingRuleId ? `Edit Watch Rule: ${title}` : 'Add New Series Watch Rule'}
-            </span>
-            <span className="text-[11px] font-mono text-primary">
-              {formatNextPreview(lastSeason, lastEpisode)}
-            </span>
-          </div>
+      {/* Add Show Form (only rendered when adding a NEW show) */}
+      {showAddForm && !editingRuleId && renderRuleForm('add')}
 
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-            <div className="md:col-span-2 space-y-1">
-              <label htmlFor="sw-title" className="text-[11px] font-medium text-muted-foreground">Series / Show Title</label>
-              <Input
-                id="sw-title"
-                placeholder="e.g. Heart Beat"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                className="h-8 text-xs"
-              />
-            </div>
-            <div className="space-y-1">
-              <label htmlFor="sw-season" className="text-[11px] font-medium text-muted-foreground">Target Season</label>
-              <Input
-                id="sw-season"
-                type="number"
-                min={0}
-                max={99}
-                value={lastSeason}
-                onChange={(e) => setLastSeason(e.target.value)}
-                className="h-8 text-xs"
-              />
-            </div>
-            <div className="space-y-1">
-              <label htmlFor="sw-episode" className="text-[11px] font-medium text-muted-foreground">After Episode (Cutoff)</label>
-              <Input
-                id="sw-episode"
-                type="number"
-                min={0}
-                max={9999}
-                value={lastEpisode}
-                onChange={(e) => setLastEpisode(e.target.value)}
-                className="h-8 text-xs"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <div className="space-y-1">
-              <label htmlFor="sw-pref-q" className="text-[11px] font-medium text-muted-foreground">Quality Picker Mode</label>
-              <select
-                id="sw-pref-q"
-                value={preferredQuality}
-                onChange={(e) => setPreferredQuality(Number(e.target.value))}
-                className="w-full h-8 rounded-md border border-input bg-background text-foreground px-2.5 text-xs focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer"
-              >
-                {QUALITY_TARGET_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value} className="bg-card text-foreground">
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="space-y-1">
-              <label htmlFor="sw-min-q" className="text-[11px] font-medium text-muted-foreground">Minimum Resolution</label>
-              <select
-                id="sw-min-q"
-                value={minQuality}
-                onChange={(e) => setMinQuality(Number(e.target.value))}
-                className="w-full h-8 rounded-md border border-input bg-background text-foreground px-2.5 text-xs focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer"
-              >
-                {MIN_QUALITY_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value} className="bg-card text-foreground">
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="space-y-1">
-              <label htmlFor="sw-aliases" className="text-[11px] font-medium text-muted-foreground">Aliases (optional, comma separated)</label>
-              <Input
-                id="sw-aliases"
-                placeholder="e.g. HeartBeat Tamil, HB S03"
-                value={aliasesInput}
-                onChange={(e) => setAliasesInput(e.target.value)}
-                className="h-8 text-xs"
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <div className="flex flex-wrap items-center gap-3 text-xs">
-              <label htmlFor="sw-auto-notify" className="inline-flex items-center gap-1.5 cursor-pointer">
-                <Checkbox id="sw-auto-notify" checked={autoNotify} onCheckedChange={(v) => setAutoNotify(Boolean(v))} />
-                <span>UI &amp; Desktop Notify</span>
-              </label>
-              <label htmlFor="sw-auto-save" className="inline-flex items-center gap-1.5 cursor-pointer">
-                <Checkbox id="sw-auto-save" checked={autoSaveMe} onCheckedChange={(v) => setAutoSaveMe(Boolean(v))} />
-                <span>Auto-Save to Saved Messages</span>
-              </label>
-              <label htmlFor="sw-auto-dl" className="inline-flex items-center gap-1.5 cursor-pointer">
-                <Checkbox id="sw-auto-dl" checked={autoDownload} onCheckedChange={(v) => setAutoDownload(Boolean(v))} />
-                <span>Auto-Download (FDM)</span>
-              </label>
-              <div className="inline-flex items-center gap-1.5">
-                <label htmlFor="sw-wait-win" className="text-muted-foreground">Wait Window:</label>
-                <select
-                  id="sw-wait-win"
-                  value={qualityWaitSecs}
-                  onChange={(e) => setQualityWaitSecs(Number(e.target.value))}
-                  className="h-7 rounded border border-input bg-background text-foreground px-1.5 text-[11px] focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer"
-                >
-                  <option value={0} className="bg-card text-foreground">Instant</option>
-                  <option value={25} className="bg-card text-foreground">25s Batch Best</option>
-                  <option value={60} className="bg-card text-foreground">60s Batch Best</option>
-                </select>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setChannelPickerOpen(true)}
-                className="h-8 text-xs gap-1 cursor-pointer"
-              >
-                <Plus className="w-3 h-3" />
-                <span>{sourceChannels.length ? `${sourceChannels.length} Chat(s)` : 'Scope Chats (All)'}</span>
-              </Button>
-              <Button type="submit" size="sm" disabled={scanning} className="h-8 text-xs px-4 cursor-pointer">
-                {scanning ? 'Saving & Scanning...' : editingRuleId ? 'Save & Scan Now' : 'Start Watching'}
-              </Button>
-            </div>
-          </div>
-
-          {sourceChannels.length > 0 && (
-            <div className="flex flex-wrap gap-1.5">
-              {sourceChannels.map((ch) => (
-                <span key={ch} className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-md bg-muted border border-border font-mono">
-                  {ch}
-                  <button
-                    type="button"
-                    onClick={() => setSourceChannels((prev) => prev.filter((x) => x !== ch))}
-                    aria-label={`Remove ${ch} from watched channels`}
-                    title={`Remove ${ch}`}
-                    className="text-muted-foreground hover:text-destructive cursor-pointer"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                </span>
-              ))}
-            </div>
-          )}
-        </form>
-      )}
-
-      {showGroups.length === 0 ? (
-        <div className="p-4 rounded-xl border border-dashed border-border/70 bg-background/40 text-xs text-muted-foreground flex items-center justify-between gap-3">
-          <span>No shows tracked yet. Click &quot;Track Show&quot; or &quot;Track Next&quot; from Cinema Web Series to watch upcoming episodes automatically.</span>
+      {/* Main Split View with strictly separated Active / Watched left-rail tabs */}
+      {rules.length === 0 && detections.length === 0 ? (
+        <div className="p-6 rounded-xl border border-dashed border-border/70 bg-background/40 text-xs text-muted-foreground text-center space-y-2">
+          <Tv className="w-6 h-6 mx-auto text-primary/60" />
+          <p className="font-medium text-foreground">No shows tracked yet</p>
+          <p>Click &ldquo;Track Show&rdquo; above to search a show, auto-fetch poster &amp; season info, and watch Telegram for new episodes.</p>
         </div>
       ) : (
         <div className="pt-2 border-t border-border/40 flex flex-col lg:flex-1 lg:min-h-0 lg:overflow-hidden">
           <MediaSplitPane
             fillHeight
-            leftWidthClassName="lg:w-60 xl:w-72 2xl:w-80"
+            leftWidthClassName="lg:w-64 xl:w-72 2xl:w-80"
             leftListClassName="pb-2"
             rightClassName="pb-6"
-            resetScrollKey={activeShow?.id ?? null}
+            resetScrollKey={activeShow?.id ?? 'none'}
             leftHeader={
-              <>
-                <span className="text-xs font-semibold text-foreground">Tracked Shows ({showGroups.length})</span>
+              <div className="w-full flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-foreground">
+                  Tracked Shows ({allShowGroups.length})
+                </span>
                 <div className="flex items-center gap-1.5 shrink-0">
                   {activeDetections.length > 0 && (
                     <Badge variant="secondary" className="text-[9px] h-4 px-1.5 font-mono">
@@ -1899,55 +2311,92 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                   )}
                   {loading && <span className="text-[10px] text-muted-foreground">Refreshing...</span>}
                 </div>
-              </>
+              </div>
             }
-            leftItems={showGroups.map((show) => {
-              const isSelected = activeShow?.id === show.id;
-              const seasonCount = show.seasons.length || (show.rule?.last_season ? Math.max(1, show.rule.last_season) : 1);
-              const epCount = show.activeCount > 0 ? show.activeCount : show.allCount;
-              const isEnabled = show.rule?.enabled ?? true;
-              return (
-                <MediaCollectionListItem
-                  key={show.id}
-                  selected={isSelected}
-                  onClick={() => {
-                    setSelectedShowId(show.id);
-                    setSelectedRuleFilter(show.rule?.id ?? null);
-                  }}
-                  title={show.title}
-                  titleAttr={show.title}
-                  thumbUrl={show.leadDetection ? getDetectionThumbUrl(show.leadDetection) : undefined}
-                  fallback={
-                    <span className="text-[11px] font-bold tracking-tight text-primary/80 select-none">
-                      {getSeriesInitials(show.title)}
-                    </span>
-                  }
-                  metaParts={[
-                    `${seasonCount}S`,
-                    `${epCount}${epCount === 1 ? 'EP' : 'EPs'}`,
-                  ]}
-                  accentDate={show.latestDateFormatted || null}
-                  statusIndicator={
-                    show.rule ? (
-                      <span
-                        title={isEnabled ? 'Watching' : 'Paused'}
-                        aria-label={isEnabled ? 'Watching' : 'Paused'}
-                        className={`w-2 h-2 rounded-full shrink-0 ${
-                          isEnabled ? 'bg-emerald-500' : 'bg-amber-500/75'
-                        }`}
-                      />
-                    ) : undefined
-                  }
-                  className={!isEnabled ? 'opacity-70' : undefined}
-                />
+            leftItems={(() => {
+              const renderShowItem = (show: (typeof allShowGroups)[number], faded: boolean) => {
+                const isSelected = activeShow?.id === show.id;
+                const seasonCount =
+                  show.seasons.length ||
+                  (show.rule?.web_seasons
+                    ? show.rule.web_seasons
+                    : show.rule?.last_season
+                    ? Math.max(1, show.rule.last_season)
+                    : 1);
+                const isEnabled = show.rule?.enabled ?? true;
+                const posterSrc = show.rule?.poster_url?.trim() || undefined;
+                const thumbSrc =
+                  posterSrc ||
+                  (show.leadDetection ? getDetectionThumbUrl(show.leadDetection) : undefined);
+
+                return (
+                  <MediaCollectionListItem
+                    key={show.id}
+                    selected={isSelected}
+                    onClick={() => {
+                      setSelectedShowId(show.id);
+                      setSelectedRuleFilter(show.rule?.id ?? null);
+                    }}
+                    title={show.title}
+                    titleAttr={show.title}
+                    thumbUrl={thumbSrc}
+                    fallback={
+                      <span className="text-[11px] font-bold tracking-tight text-primary/80 select-none">
+                        {getSeriesInitials(show.title)}
+                      </span>
+                    }
+                    metaParts={[
+                      `${seasonCount}S`,
+                      faded
+                        ? show.watchedCount > 0
+                          ? `${show.watchedCount} Watched`
+                          : '0 New'
+                        : `${show.activeCount} ${show.activeCount === 1 ? 'EP' : 'EPs'}`,
+                      ...(show.rule?.web_status ? [show.rule.web_status] : []),
+                    ]}
+                    accentDate={show.latestDateFormatted || null}
+                    statusIndicator={
+                      show.rule ? (
+                        <span
+                          title={isEnabled ? 'Watching' : 'Paused'}
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            isEnabled ? 'bg-emerald-500' : 'bg-amber-500/75'
+                          }`}
+                        />
+                      ) : undefined
+                    }
+                    className={
+                      faded
+                        ? 'opacity-65 hover:opacity-100 transition-opacity'
+                        : !isEnabled
+                        ? 'opacity-70'
+                        : undefined
+                    }
+                  />
+                );
+              };
+
+              const nodes: React.ReactNode[] = activeShowGroups.map((show) =>
+                renderShowItem(show, false)
               );
-            })}
+              if (activeShowGroups.length > 0 && caughtUpShowGroups.length > 0) {
+                nodes.push(
+                  <div key="caught-up-divider" className="my-1.5 border-t border-border/50" />
+                );
+              }
+              for (const show of caughtUpShowGroups) {
+                nodes.push(renderShowItem(show, true));
+              }
+              return nodes;
+            })()}
             rightContent={
               activeShow ? (() => {
                 const currentSeasonNum = activeSeasons[activeShow.id] ?? activeShow.seasons[0]?.seasonNumber ?? 1;
                 const currentSeason =
                   activeShow.seasons.find((s) => s.seasonNumber === currentSeasonNum) || activeShow.seasons[0] || null;
                 const activeRule = activeShow.rule;
+                const endedSeasons = new Set<number>(activeRule?.ended_seasons || []);
+                const currentSeasonEnded = currentSeason ? endedSeasons.has(currentSeason.seasonNumber) : false;
                 const fetchedS = activeRule ? (activeRule.fetched_season ?? activeRule.last_season) : 0;
                 const fetchedE = activeRule ? (activeRule.fetched_episode ?? activeRule.last_episode) : 0;
                 const hasAdvancedCursor = Boolean(
@@ -1955,33 +2404,55 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                     (fetchedS > activeRule.last_season ||
                       (fetchedS === activeRule.last_season && fetchedE > activeRule.last_episode))
                 );
+                const heroPosterUrl = activeRule?.poster_url?.trim() || undefined;
+                const heroFallbackThumb = activeShow.leadDetection
+                  ? getDetectionThumbUrl(activeShow.leadDetection)
+                  : undefined;
+                const heroThumb = heroPosterUrl || heroFallbackThumb;
 
                 return (
-                  <div className="space-y-4">
-                    <div className="pb-3 border-b border-border/40 space-y-2.5">
+                  <div className="space-y-3.5">
+                    {/* Show Header — clean, crisp, NO permanent toggle clutter */}
+                    <div className="pb-3 border-b border-border/40 space-y-2">
                       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
                         <div className="flex items-center gap-3 min-w-0">
-                          <div className="relative w-12 h-12 rounded-xl overflow-hidden bg-zinc-950 border border-border/60 shrink-0 flex items-center justify-center">
+                          <div className="relative w-12 h-16 rounded-lg overflow-hidden bg-zinc-950 border border-border/60 shrink-0 flex items-center justify-center">
                             <span className="text-sm font-bold tracking-tight text-primary/80 select-none z-0">
                               {getSeriesInitials(activeShow.title)}
                             </span>
-                            {activeShow.leadDetection && (
+                            {heroThumb && (
                               <img
-                                src={getDetectionThumbUrl(activeShow.leadDetection)}
+                                key={`${activeShow.id}_${heroThumb}`}
+                                src={heroThumb}
                                 alt=""
                                 aria-hidden="true"
                                 className="absolute inset-0 z-[1] w-full h-full object-cover"
                                 onError={(e) => {
-                                  (e.currentTarget as HTMLElement).style.display = 'none';
+                                  const img = e.currentTarget as HTMLImageElement;
+                                  if (
+                                    heroFallbackThumb &&
+                                    !img.dataset.fallbackTried &&
+                                    img.src !== heroFallbackThumb
+                                  ) {
+                                    img.dataset.fallbackTried = '1';
+                                    img.src = heroFallbackThumb;
+                                    return;
+                                  }
+                                  img.style.display = 'none';
                                 }}
                               />
                             )}
                           </div>
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2 flex-wrap">
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
                               <h3 className="text-sm sm:text-base font-bold text-foreground truncate">
                                 {activeShow.title}
                               </h3>
+                              {activeRule?.web_status && (
+                                <Badge variant="outline" className={`text-[9px] h-4 px-1.5 ${getWebStatusBadgeClass(activeRule.web_status)}`}>
+                                  {activeRule.web_status}
+                                </Badge>
+                              )}
                               {activeRule && (
                                 <Badge
                                   variant="outline"
@@ -1991,25 +2462,27 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                                       : 'border-amber-500/35 text-amber-700 dark:text-amber-400 bg-amber-500/10'
                                   }`}
                                 >
-                                  {activeRule.enabled ? 'Active' : 'Paused'}
+                                  {activeRule.enabled ? 'Watching' : 'Paused'}
                                 </Badge>
                               )}
                             </div>
-                            <div className="flex items-center gap-2 text-xs text-muted-foreground mt-0.5 flex-wrap font-mono">
+                            <div className="flex items-center gap-2 text-[11px] text-muted-foreground flex-wrap font-mono">
                               <Badge variant="outline" className="text-[10px] h-4.5 px-1.5 border-primary/30 text-primary font-semibold">
-                                {activeShow.seasons.length || 1} {(activeShow.seasons.length || 1) === 1 ? 'Season' : 'Seasons'}
+                                {activeShow.activeCount} Unwatched
                               </Badge>
-                              <span>{activeShow.visibleCount} {activeShow.visibleCount === 1 ? 'Episode' : 'Episodes'}</span>
-                              {activeShow.totalBytes > 0 && (
-                                <>
-                                  <span>•</span>
-                                  <span>{formatBytes(activeShow.totalBytes)}</span>
-                                </>
+                              {activeShow.watchedCount > 0 && (
+                                <span className="text-[10px] text-muted-foreground">
+                                  • {activeShow.watchedCount} Watched
+                                </span>
                               )}
+                              {activeRule?.language && (
+                                <span className="font-sans">{activeRule.language}</span>
+                              )}
+                              {activeShow.totalBytes > 0 && <span>• {formatBytes(activeShow.totalBytes)}</span>}
                               {activeShow.latestDateFormatted && (
-                                <span className="flex items-center gap-1 text-primary">
+                                <span className="inline-flex items-center gap-1 text-primary">
                                   <Calendar className="w-3 h-3" />
-                                  Latest: {activeShow.latestDateFormatted}
+                                  {activeShow.latestDateFormatted}
                                 </span>
                               )}
                               {activeRule && (
@@ -2023,216 +2496,72 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                                 </Badge>
                               )}
                             </div>
-                            {activeRule && (
-                              <div className="text-[11px] text-muted-foreground mt-0.5 flex items-center gap-1.5 flex-wrap">
-                                <span>{activeRule.preferred_quality ? `${activeRule.preferred_quality}p target` : 'Auto Best'}</span>
-                                {activeRule.min_quality > 0 && <span>• Min {activeRule.min_quality}p</span>}
-                                <span>• {activeRule.source_channels.length ? `${activeRule.source_channels.length} chat(s)` : 'All chats + search'}</span>
-                              </div>
+                            {activeRule?.overview && (
+                              <p className="text-[11px] text-muted-foreground line-clamp-1 max-w-2xl">
+                                {activeRule.overview}
+                              </p>
                             )}
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-1.5 flex-wrap shrink-0">
-                          {activeRule && (() => {
-                            const isThisDiscovering = discoveringRuleId === activeRule.id;
-                            const isOtherDiscovering = discoveringRuleId !== null && !isThisDiscovering;
-                            const otherRuleTitle = isOtherDiscovering
-                              ? rules.find((r) => r.id === discoveringRuleId)?.title || 'another show'
-                              : null;
-                            return (
+                        <div className="flex items-center gap-1.5 flex-nowrap shrink-0">
+                          {activeRule && (
+                            <>
                               <Button
                                 size="sm"
                                 variant="outline"
                                 disabled={discoveringRuleId !== null}
                                 onClick={() => void handleRunDiscovery(activeRule.id, activeShow.title)}
-                                className="h-8 px-2.5 text-xs gap-1.5 font-medium cursor-pointer"
-                                title={
-                                  isOtherDiscovering
-                                    ? `Discovery is already running for ${otherRuleTitle}. Wait for it to finish.`
-                                    : 'Query configured search bots and auto-join matching chats'
-                                }
+                                className="h-8 px-2.5 text-xs gap-1.5 font-medium cursor-pointer whitespace-nowrap"
+                                title="Query configured search bots and auto-join matching chats"
                               >
-                                <Search className={`w-3.5 h-3.5 ${isThisDiscovering ? 'animate-pulse' : ''}`} />
-                                <span>{isThisDiscovering ? 'Discovering...' : 'Discover'}</span>
-                              </Button>
-                            );
-                          })()}
-                          <Button
-                            size="sm"
-                            variant="default"
-                            disabled={scanning}
-                            onClick={() => handleScanNow(activeRule?.id)}
-                            className="h-8 px-3 text-xs gap-1.5 font-medium cursor-pointer"
-                            title="Check Telegram now for newer episodes"
-                          >
-                            <RefreshCw className={`w-3.5 h-3.5 ${scanning ? 'animate-spin' : ''}`} />
-                            <span>Check Now</span>
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={autoPlaylistLaunching || busyActionId !== null || !activeRule}
-                            onClick={() => void handleLaunchAutoPlaylist()}
-                            className="h-8 px-3 text-xs gap-1.5 font-medium cursor-pointer"
-                            title="Queue all unwatched episodes of current season to VLC"
-                          >
-                            <Play className={`w-3 h-3 ${autoPlaylistLaunching ? 'animate-pulse' : ''}`} />
-                            <span>Auto Playlist</span>
-                          </Button>
-                          {activeRule && (
-                            <>
-                              <Button
-                                size="icon"
-                                variant="outline"
-                                onClick={() => handleToggleRuleField(activeRule, 'enabled')}
-                                disabled={busyActionId !== null}
-                                className="h-8 w-8 cursor-pointer"
-                                title={activeRule.enabled ? 'Pause watcher' : 'Resume watcher'}
-                                aria-label={activeRule.enabled ? `Pause ${activeRule.title}` : `Resume ${activeRule.title}`}
-                              >
-                                {activeRule.enabled ? (
-                                  <Pause className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                                ) : (
-                                  <Play className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                                )}
+                                <Search className={`w-3.5 h-3.5 shrink-0 ${discoveringRuleId === activeRule.id ? 'animate-pulse' : ''}`} />
+                                <span>{discoveringRuleId === activeRule.id ? 'Discovering...' : 'Discover'}</span>
                               </Button>
                               <Button
-                                size="icon"
-                                variant="outline"
-                                onClick={() => startEditRule(activeRule)}
-                                disabled={busyActionId !== null}
-                                className="h-8 w-8 cursor-pointer"
-                                title="Edit target episode, quality, or channels"
-                                aria-label={`Edit ${activeRule.title}`}
+                                size="sm"
+                                variant="default"
+                                disabled={scanning}
+                                onClick={() => handleScanNow(activeRule.id)}
+                                className="h-8 px-2.5 text-xs gap-1.5 font-medium cursor-pointer whitespace-nowrap"
                               >
-                                <Pencil className="w-3.5 h-3.5" />
+                                <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${scanning ? 'animate-spin' : ''}`} />
+                                <span>Check Now</span>
                               </Button>
-                              {confirmDeleteRuleId === activeRule.id ? (
-                                <div className="flex items-center gap-1">
-                                  <Button
-                                    size="sm"
-                                    variant="destructive"
-                                    disabled={busyActionId === `delete_${activeRule.id}`}
-                                    onClick={() => handleDeleteRule(activeRule)}
-                                    className="h-8 px-2.5 text-[11px] cursor-pointer"
-                                  >
-                                    Remove
-                                  </Button>
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    disabled={busyActionId === `delete_${activeRule.id}`}
-                                    onClick={() => setConfirmDeleteRuleId(null)}
-                                    className="h-8 px-2 text-[11px] cursor-pointer"
-                                  >
-                                    Cancel
-                                  </Button>
-                                </div>
-                              ) : (
+                              {activeShow.activeCount > 0 && (
                                 <Button
-                                  size="icon"
+                                  size="sm"
                                   variant="outline"
-                                  disabled={busyActionId !== null}
-                                  onClick={() => setConfirmDeleteRuleId(activeRule.id)}
-                                  className="h-8 w-8 text-muted-foreground hover:text-destructive cursor-pointer"
-                                  title="Stop tracking"
-                                  aria-label={`Stop tracking ${activeRule.title}`}
+                                  disabled={autoPlaylistLaunching || busyActionId !== null}
+                                  onClick={() => void handleLaunchAutoPlaylist()}
+                                  className="h-8 px-2.5 text-xs gap-1.5 font-medium cursor-pointer whitespace-nowrap"
+                                  title="Queue all unwatched episodes of current season to VLC"
                                 >
-                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <Play className={`w-3 h-3 shrink-0 ${autoPlaylistLaunching ? 'animate-pulse' : ''}`} />
+                                  <span>Auto Playlist</span>
                                 </Button>
                               )}
+                              <Button
+                                size="sm"
+                                variant={editingRuleId === activeRule.id ? 'secondary' : 'outline'}
+                                onClick={() => startEditRule(activeRule)}
+                                disabled={busyActionId !== null}
+                                className="h-8 px-2.5 text-xs gap-1.5 font-medium cursor-pointer whitespace-nowrap"
+                                title="Edit settings, toggles, pause/resume, delete, aliases & search bots"
+                                aria-label={`Edit ${activeRule.title}`}
+                              >
+                                <Pencil className="w-3.5 h-3.5 shrink-0" />
+                                <span>Edit</span>
+                              </Button>
                             </>
                           )}
                         </div>
                       </div>
 
-                      {(activeRule || activeShow.watchedCount > 0) && (
-                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border/30">
-                          {activeRule ? (
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <button
-                                type="button"
-                                disabled={busyActionId !== null}
-                                onClick={() => handleToggleRuleField(activeRule, 'auto_notify')}
-                                aria-pressed={activeRule.auto_notify}
-                                className={`text-[10px] px-2 py-1 rounded-md border inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
-                                  activeRule.auto_notify
-                                    ? 'border-primary/40 bg-primary/10 text-primary'
-                                    : 'border-border/50 text-muted-foreground hover:text-foreground'
-                                }`}
-                              >
-                                <Bell className="w-2.5 h-2.5" /> Notify
-                              </button>
-                              <button
-                                type="button"
-                                disabled={busyActionId !== null}
-                                onClick={() => handleToggleRuleField(activeRule, 'auto_save_me')}
-                                aria-pressed={activeRule.auto_save_me}
-                                className={`text-[10px] px-2 py-1 rounded-md border inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
-                                  activeRule.auto_save_me
-                                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
-                                    : 'border-border/50 text-muted-foreground hover:text-foreground'
-                                }`}
-                              >
-                                <Bookmark className="w-2.5 h-2.5" /> Save to Me
-                              </button>
-                              <button
-                                type="button"
-                                disabled={busyActionId !== null}
-                                onClick={() => handleToggleRuleField(activeRule, 'auto_download')}
-                                aria-pressed={activeRule.auto_download}
-                                className={`text-[10px] px-2 py-1 rounded-md border inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
-                                  activeRule.auto_download
-                                    ? 'border-sky-500/40 bg-sky-500/15 text-sky-700 dark:text-sky-400'
-                                    : 'border-border/50 text-muted-foreground hover:text-foreground'
-                                }`}
-                              >
-                                <Download className="w-2.5 h-2.5" /> Auto FDM
-                              </button>
-                            </div>
-                          ) : (
-                            <div />
-                          )}
+                      {/* Anchored Inline Edit Drawer directly under the selected show header */}
+                      {activeRule && editingRuleId === activeRule.id && renderRuleForm('edit')}
 
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {activeRule && activeShow.activeCount > 0 && (
-                              <Button
-                                size="sm"
-                                variant="secondary"
-                                disabled={busyActionId !== null}
-                                onClick={() => handleMarkRuleWatched(activeRule.id, activeShow.title)}
-                                className="h-7 px-2.5 text-[11px] gap-1 cursor-pointer text-emerald-700 dark:text-emerald-400"
-                                title="Mark all active episodes watched and advance cutoff"
-                              >
-                                <CheckCheck className="w-3 h-3" />
-                                <span>Mark All Watched</span>
-                              </Button>
-                            )}
-                            {activeShow.watchedCount > 0 && (
-                              <>
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  onClick={() => setShowWatchedHistory((v) => !v)}
-                                  className="h-7 px-2.5 text-[11px] cursor-pointer"
-                                >
-                                  {showWatchedHistory ? 'Hide Watched' : `Watched (${activeShow.watchedCount})`}
-                                </Button>
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  disabled={busyActionId !== null}
-                                  onClick={() => handleClearWatched(activeRule?.id)}
-                                  className="h-7 px-2 text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
-                                >
-                                  Clear Watched
-                                </Button>
-                              </>
-                            )}
-                          </div>
-                        </div>
-                      )}
+                      {/* Discovery status strip (shown when non-idle) */}
                       {activeRule && (() => {
                         const dStatus = discoveryStatuses[activeRule.id];
                         if (!dStatus || (dStatus.status === 'idle' && !dStatus.last_discovered_at && !(dStatus.logs && dStatus.logs.length))) {
@@ -2242,7 +2571,7 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                         const isRunning = statusLabel === 'running';
                         const logs = dStatus.logs || [];
                         return (
-                          <div className="pt-2 border-t border-border/30 space-y-1.5">
+                          <div className="pt-1.5 border-t border-border/30 space-y-1.5">
                             <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <Bot className="w-3 h-3 text-primary shrink-0" />
@@ -2279,15 +2608,24 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                                   </span>
                                 )}
                               </div>
-                              {logs.length > 0 && (
+                              <div className="flex items-center gap-2 shrink-0">
                                 <button
                                   type="button"
-                                  onClick={() => setShowDiscoveryLogs((v) => !v)}
-                                  className="text-[10px] text-primary hover:underline cursor-pointer shrink-0"
+                                  onClick={() => void Promise.all([loadDiscoveryStatus(activeRule.id), loadState()])}
+                                  className="text-[10px] text-muted-foreground hover:text-foreground cursor-pointer"
                                 >
-                                  {showDiscoveryLogs ? 'Hide log' : `Log (${logs.length})`}
+                                  Refresh
                                 </button>
-                              )}
+                                {logs.length > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setShowDiscoveryLogs((v) => !v)}
+                                    className="text-[10px] text-primary hover:underline cursor-pointer"
+                                  >
+                                    {showDiscoveryLogs ? 'Hide log' : `Log (${logs.length})`}
+                                  </button>
+                                )}
+                              </div>
                             </div>
                             {showDiscoveryLogs && logs.length > 0 && (
                               <div className="max-h-24 overflow-y-auto rounded-lg border border-border/40 bg-background/60 p-2 space-y-1 text-[10px] font-mono text-muted-foreground">
@@ -2306,85 +2644,186 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                       })()}
                     </div>
 
+                    {/* Season Tabs + Per-Season Actions (Mark Season Watched / End Season) */}
                     {activeShow.seasons.length > 0 && (
-                      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
-                        {activeShow.seasons.map((season) => {
-                          const isActive = season.seasonNumber === currentSeason?.seasonNumber;
-                          return (
-                            <button
-                              type="button"
-                              key={season.seasonNumber}
-                              onClick={() => setActiveSeasons((prev) => ({ ...prev, [activeShow.id]: season.seasonNumber }))}
-                              className={`text-xs px-3 py-1.5 rounded-lg transition-all cursor-pointer flex items-center gap-1.5 font-medium shrink-0 ${
-                                isActive
-                                  ? 'bg-primary text-primary-foreground font-semibold shadow-xs'
-                                  : 'bg-muted/40 text-muted-foreground hover:bg-muted hover:text-foreground'
-                              }`}
-                            >
-                              <span>{season.seasonLabel}</span>
-                              <span
-                                className={`text-[10px] font-mono px-1 py-0.2 rounded shrink-0 ${
-                                  isActive ? 'bg-primary-foreground/15 text-primary-foreground' : 'bg-muted text-muted-foreground'
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 scrollbar-none">
+                          {activeShow.seasons.map((season) => {
+                            const isActive = season.seasonNumber === currentSeason?.seasonNumber;
+                            const isSeasonEnded = endedSeasons.has(season.seasonNumber);
+                            return (
+                              <button
+                                type="button"
+                                key={season.seasonNumber}
+                                onClick={() => setActiveSeasons((prev) => ({ ...prev, [activeShow.id]: season.seasonNumber }))}
+                                className={`text-xs px-3 py-1.5 rounded-lg transition-all cursor-pointer flex items-center gap-1.5 font-medium shrink-0 ${
+                                  isActive
+                                    ? 'bg-primary text-primary-foreground font-semibold shadow-xs'
+                                    : 'bg-muted/40 text-muted-foreground hover:bg-muted hover:text-foreground'
                                 }`}
                               >
-                                {season.episodes.length} {season.episodes.length === 1 ? 'EP' : 'EPs'}
-                              </span>
-                              <span className="text-[10px] opacity-75 font-mono">
-                                {formatBytes(season.totalBytes)}
-                              </span>
-                            </button>
-                          );
-                        })}
+                                <span>{season.seasonLabel}</span>
+                                <span
+                                  className={`text-[10px] font-mono px-1 rounded shrink-0 ${
+                                    isActive ? 'bg-primary-foreground/15 text-primary-foreground' : 'bg-muted text-muted-foreground'
+                                  }`}
+                                >
+                                  {season.episodes.length} {season.episodes.length === 1 ? 'EP' : 'EPs'}
+                                </span>
+                                {isSeasonEnded && (
+                                  <span
+                                    className={`text-[9px] font-semibold uppercase px-1 rounded ${
+                                      isActive ? 'bg-rose-500/80 text-white' : 'bg-rose-500/15 text-rose-700 dark:text-rose-400'
+                                    }`}
+                                  >
+                                    Ended
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {activeRule && currentSeason && (
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {currentSeason.unwatchedEpisodes.length > 0 && (
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                disabled={busyActionId !== null}
+                                onClick={() =>
+                                  void handleMarkSeasonWatched(
+                                    activeRule.id,
+                                    currentSeason.seasonNumber,
+                                    currentSeason.seasonLabel
+                                  )
+                                }
+                                className="h-7 px-2.5 text-[11px] gap-1 cursor-pointer text-emerald-700 dark:text-emerald-400"
+                                title={`Mark all episodes in ${currentSeason.seasonLabel} watched`}
+                              >
+                                <CheckCheck className="w-3 h-3" />
+                                <span>Mark {currentSeason.seasonLabel} Watched</span>
+                              </Button>
+                            )}
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={busyActionId !== null}
+                              onClick={() =>
+                                void handleToggleSeasonEnded(
+                                  activeRule.id,
+                                  currentSeason.seasonNumber,
+                                  currentSeason.seasonLabel,
+                                  currentSeasonEnded
+                                )
+                              }
+                              className={`h-7 px-2.5 text-[11px] gap-1 cursor-pointer ${
+                                currentSeasonEnded
+                                  ? 'text-emerald-700 dark:text-emerald-400 border-emerald-500/35'
+                                  : 'text-rose-700 dark:text-rose-400 border-rose-500/35'
+                              }`}
+                              title={
+                                currentSeasonEnded
+                                  ? `Reopen ${currentSeason.seasonLabel}`
+                                  : `End ${currentSeason.seasonLabel} (stop searching for more episodes in it)`
+                              }
+                            >
+                              {currentSeasonEnded ? (
+                                <>
+                                  <RotateCcw className="w-3 h-3" />
+                                  <span>Reopen Season</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Ban className="w-3 h-3" />
+                                  <span>End Season</span>
+                                </>
+                              )}
+                            </Button>
+                            {activeShow.seasons.length > 1 && activeShow.activeCount > currentSeason.unwatchedEpisodes.length && (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                disabled={busyActionId !== null}
+                                onClick={() => void handleMarkRuleWatched(activeRule.id, activeShow.title)}
+                                className="h-7 px-2 text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
+                                title="Mark all seasons watched"
+                              >
+                                All Watched
+                              </Button>
+                            )}
+                          </div>
+                        )}
                       </div>
                     )}
 
-                    {currentSeason ? (
-                      <MediaCardGrid className="cinema-cross-date-grid pt-1">
-                        {currentSeason.episodes.map((det) => {
-                          const dateFormatted = formatMediaDate(det.posted_at || det.detected_at || det.updated_at);
-                          const statusLabel =
-                            det.status === 'watched'
-                              ? 'Watched'
-                              : det.auto_downloaded
-                              ? 'FDM Sent'
-                              : det.saved_to_me
-                              ? 'Saved'
-                              : det.status === 'upgraded'
-                              ? 'Upgraded'
-                              : 'New';
+                    {/* Episode Grid — unwatched on top, lightly faded watched below a single horizontal divider */}
+                    {currentSeason ? (() => {
+                      const renderEpisodeCards = (episodeList: TrackedEpisodeRelease[], faded = false) => {
+                        const slotMap = new Map<string, TrackedEpisodeRelease[]>();
+                        for (const ep of episodeList) {
+                          const slotKey =
+                            ep.episode_start && ep.episode_start > 0
+                              ? `${activeShow.id}_S${ep.season}_E${ep.episode_start}-${ep.episode_end || ep.episode_start}`
+                              : ep.id;
+                          const arr = slotMap.get(slotKey);
+                          if (arr) arr.push(ep);
+                          else slotMap.set(slotKey, [ep]);
+                        }
+                        return Array.from(slotMap.entries()).map(([slotKey, variants]) => {
+                          const sortedVariants = [...variants].sort(
+                            (a, b) => (b.quality_score || 0) - (a.quality_score || 0) || (b.file_size || 0) - (a.file_size || 0)
+                          );
+                          const selectedId = selectedVariantBySlot[slotKey];
+                          const det = sortedVariants.find((v) => v.id === selectedId) || sortedVariants[0];
+                          const hasMultipleQualities = sortedVariants.length > 1;
+                          const shortQuality = getShortQualityLabel(det.quality_label, det.quality_score);
 
-                          const seasonPill = formatSnifferSeasonPill(det);
+                          const dateFormatted = formatMediaDate(det.posted_at || det.detected_at || det.updated_at);
+                          const isWatched = det.status === 'watched';
+                          const statusLabel = isWatched
+                            ? 'Watched'
+                            : det.auto_downloaded
+                            ? 'FDM Sent'
+                            : det.saved_to_me
+                            ? 'Saved'
+                            : det.status === 'upgraded'
+                            ? 'Upgraded'
+                            : 'New';
+
                           const episodePill = formatSnifferEpisodePill(det);
                           const titleAttr = dateFormatted ? `${det.filename} • ${dateFormatted}` : det.filename;
                           const cardProg = getWatchProgress(det.chat_id, det.message_id);
                           const cardPct = cardProg
-                            ? (cardProg.percent !== undefined
-                                ? cardProg.percent
-                                : (cardProg.progress_percent !== undefined ? Math.round(cardProg.progress_percent) : 0))
+                            ? cardProg.percent !== undefined
+                              ? cardProg.percent
+                              : cardProg.progress_percent !== undefined
+                              ? Math.round(cardProg.progress_percent)
+                              : 0
+                            : isWatched
+                            ? 100
                             : 0;
-                          const cardProgressTitle = cardPct > 0
-                            ? `Watched: ${cardPct}%${cardProg?.last_chunk_index ? ` • Chunk #${cardProg.last_chunk_index}` : ''}`
-                            : undefined;
+                          const cardProgressTitle =
+                            cardPct > 0
+                              ? `Watched: ${cardPct}%${cardProg?.last_chunk_index ? ` • Chunk #${cardProg.last_chunk_index}` : ''}`
+                              : undefined;
 
-                          const isAutoWatched = Boolean(recentlyAutoWatched[det.id]);
+                          const isStreamingNow = isCurrentlyStreaming(det.chat_id, det.message_id);
 
                           return (
                             <CinemaMediaCard
-                              key={det.id}
+                              key={slotKey}
                               density="dense"
-                              tone={
-                                isAutoWatched
-                                  ? 'default'
-                                  : det.status === 'watched'
-                                  ? 'muted'
-                                  : det.status === 'upgraded'
-                                  ? 'upgraded'
-                                  : 'default'
-                              }
+                              tone={isWatched ? 'muted' : det.status === 'upgraded' ? 'upgraded' : 'default'}
                               className={
-                                isAutoWatched
-                                  ? 'border-emerald-500/70 ring-1 ring-emerald-500/40'
-                                  : undefined
+                                [
+                                  faded && !isStreamingNow ? 'opacity-60 hover:opacity-90 transition-opacity' : '',
+                                  isStreamingNow
+                                    ? 'border-sky-500/70 ring-2 ring-sky-500/50 shadow-[0_0_20px_rgba(14,165,233,0.22)]'
+                                    : '',
+                                ]
+                                  .filter(Boolean)
+                                  .join(' ') || undefined
                               }
                               thumbUrl={getDetectionThumbUrl(det)}
                               thumbAriaLabel={
@@ -2393,73 +2832,77 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                                   : `Preview ${det.series_title} ${det.episode_label}`
                               }
                               onThumbClick={() => handlePlay(det)}
-                              progressPercent={isAutoWatched ? 100 : cardPct}
-                              progressTitle={isAutoWatched ? 'Watched ≥90% (auto-marked)' : cardProgressTitle}
+                              progressPercent={cardPct}
+                              progressTitle={cardProgressTitle}
                               hoverOverlay={
-                                isAutoWatched ? (
-                                  <div
-                                    className="absolute inset-0 z-30 bg-emerald-950/60 backdrop-blur-[2px] flex flex-col items-center justify-center gap-2 p-2"
-                                    onClick={(e) => e.stopPropagation()}
-                                  >
-                                    <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-600/90 text-white text-[11px] font-semibold shadow-[0_0_16px_rgba(16,185,129,0.55)]">
-                                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                                      <span>Watched · ≥90%</span>
-                                    </div>
-                                    <div className="flex items-center gap-1.5">
-                                      <Button
-                                        type="button"
-                                        size="sm"
-                                        variant="secondary"
-                                        disabled={busyActionId !== null}
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          void handleUndoAutoWatched(det.id);
-                                        }}
-                                        className="h-6 px-2 text-[10px] font-semibold gap-1 bg-white/95 text-zinc-900 hover:bg-white cursor-pointer shadow-xs"
-                                        title="Undo auto-mark watched"
-                                        aria-label={`Undo watched for ${det.series_title} ${det.episode_label}`}
-                                      >
-                                        <RotateCcw className="w-3 h-3" />
-                                        <span>Undo</span>
-                                      </Button>
-                                      <Button
-                                        type="button"
-                                        size="icon"
-                                        variant="secondary"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          dismissRecentlyAutoWatched(det.id);
-                                        }}
-                                        className="h-6 w-6 bg-black/60 text-white hover:bg-black/80 border border-white/20 cursor-pointer"
-                                        title="Move to Watched history"
-                                        aria-label={`Dismiss watched overlay for ${det.series_title} ${det.episode_label}`}
-                                      >
-                                        <X className="w-3 h-3" />
-                                      </Button>
+                                isStreamingNow ? (
+                                  <div className="absolute inset-0 z-30 bg-black/55 backdrop-blur-[3px] flex flex-col items-center justify-center p-2 pointer-events-none">
+                                    <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-zinc-950/85 border border-sky-400/50 text-sky-100 text-[11px] font-semibold shadow-[0_0_16px_rgba(14,165,233,0.45)]">
+                                      <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                                      <span>Currently Streaming</span>
                                     </div>
                                   </div>
                                 ) : undefined
                               }
                               topLeftBadges={
                                 <>
-                                  {det.quality_label && (
-                                    <span
-                                      className="bg-emerald-600 text-white text-[10px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded shadow-xs"
-                                      title={
-                                        det.previous_quality_label
-                                          ? `Upgraded from ${det.previous_quality_label}`
-                                          : det.quality_label
-                                      }
-                                    >
-                                      {det.quality_label}
-                                      {det.previous_quality_label ? ' ↑' : ''}
-                                    </span>
-                                  )}
-                                  {seasonPill && (
-                                    <span className="bg-primary text-primary-foreground text-[10px] font-mono font-bold uppercase px-1.5 py-0.5 rounded shadow-xs">
-                                      {seasonPill}
-                                    </span>
-                                  )}
+                                  {det.quality_label &&
+                                    (hasMultipleQualities ? (
+                                      <DropdownMenu>
+                                        <DropdownMenuTrigger asChild>
+                                          <button
+                                            type="button"
+                                            onClick={(e) => e.stopPropagation()}
+                                            className="bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded shadow-xs inline-flex items-center gap-0.5 cursor-pointer"
+                                            title={`${det.quality_label} — click to switch quality (${sortedVariants.length} options)`}
+                                          >
+                                            <span>{shortQuality}{det.previous_quality_label ? '↑' : ''}</span>
+                                            <ChevronDown className="w-2.5 h-2.5" />
+                                          </button>
+                                        </DropdownMenuTrigger>
+                                        <DropdownMenuContent
+                                          align="start"
+                                          className="w-48 bg-card border-border shadow-md"
+                                          onClick={(e) => e.stopPropagation()}
+                                        >
+                                          {sortedVariants.map((variant) => {
+                                            const vShort = getShortQualityLabel(variant.quality_label, variant.quality_score);
+                                            const isPicked = variant.id === det.id;
+                                            return (
+                                              <DropdownMenuItem
+                                                key={variant.id}
+                                                onClick={() =>
+                                                  setSelectedVariantBySlot((prev) => ({
+                                                    ...prev,
+                                                    [slotKey]: variant.id,
+                                                  }))
+                                                }
+                                                className="cursor-pointer justify-between text-xs py-1.5"
+                                              >
+                                                <span className="truncate font-medium">
+                                                  {vShort} • {variant.quality_label}
+                                                </span>
+                                                <span className="font-mono text-[10px] text-muted-foreground shrink-0 ml-2">
+                                                  {isPicked ? '✓' : formatBytes(variant.file_size)}
+                                                </span>
+                                              </DropdownMenuItem>
+                                            );
+                                          })}
+                                        </DropdownMenuContent>
+                                      </DropdownMenu>
+                                    ) : (
+                                      <span
+                                        className="bg-emerald-600 text-white text-[10px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded shadow-xs"
+                                        title={
+                                          det.previous_quality_label
+                                            ? `${det.quality_label} (Upgraded from ${det.previous_quality_label})`
+                                            : det.quality_label
+                                        }
+                                      >
+                                        {shortQuality}
+                                        {det.previous_quality_label ? ' ↑' : ''}
+                                      </span>
+                                    ))}
                                 </>
                               }
                               topRightBadges={
@@ -2477,8 +2920,8 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                               bottomRightBadge={
                                 <span
                                   className={`text-[10px] px-1.5 py-0.5 rounded-md font-mono font-medium border ${
-                                    isAutoWatched
-                                      ? 'bg-emerald-600 text-white border-emerald-400/50'
+                                    isWatched
+                                      ? 'bg-emerald-600/90 text-white border-emerald-400/50'
                                       : 'bg-black/80 text-white border-white/10'
                                   }`}
                                 >
@@ -2497,10 +2940,10 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                                       onClick={() => handlePlay(det, true)}
                                       aria-label={`Open ${det.series_title} ${det.episode_label} in Browser Preview`}
                                       title="Open in Browser Preview"
-                                      className="flex-1 min-w-0 h-7 px-2 text-[11px] font-medium gap-1 cursor-pointer text-primary hover:bg-primary/10"
+                                      className="h-7 px-2 text-[11px] font-medium gap-1 cursor-pointer text-primary hover:bg-primary/10 shrink-0 whitespace-nowrap"
                                     >
                                       <Play className="w-3 h-3 shrink-0" />
-                                      <span className="truncate">Preview</span>
+                                      <span>Preview</span>
                                     </Button>
                                   ) : (
                                     <Button
@@ -2509,50 +2952,64 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                                       onClick={() => void handleLaunchVlc(det)}
                                       aria-label={`Play ${det.series_title} ${det.episode_label} in desktop VLC`}
                                       title="Play in Desktop VLC"
-                                      className="flex-1 min-w-0 h-7 px-2 text-[11px] font-medium gap-1 cursor-pointer text-orange-700 dark:text-orange-400 hover:bg-orange-500/10"
+                                      className="h-7 px-2 text-[11px] font-medium gap-1 cursor-pointer text-orange-700 dark:text-orange-400 hover:bg-orange-500/10 shrink-0 whitespace-nowrap"
                                     >
                                       <Play className="w-3 h-3 shrink-0" />
-                                      <span className="truncate">VLC</span>
+                                      <span>VLC</span>
                                     </Button>
                                   )}
-                                  <Button
-                                    size="icon"
-                                    variant="secondary"
-                                    disabled={busyActionId === `${det.id}_download`}
-                                    onClick={() => handleDetectionAction(det, 'download')}
-                                    aria-label={`Send ${det.series_title} ${det.episode_label} to FDM Downloader`}
-                                    title="Send to FDM Downloader"
-                                    className="h-7 w-7 shrink-0 cursor-pointer text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10"
-                                  >
-                                    <ExternalLink className="w-3.5 h-3.5" />
-                                  </Button>
-                                  <Button
-                                    size="icon"
-                                    variant="secondary"
-                                    asChild
-                                    title="Direct File Download"
-                                    className="h-7 w-7 shrink-0 cursor-pointer text-sky-700 dark:text-sky-400 hover:bg-sky-500/10"
-                                  >
-                                    <a
-                                      href={det.download_url}
-                                      download={det.filename}
-                                      aria-label={`Download ${det.series_title} ${det.episode_label}`}
-                                    >
-                                      <Download className="w-3.5 h-3.5" />
-                                    </a>
-                                  </Button>
-                                  {det.status !== 'watched' && (
+                                  {isWatched ? (
                                     <Button
-                                      size="icon"
-                                      variant="secondary"
-                                      disabled={busyActionId === `${det.id}_watched`}
-                                      onClick={() => handleDetectionAction(det, 'watched')}
-                                      className="h-7 w-7 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10 cursor-pointer shrink-0"
-                                      title="Mark watched & advance episode cutoff"
-                                      aria-label={`Mark ${det.series_title} ${det.episode_label} watched`}
+                                      size="sm"
+                                      variant="outline"
+                                      disabled={busyActionId === `${det.id}_unwatch`}
+                                      onClick={() => void handleDetectionAction(det, 'unwatch')}
+                                      className="h-7 px-2 text-[11px] gap-1 shrink-0 cursor-pointer ml-auto"
+                                      title="Mark unwatched again"
                                     >
-                                      <Check className="w-3.5 h-3.5" />
+                                      <Undo2 className="w-3 h-3" />
+                                      <span>Undo</span>
                                     </Button>
+                                  ) : (
+                                    <div className="flex items-center gap-0.5 ml-auto shrink-0">
+                                      <Button
+                                        size="icon"
+                                        variant="secondary"
+                                        disabled={busyActionId === `${det.id}_download`}
+                                        onClick={() => handleDetectionAction(det, 'download')}
+                                        aria-label={`Send ${det.series_title} ${det.episode_label} to FDM Downloader`}
+                                        title="Send to FDM Downloader"
+                                        className="h-6.5 w-6.5 shrink-0 cursor-pointer text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10"
+                                      >
+                                        <ExternalLink className="w-3 h-3" />
+                                      </Button>
+                                      <Button
+                                        size="icon"
+                                        variant="secondary"
+                                        asChild
+                                        title="Direct File Download"
+                                        className="h-6.5 w-6.5 shrink-0 cursor-pointer text-sky-700 dark:text-sky-400 hover:bg-sky-500/10"
+                                      >
+                                        <a
+                                          href={det.download_url}
+                                          download={det.filename}
+                                          aria-label={`Download ${det.series_title} ${det.episode_label}`}
+                                        >
+                                          <Download className="w-3 h-3" />
+                                        </a>
+                                      </Button>
+                                      <Button
+                                        size="icon"
+                                        variant="secondary"
+                                        disabled={busyActionId === `${det.id}_watched`}
+                                        onClick={() => handleDetectionAction(det, 'watched')}
+                                        className="h-6.5 w-6.5 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10 cursor-pointer shrink-0"
+                                        title="Mark watched"
+                                        aria-label={`Mark ${det.series_title} ${det.episode_label} watched`}
+                                      >
+                                        <Check className="w-3 h-3" />
+                                      </Button>
+                                    </div>
                                   )}
                                   <DropdownMenu>
                                     <DropdownMenuTrigger asChild>
@@ -2560,7 +3017,7 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                                         size="icon"
                                         variant="ghost"
                                         aria-label={`More options for ${det.series_title} ${det.episode_label}`}
-                                        className="h-7 w-7 shrink-0 text-muted-foreground hover:text-foreground hover:bg-muted/60 cursor-pointer"
+                                        className="h-6.5 w-6 shrink-0 text-muted-foreground hover:text-foreground hover:bg-muted/60 cursor-pointer"
                                       >
                                         <MoreVertical className="w-3.5 h-3.5" />
                                       </Button>
@@ -2583,7 +3040,7 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                                           <span>Preview in Browser</span>
                                         </DropdownMenuItem>
                                       )}
-                                      {!det.saved_to_me && (
+                                      {!det.saved_to_me && !isWatched && (
                                         <DropdownMenuItem
                                           disabled={busyActionId === `${det.id}_save_me`}
                                           onClick={() => handleDetectionAction(det, 'save_me')}
@@ -2607,68 +3064,68 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                               }
                             />
                           );
-                        })}
-                      </MediaCardGrid>
-                    ) : activeShow.allCount === 0 ? (
+                        });
+                      };
+
+                      return (
+                        <div className="space-y-4">
+                          {currentSeason.unwatchedEpisodes.length > 0 && (
+                            <MediaCardGrid className="cinema-cross-date-grid pt-1">
+                              {renderEpisodeCards(currentSeason.unwatchedEpisodes, false)}
+                            </MediaCardGrid>
+                          )}
+
+                          {currentSeason.watchedEpisodes.length > 0 && (
+                            <div className="space-y-3">
+                              <div className="flex items-center justify-between gap-2 pt-2 border-t border-border/50">
+                                <span className="text-[11px] font-medium text-muted-foreground tracking-wide">
+                                  Watched ({currentSeason.watchedEpisodes.length})
+                                </span>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={busyActionId !== null}
+                                  onClick={() => void handleClearWatched(activeRule?.id)}
+                                  className="h-6 px-2 text-[10px] text-muted-foreground hover:text-destructive cursor-pointer gap-1"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                  <span>Clear Watched</span>
+                                </Button>
+                              </div>
+                              <MediaCardGrid className="cinema-cross-date-grid">
+                                {renderEpisodeCards(currentSeason.watchedEpisodes, true)}
+                              </MediaCardGrid>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })() : (
                       <div className="p-8 text-center rounded-xl border border-dashed border-border/70 bg-background/40 space-y-2.5">
                         <div className="w-10 h-10 rounded-full bg-primary/10 text-primary flex items-center justify-center mx-auto">
                           <Tv className="w-5 h-5" />
                         </div>
                         <p className="text-xs font-medium text-foreground">
-                          No upcoming episodes fetched yet for {activeShow.title}
+                          No episodes fetched yet for {activeShow.title}
                         </p>
                         <p className="text-[11px] text-muted-foreground max-w-md mx-auto">
                           {activeRule
                             ? `Watching Telegram for episodes strictly after ${formatCutoffBadge(activeRule.last_season, activeRule.last_episode)}.`
-                            : 'No episodes currently detected for this show.'}
+                            : 'Watched episodes appear below active episodes inside each season.'}
                         </p>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={scanning}
-                          onClick={() => handleScanNow(activeRule?.id)}
-                          className="h-7 text-xs gap-1.5 cursor-pointer"
-                        >
-                          <RefreshCw className={`w-3 h-3 ${scanning ? 'animate-spin' : ''}`} />
-                          <span>Check Now</span>
-                        </Button>
-                      </div>
-                    ) : (
-                      <div className="p-8 text-center rounded-xl border border-emerald-500/30 bg-emerald-500/5 space-y-2.5">
-                        <div className="w-10 h-10 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 flex items-center justify-center mx-auto">
-                          <CheckCircle2 className="w-5 h-5" />
-                        </div>
-                        <p className="text-xs font-semibold text-foreground">
-                          All caught up on {activeShow.title}
-                        </p>
-                        <p className="text-[11px] text-muted-foreground max-w-md mx-auto font-mono">
-                          {activeShow.watchedCount} watched episode{activeShow.watchedCount === 1 ? '' : 's'}
-                          {activeRule ? ` • Cutoff ${formatCutoffBadge(activeRule.last_season, activeRule.last_episode)}` : ''}
-                        </p>
-                        <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5">
-                          {activeShow.watchedCount > 0 && (
+                        {activeRule && (
+                          <div className="flex items-center justify-center gap-2">
                             <Button
                               size="sm"
                               variant="outline"
-                              onClick={() => setShowWatchedHistory(true)}
-                              className="h-7 px-3 text-xs cursor-pointer"
+                              disabled={scanning}
+                              onClick={() => handleScanNow(activeRule.id)}
+                              className="h-7 text-xs gap-1.5 cursor-pointer"
                             >
-                              Show Watched ({activeShow.watchedCount})
+                              <RefreshCw className={`w-3 h-3 ${scanning ? 'animate-spin' : ''}`} />
+                              <span>Check Now</span>
                             </Button>
-                          )}
-                          {activeRule?.enabled && (
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              disabled={busyActionId !== null}
-                              onClick={() => handleToggleRuleField(activeRule, 'enabled')}
-                              className="h-7 px-3 text-xs gap-1.5 cursor-pointer text-amber-700 dark:text-amber-400 hover:bg-amber-500/10"
-                            >
-                              <Pause className="w-3 h-3" />
-                              <span>Pause Rule</span>
-                            </Button>
-                          )}
-                        </div>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>

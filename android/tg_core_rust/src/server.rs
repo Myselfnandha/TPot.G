@@ -38,7 +38,7 @@ use crate::session::{
     PendingLogin, MAX_SLOTS,
 };
 use crate::stream::{extract_stream_meta_from_message, MediaStreamMeta, StreamEngine};
-use crate::telemetry::{TelemetryMetrics, TelemetryStore};
+use crate::telemetry::{ActiveStreamGuard, ActiveStreamInfo, TelemetryMetrics, TelemetryStore};
 use crate::upload::{random_hex_id, UploadEngine};
 
 const FILENAME_ENCODE_SET: &AsciiSet = &CONTROLS
@@ -318,10 +318,13 @@ pub fn build_app_state(
     }))
 }
 
+const EXPRESS_PREWARM_DC: i32 = 4;
+
 pub fn build_router(state: Arc<AppState>) -> Router {
     let v1 = Router::new()
         .route("/health", get(health_handler))
         .route("/telemetry", get(telemetry_handler))
+        .route("/active_streams", get(active_streams_handler))
         .route("/config/api", post(config_api_handler))
         .route("/accounts", get(accounts_handler))
         .route("/accounts/restore", post(restore_account_handler))
@@ -418,6 +421,19 @@ async fn telemetry_handler(State(state): State<Arc<AppState>>) -> Json<Telemetry
         throughput_mbs: state.pacer.get_throughput_mbs(),
         api_configured,
         metrics: state.telemetry.snapshot(),
+    })
+}
+
+#[derive(Serialize)]
+struct ActiveStreamsResponse {
+    streams: Vec<ActiveStreamInfo>,
+}
+
+async fn active_streams_handler(
+    State(state): State<Arc<AppState>>,
+) -> Json<ActiveStreamsResponse> {
+    Json(ActiveStreamsResponse {
+        streams: state.telemetry.active_streams_list(),
     })
 }
 
@@ -587,6 +603,13 @@ async fn restore_account_handler(
     entry.authorized.store(true, Ordering::Release);
     *entry.profile.write().await = Some(profile.clone());
     state.stream_engine.clear_authed_dcs_for_slot(slot).await;
+    if slot == 0 {
+        state.stream_engine.spawn_dc_prewarm(
+            Arc::clone(&state.pool),
+            slot,
+            EXPRESS_PREWARM_DC,
+        );
+    }
 
     Ok(Json(serde_json::json!({
         "success": true,
@@ -728,6 +751,13 @@ async fn finalize_login_slot(
         .await;
     *entry.profile.write().await = Some(profile.clone());
     state.stream_engine.clear_authed_dcs_for_slot(slot).await;
+    if slot == 0 {
+        state.stream_engine.spawn_dc_prewarm(
+            Arc::clone(&state.pool),
+            slot,
+            EXPRESS_PREWARM_DC,
+        );
+    }
     Ok(profile)
 }
 
@@ -2945,7 +2975,9 @@ async fn stream_proxy_handler(
     if !query_token_valid && !constant_time_token_match(&state.stream_token, &stream_token) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let _active_stream = state.telemetry.track_active_stream();
+    let active_stream = state
+        .telemetry
+        .track_active_stream_entry(chat_id, message_id);
 
     // Phase 3: record session/generation propagation for telemetry.
     if let Some(sid) = &query.session_id {
@@ -3097,6 +3129,7 @@ async fn stream_proxy_handler(
         is_small_probe: bool,
         state: Arc<AppState>,
         meta: MediaStreamMeta,
+        _active_stream: ActiveStreamGuard,
     }
 
     let cursor = StreamCursor {
@@ -3107,6 +3140,7 @@ async fn stream_proxy_handler(
         is_small_probe,
         state: Arc::clone(&state),
         meta,
+        _active_stream: active_stream,
     };
 
     let byte_stream = futures::stream::try_unfold(cursor, |mut st| async move {

@@ -48,7 +48,8 @@ interface DockedChannelPickerProps {
 
 const DOCK_WIDTH_STORAGE_KEY = 'cinema_channel_dock_width';
 const MIN_DOCK_WIDTH = 240;
-const MAX_DOCK_WIDTH = 520;
+const MIN_ACTIVE_CHAT_DOCK_WIDTH = 440;
+const MAX_DOCK_WIDTH = 640;
 const EXPANDED_DOCK_WIDTH = 440;
 
 const readStoredDockWidth = (): number | null => {
@@ -153,6 +154,7 @@ export const DockedChannelPicker: React.FC<DockedChannelPickerProps> = ({
     return () => window.removeEventListener('tg:locate-in-chat', handleLocateInChat);
   }, [chats, onSelect, setChats]);
   const [isExpanded, setIsExpanded] = useState(false);
+  const [isRailExpanded, setIsRailExpanded] = useState(true);
   const [customWidth, setCustomWidth] = useState<number | null>(readStoredDockWidth);
   const [isResizing, setIsResizing] = useState(false);
 
@@ -355,10 +357,13 @@ export const DockedChannelPicker: React.FC<DockedChannelPickerProps> = ({
     }
   }, []);
 
+  const effectiveMinDockWidth =
+    activeConversation && isRailExpanded ? MIN_ACTIVE_CHAT_DOCK_WIDTH : MIN_DOCK_WIDTH;
+
   const getMaxAllowedWidth = () => {
     const rightDockWidth = document.getElementById('continue-watching-dock')?.getBoundingClientRect().width || 0;
     return Math.max(
-      MIN_DOCK_WIDTH,
+      effectiveMinDockWidth,
       Math.min(MAX_DOCK_WIDTH, window.innerWidth - rightDockWidth - 420)
     );
   };
@@ -376,7 +381,7 @@ export const DockedChannelPicker: React.FC<DockedChannelPickerProps> = ({
     const handlePointerMove = (moveEvent: PointerEvent) => {
       const delta = moveEvent.clientX - startX;
       const nextWidth = Math.round(
-        Math.max(MIN_DOCK_WIDTH, Math.min(maxAllowedForViewport, startWidth + delta))
+        Math.max(effectiveMinDockWidth, Math.min(maxAllowedForViewport, startWidth + delta))
       );
       setCustomWidth(nextWidth);
     };
@@ -394,7 +399,7 @@ export const DockedChannelPicker: React.FC<DockedChannelPickerProps> = ({
 
       const delta = upEvent.clientX - startX;
       const finalWidth = Math.round(
-        Math.max(MIN_DOCK_WIDTH, Math.min(maxAllowedForViewport, startWidth + delta))
+        Math.max(effectiveMinDockWidth, Math.min(maxAllowedForViewport, startWidth + delta))
       );
       persistWidth(finalWidth);
     };
@@ -414,7 +419,7 @@ export const DockedChannelPicker: React.FC<DockedChannelPickerProps> = ({
       persistWidth(Math.min(maxAllowed, current + 20));
     } else if (e.key === 'ArrowLeft') {
       e.preventDefault();
-      persistWidth(Math.max(MIN_DOCK_WIDTH, current - 20));
+      persistWidth(Math.max(effectiveMinDockWidth, current - 20));
     } else if (e.key === 'Home') {
       e.preventDefault();
       persistWidth(null);
@@ -554,11 +559,20 @@ export const DockedChannelPicker: React.FC<DockedChannelPickerProps> = ({
 
   const desktopWidthClasses = isPhoneModal
     ? 'fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm p-3 sm:p-5'
+    : activeConversation && isRailExpanded
+    ? 'static z-auto w-[32%] min-w-[460px] max-w-[560px] p-0 bg-transparent shadow-none'
     : 'static z-auto w-[21%] min-w-[240px] max-w-[310px] p-0 bg-transparent shadow-none';
 
+  const resolvedDesktopWidth =
+    customWidth !== null ? Math.max(customWidth, effectiveMinDockWidth) : null;
+
   const desktopInlineStyle: React.CSSProperties | undefined =
-    isDesktop && customWidth !== null && !isPhoneModal
-      ? { width: `${customWidth}px`, minWidth: `${MIN_DOCK_WIDTH}px`, maxWidth: `${MAX_DOCK_WIDTH}px` }
+    isDesktop && resolvedDesktopWidth !== null && !isPhoneModal
+      ? {
+          width: `${resolvedDesktopWidth}px`,
+          minWidth: `${effectiveMinDockWidth}px`,
+          maxWidth: `${MAX_DOCK_WIDTH}px`,
+        }
       : undefined;
 
   return (
@@ -582,7 +596,9 @@ export const DockedChannelPicker: React.FC<DockedChannelPickerProps> = ({
         className={`${
           isDesktop
             ? desktopWidthClasses
-            : 'fixed inset-y-0 left-0 z-50 w-[88vw] max-w-[380px] p-2 bg-background/95 backdrop-blur-xl shadow-2xl'
+            : `fixed inset-y-0 left-0 z-50 w-[88vw] ${
+                activeConversation && isRailExpanded ? 'max-w-[480px]' : 'max-w-[380px]'
+              } p-2 bg-background/95 backdrop-blur-xl shadow-2xl`
         } shrink-0 h-full flex flex-col min-h-0 transition-none animate-in slide-in-from-left-3 duration-200 ${
           isResizing ? 'select-none' : ''
         }`}
@@ -591,7 +607,9 @@ export const DockedChannelPicker: React.FC<DockedChannelPickerProps> = ({
           onClick={isPhoneModal ? (e) => e.stopPropagation() : undefined}
           className={`relative flex flex-col min-h-0 space-y-1.5 ${
             isPhoneModal
-              ? 'h-[min(88vh,860px)] aspect-[9/19.5] w-auto max-w-[94vw] min-w-[340px] p-2.5 pt-2 rounded-[2rem] border-2 border-border/80 bg-card/95 backdrop-blur-xl shadow-2xl overflow-hidden'
+              ? `h-[min(88vh,860px)] ${
+                  activeConversation && isRailExpanded ? 'w-[min(94vw,640px)] min-w-[460px]' : 'aspect-[9/19.5] w-auto max-w-[94vw] min-w-[340px]'
+                } p-2.5 pt-2 rounded-[2rem] border-2 border-border/80 bg-card/95 backdrop-blur-xl shadow-2xl overflow-hidden`
               : 'h-full p-2 rounded-xl border border-border/70 bg-card/85 backdrop-blur-xl shadow-xs'
           }`}
         >
@@ -604,21 +622,63 @@ export const DockedChannelPicker: React.FC<DockedChannelPickerProps> = ({
             <div className="flex-1 min-h-0 flex gap-1.5 overflow-hidden">
               <div
                 aria-label="Quick switch chats"
-                className="w-12 shrink-0 flex flex-col items-center gap-2 py-1.5 px-1.5 border-r border-border/50 overflow-y-auto scrollbar-none"
+                className={`${
+                  isRailExpanded
+                    ? 'w-[184px] gap-1'
+                    : 'w-12 items-center gap-2'
+                } shrink-0 flex flex-col py-1.5 px-1.5 border-r border-border/50 overflow-y-auto scrollbar-thin`}
               >
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPendingJumpTarget(null);
-                    setActiveConversation(null);
-                  }}
-                  title="All Telegram Chats"
-                  aria-label="All Telegram Chats"
-                  className="w-8 h-8 rounded-xl flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/70 transition-colors cursor-pointer shrink-0 border border-border/60 bg-background/40"
-                >
-                  <PanelLeftOpen className="w-4 h-4" />
-                </button>
-                <div className="w-6 h-px bg-border/50 shrink-0" />
+                {isRailExpanded ? (
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPendingJumpTarget(null);
+                        setActiveConversation(null);
+                      }}
+                      title="All Telegram Chats"
+                      aria-label="All Telegram Chats"
+                      className="flex-1 min-w-0 h-8 px-2 rounded-lg flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-muted/70 transition-colors cursor-pointer border border-border/60 bg-background/40"
+                    >
+                      <PanelLeftOpen className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">All chats</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsRailExpanded(false)}
+                      title="Collapse chat list"
+                      aria-label="Collapse chat list"
+                      className="w-7 h-8 rounded-lg flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/70 transition-colors cursor-pointer shrink-0 border border-border/60 bg-background/40"
+                    >
+                      <PanelLeftClose className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setIsRailExpanded(true)}
+                      title="Expand chat list"
+                      aria-label="Expand chat list"
+                      className="w-8 h-8 rounded-xl flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/70 transition-colors cursor-pointer shrink-0 border border-border/60 bg-background/40"
+                    >
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPendingJumpTarget(null);
+                        setActiveConversation(null);
+                      }}
+                      title="All Telegram Chats"
+                      aria-label="All Telegram Chats"
+                      className="w-8 h-8 rounded-xl flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/70 transition-colors cursor-pointer shrink-0 border border-border/60 bg-background/40"
+                    >
+                      <PanelLeftOpen className="w-4 h-4" />
+                    </button>
+                  </>
+                )}
+                <div className={`${isRailExpanded ? 'w-full' : 'w-6'} h-px bg-border/50 shrink-0`} />
                 {(filteredChats.some((c) => String(c.id) === String(activeConversation.id))
                   ? filteredChats
                   : [activeConversation, ...filteredChats]
@@ -626,6 +686,59 @@ export const DockedChannelPicker: React.FC<DockedChannelPickerProps> = ({
                   const isRailActive = String(railChat.id) === String(activeConversation.id);
                   const unreadCount = Number(railChat.unread_count || 0);
                   const unreadLabel = unreadCount > 99 ? '99+' : String(unreadCount);
+
+                  if (isRailExpanded) {
+                    return (
+                      <button
+                        key={railChat.id}
+                        type="button"
+                        onClick={() => handleOpenChat(railChat)}
+                        title={railChat.name}
+                        aria-label={railChat.name}
+                        aria-current={isRailActive ? 'true' : undefined}
+                        className={`w-full flex items-center gap-2 px-1.5 py-1.5 rounded-lg text-left transition-all duration-150 cursor-pointer shrink-0 ${
+                          isRailActive
+                            ? 'bg-primary/15 text-foreground ring-1 ring-primary/40 shadow-2xs'
+                            : 'text-foreground/85 hover:bg-muted/70 hover:text-foreground'
+                        }`}
+                      >
+                        <div
+                          className={`relative w-7 h-7 rounded-full overflow-hidden flex items-center justify-center shrink-0 bg-accent/60 ${
+                            isRailActive ? 'ring-2 ring-primary/70' : ''
+                          }`}
+                        >
+                          {getChatIcon(railChat.type)}
+                          {railChat.photo_url && (
+                            <img
+                              key={railChat.photo_url}
+                              src={railChat.photo_url}
+                              alt=""
+                              className="absolute inset-0 w-full h-full object-cover"
+                              onError={(e) => {
+                                (e.currentTarget as HTMLElement).style.display = 'none';
+                              }}
+                            />
+                          )}
+                        </div>
+                        <span
+                          className={`flex-1 min-w-0 truncate text-[11px] leading-tight ${
+                            isRailActive ? 'font-semibold text-foreground' : 'font-medium'
+                          }`}
+                        >
+                          {railChat.name}
+                        </span>
+                        {unreadCount > 0 && !isRailActive && (
+                          <span
+                            aria-hidden="true"
+                            className="min-w-[18px] h-[18px] px-1 rounded-full bg-sky-500 text-white text-[10px] font-bold leading-none flex items-center justify-center shrink-0 shadow-2xs"
+                          >
+                            {unreadLabel}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  }
+
                   return (
                     <button
                       key={railChat.id}
@@ -1078,9 +1191,9 @@ export const DockedChannelPicker: React.FC<DockedChannelPickerProps> = ({
               tabIndex={0}
               aria-orientation="vertical"
               aria-label="Resize Telegram chat dock"
-              aria-valuemin={MIN_DOCK_WIDTH}
+              aria-valuemin={effectiveMinDockWidth}
               aria-valuemax={MAX_DOCK_WIDTH}
-              aria-valuenow={customWidth ?? undefined}
+              aria-valuenow={resolvedDesktopWidth ?? undefined}
               onPointerDown={handleResizePointerDown}
               onDoubleClick={() => {
                 setIsExpanded(false);

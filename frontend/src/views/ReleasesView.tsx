@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CinemaMediaCard,
   MediaCardGrid,
@@ -17,11 +17,13 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { useApp } from '@/context/AppContext';
-import { api, toContextualError } from '@/services/api';
+import { writeStorage } from '@/lib/clipboard';
+import { api, ApiRequestError, toContextualError } from '@/services/api';
 import type {
   OttProvider,
   ReleaseItem,
   ReleaseRatings,
+  ReleasesResponse,
   ReleaseWindow,
   WatchlistItem,
 } from '@/types';
@@ -33,8 +35,6 @@ import {
   CalendarDays,
   CalendarRange,
   CheckCircle2,
-  ChevronLeft,
-  ChevronRight,
   Clock,
   Eye,
   Film,
@@ -43,6 +43,7 @@ import {
   KeyRound,
   Loader2,
   RefreshCw,
+  Settings,
   Sparkles,
   Star,
   Trash2,
@@ -120,6 +121,65 @@ const LANGUAGE_OPTIONS: { code: string; label: string }[] = [
   { code: 'te', label: 'Telugu' },
   { code: 'ml', label: 'Malayalam' },
 ];
+
+const LANGUAGE_ALIASES: Record<string, string[]> = {
+  ta: ['ta', 'tam', 'tamil'],
+  en: ['en', 'eng', 'english'],
+  hi: ['hi', 'hin', 'hindi'],
+  te: ['te', 'tel', 'telugu'],
+  ml: ['ml', 'mal', 'malayalam'],
+};
+
+function matchesLanguageFilter(rawLang: string | null | undefined, filterCode: string): boolean {
+  if (filterCode === 'all') return true;
+  const norm = (rawLang || '').toLowerCase().trim();
+  if (!norm) return false;
+  const accepted = LANGUAGE_ALIASES[filterCode] || [filterCode.toLowerCase()];
+  return accepted.includes(norm);
+}
+
+async function fetchReleasesWithForceRefresh(params: {
+  window: ReleaseWindow;
+  type: TypeFilter;
+  lang: string;
+  region: string;
+  not_on_ott: boolean;
+  page: number;
+}): Promise<ReleasesResponse> {
+  const search = new URLSearchParams();
+  search.set('window', params.window);
+  search.set('type', params.type);
+  search.set('lang', params.lang);
+  search.set('region', params.region);
+  search.set('not_on_ott', String(params.not_on_ott));
+  search.set('page', String(params.page));
+  search.set('force_refresh', 'true');
+  const endpoint = `/api/releases?${search.toString()}`;
+  const token = api.getStoredToken();
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+    headers['X-API-Key'] = token;
+  }
+  const res = await fetch(endpoint, { method: 'GET', credentials: 'include', headers });
+  if (!res.ok) {
+    let detail = `HTTP Error ${res.status}`;
+    try {
+      const data = await res.json();
+      if (typeof data.detail === 'string') detail = data.detail;
+      else if (data.message) detail = data.message;
+    } catch {
+      // ignore non-JSON error body
+    }
+    throw new ApiRequestError(detail, {
+      status: res.status,
+      method: 'GET',
+      endpoint,
+      detail,
+    });
+  }
+  return res.json() as Promise<ReleasesResponse>;
+}
 
 const DEFAULT_REGION = 'IN';
 const DEFAULT_ATTRIBUTION = {
@@ -347,7 +407,7 @@ function watchlistStatusBadge(status: WatchlistItem['status'], isOnOtt: boolean)
 }
 
 export const ReleasesView: React.FC = () => {
-  const { addToast } = useApp();
+  const { addToast, setActiveTab } = useApp();
 
   const [selection, setSelection] = useState<SidebarSelection>('this_week');
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
@@ -362,8 +422,13 @@ export const ReleasesView: React.FC = () => {
   const [items, setItems] = useState<ReleaseItem[]>([]);
   const [totalResults, setTotalResults] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
+  const [hasMoreOverride, setHasMoreOverride] = useState<boolean | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<ContextualErrorInfo | null>(null);
+  const fetchSeqRef = useRef(0);
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
 
   const [watchlist, setWatchlist] = useState<WatchlistItem[]>([]);
   const [watchlistLoading, setWatchlistLoading] = useState(false);
@@ -374,8 +439,15 @@ export const ReleasesView: React.FC = () => {
   const [selectedItem, setSelectedItem] = useState<ReleaseItem | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
+  const [detailErrorNeedsKey, setDetailErrorNeedsKey] = useState(false);
 
   const isWatchlistMode = selection === 'watchlist';
+  const isFallbackMode = !configured || Boolean(configMessage && /fallback|without.*key|tmdb.*key/i.test(configMessage));
+
+  const openSettingsKeys = useCallback(() => {
+    writeStorage('tg_settings_section', 'releases');
+    setActiveTab('settings');
+  }, [setActiveTab]);
 
   const watchlistByKey = useMemo(() => {
     const map = new Map<string, WatchlistItem>();
@@ -384,6 +456,16 @@ export const ReleasesView: React.FC = () => {
     }
     return map;
   }, [watchlist]);
+
+  const langByKey = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const item of items) {
+      if (item.original_language) {
+        map.set(`${item.media_type}:${item.tmdb_id}`, item.original_language);
+      }
+    }
+    return map;
+  }, [items]);
 
   const fetchWatchlist = useCallback(async () => {
     setWatchlistLoading(true);
@@ -398,20 +480,38 @@ export const ReleasesView: React.FC = () => {
   }, []);
 
   const fetchReleases = useCallback(
-    async (opts?: { silent?: boolean }) => {
+    async (opts?: { silent?: boolean; forceRefresh?: boolean; targetPage?: number; append?: boolean }) => {
       if (isWatchlistMode) return;
-      if (opts?.silent) setRefreshing(true);
-      else setLoading(true);
-      setError(null);
+      const targetPage = opts?.targetPage ?? page;
+      const isAppend = Boolean(opts?.append && targetPage > 1);
+      const reqSeq = ++fetchSeqRef.current;
+
+      if (isAppend) {
+        setLoadingMore(true);
+        setLoadMoreError(null);
+      } else if (opts?.silent) {
+        setRefreshing(true);
+        setError(null);
+        setLoadMoreError(null);
+      } else {
+        setLoading(true);
+        setError(null);
+        setLoadMoreError(null);
+      }
+
       try {
-        const res = await api.getReleases({
+        const query = {
           window: selection,
           type: typeFilter,
           lang: langFilter,
           region: DEFAULT_REGION,
           not_on_ott: notOnOttOnly,
-          page,
-        });
+          page: targetPage,
+        };
+        const res = opts?.forceRefresh
+          ? await fetchReleasesWithForceRefresh(query)
+          : await api.getReleases(query);
+        if (reqSeq !== fetchSeqRef.current) return;
         setConfigured(res.configured);
         setConfigMessage(res.message ?? null);
         if (res.attribution?.tmdb || res.attribution?.justwatch) {
@@ -420,13 +520,51 @@ export const ReleasesView: React.FC = () => {
             justwatch: res.attribution.justwatch || DEFAULT_ATTRIBUTION.justwatch,
           });
         }
-        setItems(Array.isArray(res.items) ? res.items : []);
-        setTotalResults(typeof res.total_results === 'number' ? res.total_results : 0);
+        const incoming = Array.isArray(res.items) ? res.items : [];
+        const total = typeof res.total_results === 'number' ? res.total_results : 0;
+        setTotalResults(total);
+
+        if (isAppend) {
+          let addedCount = 0;
+          setItems((prev) => {
+            const seen = new Set(prev.map((x) => `${x.media_type}:${x.tmdb_id}`));
+            const merged = [...prev];
+            for (const item of incoming) {
+              const key = `${item.media_type}:${item.tmdb_id}`;
+              if (!seen.has(key)) {
+                seen.add(key);
+                merged.push(item);
+                addedCount += 1;
+              }
+            }
+            return merged;
+          });
+          setPage(targetPage);
+          if (incoming.length === 0 || addedCount === 0 || (total > 0 && targetPage * 20 >= total)) {
+            setHasMoreOverride(false);
+          } else {
+            setHasMoreOverride(null);
+          }
+        } else {
+          setItems(incoming);
+          setPage(1);
+          setHasMoreOverride(incoming.length === 0 ? false : null);
+        }
       } catch (err) {
-        setError(toContextualError(err, 'Loading releases feed', 'Failed to fetch releases catalog.'));
+        if (reqSeq !== fetchSeqRef.current) return;
+        if (isAppend) {
+          setLoadMoreError(
+            err instanceof Error ? err.message : 'Failed to load more releases.'
+          );
+        } else {
+          setError(toContextualError(err, 'Loading releases feed', 'Failed to fetch releases catalog.'));
+        }
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (reqSeq === fetchSeqRef.current) {
+          setLoading(false);
+          setLoadingMore(false);
+          setRefreshing(false);
+        }
       }
     },
     [isWatchlistMode, selection, typeFilter, langFilter, notOnOttOnly, page]
@@ -438,13 +576,22 @@ export const ReleasesView: React.FC = () => {
 
   useEffect(() => {
     if (!isWatchlistMode) {
-      void fetchReleases();
+      setPage(1);
+      setItems([]);
+      setLoadMoreError(null);
+      setHasMoreOverride(null);
+      void fetchReleases({ targetPage: 1, append: false });
     }
-  }, [isWatchlistMode, fetchReleases]);
+    // Only re-fetch page 1 when filter dimensions change; pagination uses handleLoadMore.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isWatchlistMode, selection, typeFilter, langFilter, notOnOttOnly]);
 
   const handleSelectWindow = (next: SidebarSelection) => {
     setSelection(next);
     setPage(1);
+    setItems([]);
+    setLoadMoreError(null);
+    setHasMoreOverride(null);
     setError(null);
   };
 
@@ -475,7 +622,11 @@ export const ReleasesView: React.FC = () => {
       }
       return;
     }
-    await fetchReleases({ silent: true });
+    setPage(1);
+    setItems([]);
+    setLoadMoreError(null);
+    setHasMoreOverride(null);
+    await fetchReleases({ silent: true, forceRefresh: true, targetPage: 1, append: false });
     await fetchWatchlist();
   };
 
@@ -574,19 +725,41 @@ export const ReleasesView: React.FC = () => {
   };
 
   const openDetailModal = async (seed: ReleaseItem) => {
-    setSelectedItem(seed);
+    setSelectedItem({
+      ...seed,
+      cbfc_descriptors: Array.isArray(seed.cbfc_descriptors) ? seed.cbfc_descriptors : [],
+      genres: Array.isArray(seed.genres) ? seed.genres : [],
+      cast: Array.isArray(seed.cast) ? seed.cast : [],
+      ratings: seed.ratings ?? {},
+      ott_providers: Array.isArray(seed.ott_providers) ? seed.ott_providers : [],
+    });
     setDetailError(null);
+    setDetailErrorNeedsKey(false);
     setDetailLoading(true);
     try {
       const full = await api.getReleaseDetail(seed.media_type, seed.tmdb_id, DEFAULT_REGION);
       const wl = watchlistByKey.get(`${full.media_type}:${full.tmdb_id}`);
       setSelectedItem({
+        ...seed,
         ...full,
+        cbfc_descriptors: Array.isArray(full.cbfc_descriptors) ? full.cbfc_descriptors : [],
+        genres: Array.isArray(full.genres) ? full.genres : [],
+        cast: Array.isArray(full.cast) ? full.cast : [],
+        ratings: full.ratings ?? seed.ratings ?? {},
+        ott_providers: Array.isArray(full.ott_providers) ? full.ott_providers : seed.ott_providers ?? [],
         in_watchlist: Boolean(wl) || full.in_watchlist,
         watchlist_id: wl?.id ?? full.watchlist_id ?? null,
       });
     } catch (err) {
-      setDetailError(err instanceof Error ? err.message : 'Unable to load full release details.');
+      const is503 = err instanceof ApiRequestError && err.status === 503;
+      const msg = err instanceof Error ? err.message : 'Unable to load full release details.';
+      const needsKey = is503 || /tmdb.*key|api key.*configured|omdb/i.test(msg);
+      setDetailErrorNeedsKey(needsKey);
+      setDetailError(
+        is503
+          ? 'Rich metadata is unavailable without TMDB_API_KEY. Showing fallback details below — add TMDB_API_KEY or OMDB_API_KEY in Settings for full cast, ratings, and OTT availability.'
+          : msg
+      );
     } finally {
       setDetailLoading(false);
     }
@@ -617,15 +790,50 @@ export const ReleasesView: React.FC = () => {
     return watchlist.filter((w) => {
       if (typeFilter !== 'all' && w.media_type !== typeFilter) return false;
       if (notOnOttOnly && w.is_on_ott) return false;
+      if (langFilter !== 'all') {
+        const wAny = w as WatchlistItem & { original_language?: string | null; language?: string | null };
+        const rawLang =
+          wAny.original_language ??
+          wAny.language ??
+          langByKey.get(`${w.media_type}:${w.tmdb_id}`) ??
+          '';
+        if (!matchesLanguageFilter(rawLang, langFilter)) return false;
+      }
       return true;
     });
-  }, [watchlist, typeFilter, notOnOttOnly]);
+  }, [watchlist, typeFilter, notOnOttOnly, langFilter, langByKey]);
 
   const activeWindowLabel = isWatchlistMode
     ? 'Watchlist'
     : WINDOW_OPTIONS.find((w) => w.id === selection)?.label ?? 'Releases';
 
-  const hasNextPage = !isWatchlistMode && items.length > 0 && page * 20 < totalResults;
+  const hasNextPage =
+    !isWatchlistMode &&
+    items.length > 0 &&
+    hasMoreOverride !== false &&
+    page * 20 < totalResults;
+  const hasActiveWatchlistFilters = typeFilter !== 'all' || langFilter !== 'all' || notOnOttOnly;
+
+  const handleLoadMore = useCallback(() => {
+    if (isWatchlistMode || !hasNextPage || loading || loadingMore) return;
+    void fetchReleases({ targetPage: page + 1, append: true });
+  }, [isWatchlistMode, hasNextPage, loading, loadingMore, fetchReleases, page]);
+
+  useEffect(() => {
+    if (isWatchlistMode || !hasNextPage || loading || loadingMore || loadMoreError) return;
+    const node = sentinelRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          handleLoadMore();
+        }
+      },
+      { rootMargin: '300px' }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [isWatchlistMode, hasNextPage, loading, loadingMore, loadMoreError, handleLoadMore]);
 
   const leftHeader = (
     <div className="flex items-center justify-between w-full gap-2">
@@ -941,32 +1149,30 @@ export const ReleasesView: React.FC = () => {
             ))}
           </div>
 
-          {!isWatchlistMode && (
-            <div
-              role="group"
-              aria-label="Filter by language"
-              className="flex flex-wrap items-center gap-1"
-            >
-              {LANGUAGE_OPTIONS.map((l) => (
-                <button
-                  key={l.code}
-                  type="button"
-                  onClick={() => {
-                    setLangFilter(l.code);
-                    setPage(1);
-                  }}
-                  aria-pressed={langFilter === l.code}
-                  className={`px-2 py-1 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap ${
-                    langFilter === l.code
-                      ? 'border-primary/50 bg-primary/15 text-primary'
-                      : 'border-border/60 bg-background/50 text-muted-foreground hover:text-foreground hover:border-border'
-                  }`}
-                >
-                  {l.label}
-                </button>
-              ))}
-            </div>
-          )}
+          <div
+            role="group"
+            aria-label="Filter by language"
+            className="flex flex-wrap items-center gap-1"
+          >
+            {LANGUAGE_OPTIONS.map((l) => (
+              <button
+                key={l.code}
+                type="button"
+                onClick={() => {
+                  setLangFilter(l.code);
+                  setPage(1);
+                }}
+                aria-pressed={langFilter === l.code}
+                className={`px-2 py-1 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+                  langFilter === l.code
+                    ? 'border-primary/50 bg-primary/15 text-primary'
+                    : 'border-border/60 bg-background/50 text-muted-foreground hover:text-foreground hover:border-border'
+                }`}
+              >
+                {l.label}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
@@ -1001,28 +1207,43 @@ export const ReleasesView: React.FC = () => {
         </div>
       </div>
 
-      {!isWatchlistMode && !configured && !loading && (
-        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 flex items-start gap-3">
-          <div className="w-9 h-9 rounded-lg bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-300 shrink-0">
-            <KeyRound className="w-4 h-4" />
-          </div>
-          <div className="space-y-1 min-w-0">
-            <h3 className="text-xs font-bold text-foreground">
-              Release Tracker API Key Not Configured
-            </h3>
-            <p className="text-xs text-muted-foreground leading-relaxed">
-              {configMessage ||
-                'Add TMDB_API_KEY to your backend environment (.env) to browse release windows, India CBFC certifications, and OTT availability. Optionally add MDBLIST_API_KEY for IMDb, Rotten Tomatoes, Metacritic, Letterboxd, and Trakt ratings.'}
-            </p>
-            <div className="flex flex-wrap items-center gap-2 pt-1 font-mono text-[10px]">
-              <code className="px-2 py-0.5 rounded bg-background/80 border border-border/70 text-amber-200">
-                TMDB_API_KEY=your_key
-              </code>
-              <code className="px-2 py-0.5 rounded bg-background/80 border border-border/70 text-muted-foreground">
-                MDBLIST_API_KEY=optional_key
-              </code>
+      {!isWatchlistMode && isFallbackMode && !loading && (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-lg bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-300 shrink-0">
+              <KeyRound className="w-4 h-4" />
+            </div>
+            <div className="space-y-1 min-w-0">
+              <h3 className="text-xs font-bold text-foreground">
+                Running in Fallback Mode — Add API Keys for Full Coverage
+              </h3>
+              <p className="text-xs text-muted-foreground leading-relaxed">
+                {configMessage ||
+                  'Add TMDB_API_KEY and OMDB_API_KEY in Settings for full Tamil/regional filtering, accurate OTT availability, India CBFC certifications, and rich metadata details. Optionally add MDBLIST_API_KEY for 7-platform ratings.'}
+              </p>
+              <div className="flex flex-wrap items-center gap-2 pt-1 font-mono text-[10px]">
+                <code className="px-2 py-0.5 rounded bg-background/80 border border-border/70 text-amber-200">
+                  TMDB_API_KEY
+                </code>
+                <code className="px-2 py-0.5 rounded bg-background/80 border border-border/70 text-muted-foreground">
+                  OMDB_API_KEY
+                </code>
+                <code className="px-2 py-0.5 rounded bg-background/80 border border-border/70 text-muted-foreground">
+                  MDBLIST_API_KEY
+                </code>
+              </div>
             </div>
           </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={openSettingsKeys}
+            className="h-8 px-3 text-[11px] gap-1.5 shrink-0 border-amber-500/40 bg-background/70 hover:bg-background cursor-pointer"
+          >
+            <Settings className="w-3.5 h-3.5 text-amber-300" />
+            <span>Open Settings</span>
+          </Button>
         </div>
       )}
 
@@ -1066,10 +1287,31 @@ export const ReleasesView: React.FC = () => {
           ) : filteredWatchlist.length === 0 ? (
             <div className="flex flex-col items-center justify-center text-center py-14 gap-2.5">
               <Bookmark className="w-9 h-9 text-muted-foreground/60" />
-              <p className="text-sm font-semibold text-foreground">Your watchlist is empty</p>
-              <p className="text-xs text-muted-foreground max-w-sm">
-                Click Watchlist on any theatrical or upcoming title to track when it lands on OTT in {DEFAULT_REGION}.
+              <p className="text-sm font-semibold text-foreground">
+                {watchlist.length > 0 && hasActiveWatchlistFilters
+                  ? 'No watchlisted titles match these filters'
+                  : 'Your watchlist is empty'}
               </p>
+              <p className="text-xs text-muted-foreground max-w-sm">
+                {watchlist.length > 0 && hasActiveWatchlistFilters
+                  ? 'Try switching the type, language, or Not on OTT filter to see your saved titles.'
+                  : `Click Watchlist on any theatrical or upcoming title to track when it lands on OTT in ${DEFAULT_REGION}.`}
+              </p>
+              {watchlist.length > 0 && hasActiveWatchlistFilters && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setTypeFilter('all');
+                    setLangFilter('all');
+                    setNotOnOttOnly(false);
+                  }}
+                  className="mt-1 h-7 text-[11px] cursor-pointer"
+                >
+                  Clear filters
+                </Button>
+              )}
             </div>
           ) : (
             <MediaCardGrid>{filteredWatchlist.map(renderWatchlistCard)}</MediaCardGrid>
@@ -1080,49 +1322,73 @@ export const ReleasesView: React.FC = () => {
               <div key={i} className="h-60 rounded-xl border border-border/50 bg-muted/30 animate-pulse" />
             ))}
           </MediaCardGrid>
-        ) : !configured ? null : items.length === 0 ? (
+        ) : items.length === 0 ? (
           <div className="flex flex-col items-center justify-center text-center py-14 gap-2.5">
             <CalendarDays className="w-9 h-9 text-muted-foreground/60" />
             <p className="text-sm font-semibold text-foreground">No releases match these filters</p>
-            <p className="text-xs text-muted-foreground max-w-sm">
-              Try switching the release window, language, or turning off the Not on OTT filter.
+            <p className="text-xs text-muted-foreground max-w-md">
+              {isFallbackMode
+                ? 'Fallback discovery has limited coverage without TMDB/OMDb API keys — especially for regional languages like Tamil and OTT filtering. Add your keys in Settings or broaden the filters.'
+                : 'Try switching the release window, language, or turning off the Not on OTT filter.'}
             </p>
+            {isFallbackMode && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={openSettingsKeys}
+                className="mt-1 h-8 px-3 text-[11px] gap-1.5 cursor-pointer"
+              >
+                <KeyRound className="w-3.5 h-3.5 text-amber-300" />
+                <span>Add TMDB / OMDb Keys in Settings</span>
+              </Button>
+            )}
           </div>
         ) : (
           <MediaCardGrid>{items.map(renderReleaseCard)}</MediaCardGrid>
         )}
       </div>
 
-      {!isWatchlistMode && configured && items.length > 0 && (page > 1 || hasNextPage) && (
-        <div className="flex items-center justify-between pt-2 border-t border-border/40 text-xs">
-          <span className="text-muted-foreground font-mono text-[11px]">
-            Page {page}
-            {totalResults > 0 ? ` • ${totalResults.toLocaleString()} results` : ''}
-          </span>
-          <div className="flex items-center gap-1.5">
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={page <= 1 || loading}
-              onClick={() => setPage((p) => Math.max(1, p - 1))}
-              className="h-7 px-2.5 text-[11px] gap-1 cursor-pointer"
-            >
-              <ChevronLeft className="w-3.5 h-3.5" />
-              Prev
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={!hasNextPage || loading}
-              onClick={() => setPage((p) => p + 1)}
-              className="h-7 px-2.5 text-[11px] gap-1 cursor-pointer"
-            >
-              Next
-              <ChevronRight className="w-3.5 h-3.5" />
-            </Button>
+      {!isWatchlistMode && items.length > 0 && (
+        <div className="flex flex-col items-center gap-2 pt-2 border-t border-border/40 text-xs">
+          <div ref={sentinelRef} aria-hidden="true" className="h-1 w-full" />
+          <div className="flex flex-wrap items-center justify-between gap-2 w-full">
+            <span className="text-muted-foreground font-mono text-[11px]">
+              {totalResults > 0
+                ? `Loaded ${items.length.toLocaleString()} of ${totalResults.toLocaleString()}`
+                : `Loaded ${items.length.toLocaleString()}`}
+            </span>
+            <div className="flex items-center gap-2">
+              {loadingMore && (
+                <span className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-primary" />
+                  Loading more…
+                </span>
+              )}
+              {loadMoreError && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={handleLoadMore}
+                  className="h-7 px-2.5 text-[11px] gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  Retry / Load more
+                </Button>
+              )}
+              {!hasNextPage && !loadingMore && !loadMoreError && (
+                <span className="text-[11px] text-muted-foreground/80">
+                  All releases loaded
+                </span>
+              )}
+            </div>
           </div>
+          {loadMoreError && (
+            <p className="w-full text-[11px] text-rose-400">
+              {loadMoreError}
+            </p>
+          )}
         </div>
       )}
 
@@ -1156,7 +1422,7 @@ export const ReleasesView: React.FC = () => {
         leftHeader={leftHeader}
         leftItems={leftItems}
         rightContent={rightContent}
-        resetScrollKey={`${selection}-${typeFilter}-${langFilter}-${notOnOttOnly}-${page}`}
+        resetScrollKey={`${selection}-${typeFilter}-${langFilter}-${notOnOttOnly}`}
       />
 
       <Dialog open={Boolean(selectedItem)} onOpenChange={(open) => !open && setSelectedItem(null)}>
@@ -1229,8 +1495,23 @@ export const ReleasesView: React.FC = () => {
                 )}
 
                 {detailError && (
-                  <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
-                    {detailError}
+                  <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <span>{detailError}</span>
+                    {detailErrorNeedsKey && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setSelectedItem(null);
+                          openSettingsKeys();
+                        }}
+                        className="h-7 px-2.5 text-[11px] gap-1 shrink-0 border-amber-500/40 bg-background/70 hover:bg-background cursor-pointer"
+                      >
+                        <Settings className="w-3 h-3" />
+                        <span>Configure Keys</span>
+                      </Button>
+                    )}
                   </div>
                 )}
 

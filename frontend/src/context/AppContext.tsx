@@ -52,8 +52,10 @@ interface AppContextValue {
   setIsBackendConnected: (connected: boolean) => void;
   floodWait: { active: boolean; seconds: number; message?: string } | null;
   theme: ThemeType;
+  resolvedTheme: Exclude<ThemeType, 'auto'>;
   setTheme: (theme: ThemeType) => void;
   toggleTheme: () => void;
+  toggleAutoTheme: () => void;
   toasts: ToastMessage[];
   addToast: (toast: Omit<ToastMessage, 'id'>) => void;
   removeToast: (id: string) => void;
@@ -65,6 +67,39 @@ const DEFAULT_CHAT: ChatItem = {
   id: 'me',
   name: 'Saved Messages (Personal Cloud)',
   type: 'saved_messages',
+};
+
+const THEME_STORAGE_KEY = 'tg_theme';
+const LAST_MANUAL_THEME_STORAGE_KEY = 'tg_last_manual_theme';
+const MANUAL_THEMES: readonly Exclude<ThemeType, 'auto'>[] = [
+  'cyber-emerald',
+  'crimson-neon',
+  'dark',
+  'light',
+];
+
+const isManualTheme = (value: string | null): value is Exclude<ThemeType, 'auto'> =>
+  value !== null && (MANUAL_THEMES as readonly string[]).includes(value);
+
+const resolveAutoTheme = (date: Date = new Date()): 'light' | 'dark' => {
+  const hour = date.getHours();
+  return hour >= 6 && hour < 19 ? 'light' : 'dark';
+};
+
+const loadLastManualTheme = (): Exclude<ThemeType, 'auto'> => {
+  try {
+    const saved = localStorage.getItem(LAST_MANUAL_THEME_STORAGE_KEY);
+    if (isManualTheme(saved)) {
+      return saved;
+    }
+    const savedTheme = localStorage.getItem(THEME_STORAGE_KEY);
+    if (isManualTheme(savedTheme)) {
+      return savedTheme;
+    }
+  } catch (err) {
+    console.debug('Storage read unavailable for last manual theme:', err);
+  }
+  return 'cyber-emerald';
 };
 
 const UPLOAD_QUEUE_STORAGE_KEY = 'tg_upload_queue';
@@ -315,22 +350,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [uploadQueue, setUploadQueue] = useState<UploadTask[]>(loadPersistedUploadQueue);
   const [theme, setThemeState] = useState<ThemeType>(() => {
     try {
-      const saved = localStorage.getItem('tg_theme');
-      if (saved === 'light' || saved === 'dark' || saved === 'cyber-emerald' || saved === 'crimson-neon') {
-        return saved as ThemeType;
+      const saved = localStorage.getItem(THEME_STORAGE_KEY);
+      if (saved === 'auto' || isManualTheme(saved)) {
+        return saved;
       }
     } catch (err) {
       console.debug('Storage read unavailable for theme:', err);
     }
-    return 'cyber-emerald';
+    return 'auto';
   });
+  const [autoResolvedTheme, setAutoResolvedTheme] = useState<'light' | 'dark'>(() => resolveAutoTheme());
+  const lastManualThemeRef = useRef<Exclude<ThemeType, 'auto'>>(loadLastManualTheme());
+
+  const resolvedTheme: Exclude<ThemeType, 'auto'> = theme === 'auto' ? autoResolvedTheme : theme;
 
   const toastHistoryRef = useRef<Map<string, { time: number; id: string; count: number; baseMessage: string; timer: ReturnType<typeof setTimeout> }>>(new Map());
 
   const setTheme = useCallback((nextTheme: ThemeType) => {
     setThemeState(nextTheme);
+    if (nextTheme === 'auto') {
+      setAutoResolvedTheme(resolveAutoTheme());
+    } else {
+      lastManualThemeRef.current = nextTheme;
+      try {
+        localStorage.setItem(LAST_MANUAL_THEME_STORAGE_KEY, nextTheme);
+      } catch (err) {
+        console.debug('Storage write unavailable for last manual theme:', err);
+      }
+    }
     try {
-      localStorage.setItem('tg_theme', nextTheme);
+      localStorage.setItem(THEME_STORAGE_KEY, nextTheme);
     } catch (err) {
       console.debug('Storage write unavailable for theme:', err);
     }
@@ -421,16 +470,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const toggleTheme = useCallback(() => {
     setThemeState((prev) => {
-      const nextTheme: ThemeType =
-        prev === 'cyber-emerald'
+      const baseTheme: Exclude<ThemeType, 'auto'> = prev === 'auto' ? resolveAutoTheme() : prev;
+      const nextTheme: Exclude<ThemeType, 'auto'> =
+        baseTheme === 'cyber-emerald'
           ? 'crimson-neon'
-          : prev === 'crimson-neon'
+          : baseTheme === 'crimson-neon'
           ? 'dark'
-          : prev === 'dark'
+          : baseTheme === 'dark'
           ? 'light'
           : 'cyber-emerald';
+      lastManualThemeRef.current = nextTheme;
       try {
-        localStorage.setItem('tg_theme', nextTheme);
+        localStorage.setItem(THEME_STORAGE_KEY, nextTheme);
+        localStorage.setItem(LAST_MANUAL_THEME_STORAGE_KEY, nextTheme);
       } catch (err) {
         console.debug('Storage write unavailable for theme:', err);
       }
@@ -438,12 +490,46 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   }, []);
 
-  const prevThemeRef = useRef<ThemeType>(theme);
+  const toggleAutoTheme = useCallback(() => {
+    setThemeState((prev) => {
+      if (prev === 'auto') {
+        const restored = lastManualThemeRef.current || 'cyber-emerald';
+        try {
+          localStorage.setItem(THEME_STORAGE_KEY, restored);
+        } catch (err) {
+          console.debug('Storage write unavailable for theme:', err);
+        }
+        return restored;
+      }
+      lastManualThemeRef.current = prev;
+      setAutoResolvedTheme(resolveAutoTheme());
+      try {
+        localStorage.setItem(LAST_MANUAL_THEME_STORAGE_KEY, prev);
+        localStorage.setItem(THEME_STORAGE_KEY, 'auto');
+      } catch (err) {
+        console.debug('Storage write unavailable for theme:', err);
+      }
+      return 'auto';
+    });
+  }, []);
+
+  useEffect(() => {
+    if (theme !== 'auto') return;
+    const syncAutoTheme = () => {
+      const next = resolveAutoTheme();
+      setAutoResolvedTheme((prev) => (prev === next ? prev : next));
+    };
+    syncAutoTheme();
+    const timer = window.setInterval(syncAutoTheme, 60_000);
+    return () => window.clearInterval(timer);
+  }, [theme]);
+
+  const prevThemeRef = useRef<Exclude<ThemeType, 'auto'>>(resolvedTheme);
 
   useEffect(() => {
     const root = document.documentElement;
-    const isSwitching = prevThemeRef.current !== theme;
-    prevThemeRef.current = theme;
+    const isSwitching = prevThemeRef.current !== resolvedTheme;
+    prevThemeRef.current = resolvedTheme;
     let rafId = 0;
 
     if (isSwitching) {
@@ -451,11 +537,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     root.classList.remove('cyber-emerald', 'crimson-neon');
-    if (theme === 'cyber-emerald') {
+    if (resolvedTheme === 'cyber-emerald') {
       root.classList.add('dark', 'cyber-emerald');
-    } else if (theme === 'crimson-neon') {
+    } else if (resolvedTheme === 'crimson-neon') {
       root.classList.add('dark', 'crimson-neon');
-    } else if (theme === 'dark') {
+    } else if (resolvedTheme === 'dark') {
       root.classList.add('dark');
     } else {
       root.classList.remove('dark');
@@ -474,7 +560,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         root.classList.remove('theme-switching');
       }
     };
-  }, [theme]);
+  }, [resolvedTheme]);
 
   const [v3User, setV3User] = useState<V3UserProfile | null>(null);
   const [isLocalNoAuth, setIsLocalNoAuth] = useState(false);
@@ -782,8 +868,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setIsBackendConnected,
       floodWait,
       theme,
+      resolvedTheme,
       setTheme,
       toggleTheme,
+      toggleAutoTheme,
       toasts,
       addToast,
       removeToast,
@@ -815,8 +903,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setIsBackendConnected,
       floodWait,
       theme,
+      resolvedTheme,
       setTheme,
       toggleTheme,
+      toggleAutoTheme,
       toasts,
       addToast,
       removeToast,

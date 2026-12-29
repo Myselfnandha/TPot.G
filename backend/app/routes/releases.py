@@ -39,6 +39,7 @@ async def get_releases(
     region: Optional[str] = Query(None),
     not_on_ott: bool = Query(False),
     page: int = Query(1, ge=1),
+    force_refresh: bool = Query(False),
 ) -> ReleaseListResponse:
     try:
         return await release_catalog_service.list_releases(
@@ -48,6 +49,7 @@ async def get_releases(
             region=region,
             not_on_ott=not_on_ott,
             page=page,
+            force_refresh=force_refresh,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -105,11 +107,15 @@ async def get_release_detail(
     media_type: Literal["movie", "series"],
     tmdb_id: int,
     region: Optional[str] = Query(None),
+    imdb_id: Optional[str] = Query(None),
+    title: Optional[str] = Query(None),
 ) -> ReleaseItem:
     item, status_code = await release_catalog_service.get_detail_with_status(
         media_type=media_type,
         tmdb_id=tmdb_id,
         region=region,
+        imdb_id=imdb_id,
+        title=title,
     )
     # distinguish missing tmdb key (503) from genuine unknown release (404)
     if item is None:

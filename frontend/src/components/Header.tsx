@@ -24,7 +24,9 @@ export const Header: React.FC = () => {
     authStatus,
     setAuthModalOpen,
     theme,
+    resolvedTheme,
     toggleTheme,
+    toggleAutoTheme,
     activeUploadsCount,
     failedUploadsCount,
   } = useApp();
@@ -282,39 +284,67 @@ export const Header: React.FC = () => {
 
           <Button
             variant="ghost"
+            size="sm"
+            onClick={toggleAutoTheme}
+            aria-pressed={theme === 'auto'}
+            aria-label={
+              theme === 'auto'
+                ? `Auto theme is on (${resolvedTheme === 'light' ? 'Daylight' : 'Onyx Dark'}). Click to return to manual theme`
+                : 'Auto theme is off. Click to follow time of day (light 06:00–18:59, dark 19:00–05:59)'
+            }
+            title={
+              theme === 'auto'
+                ? `Auto theme active (${resolvedTheme === 'light' ? 'Daylight' : 'Onyx Dark'} · 06:00–18:59 light, 19:00–05:59 dark) — Click to disable`
+                : 'Enable Auto theme (light 06:00–18:59, dark 19:00–05:59 local time)'
+            }
+            className={`h-8 px-2 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer ${
+              theme === 'auto'
+                ? 'border-primary/50 bg-primary/15 text-primary hover:bg-primary/20 shadow-sm shadow-primary/10'
+                : 'border-border/50 text-muted-foreground hover:text-foreground hover:bg-accent'
+            }`}
+          >
+            Auto
+          </Button>
+
+          <Button
+            variant="ghost"
             size="icon"
             onClick={toggleTheme}
             aria-label={`Current theme: ${
-              theme === 'cyber-emerald'
+              theme === 'auto'
+                ? `Auto (${resolvedTheme === 'light' ? 'Daylight' : 'Onyx Dark'})`
+                : resolvedTheme === 'cyber-emerald'
                 ? 'Midnight Emerald'
-                : theme === 'crimson-neon'
+                : resolvedTheme === 'crimson-neon'
                 ? 'Crimson Neon'
-                : theme === 'dark'
+                : resolvedTheme === 'dark'
                 ? 'Onyx Dark'
                 : 'Daylight'
-            }. Click to switch theme`}
+            }. Click to switch manual theme`}
             className={`w-8 h-8 rounded-lg border transition-colors cursor-pointer ${
-              theme === 'cyber-emerald'
+              resolvedTheme === 'cyber-emerald'
                 ? 'border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 shadow-sm shadow-emerald-500/10'
-                : theme === 'crimson-neon'
+                : resolvedTheme === 'crimson-neon'
                 ? 'border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 shadow-sm shadow-rose-500/10'
                 : 'border-border/50 hover:bg-accent'
             }`}
             title={`Current: ${
-              theme === 'cyber-emerald'
+              theme === 'auto'
+                ? `Auto (${resolvedTheme === 'light' ? 'Daylight' : 'Onyx Dark'})`
+                : resolvedTheme === 'cyber-emerald'
                 ? 'Midnight Emerald (Cyber Core)'
-                : theme === 'crimson-neon'
+                : resolvedTheme === 'crimson-neon'
                 ? 'Crimson Neon (Red Core)'
-                : theme === 'dark'
+                : resolvedTheme === 'dark'
                 ? 'Onyx Dark'
                 : 'Daylight'
-            } — Click to switch`}
+            } — Click to switch manual theme`}
           >
-            {theme === 'cyber-emerald' ? (
+            {resolvedTheme === 'cyber-emerald' ? (
               <Sparkles className="w-3.5 h-3.5 text-emerald-400 animate-pulse" />
-            ) : theme === 'crimson-neon' ? (
+            ) : resolvedTheme === 'crimson-neon' ? (
               <Flame className="w-3.5 h-3.5 text-rose-500 animate-pulse" />
-            ) : theme === 'dark' ? (
+            ) : resolvedTheme === 'dark' ? (
               <Moon className="w-3.5 h-3.5 text-sky-400" />
             ) : (
               <Sun className="w-3.5 h-3.5 text-amber-500" />

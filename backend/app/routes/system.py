@@ -102,6 +102,27 @@ async def get_network_info():
     return network_service.get_network_info(port=int(PORT or 8088))
 
 
+@router.get("/network/diagnostics", dependencies=[Depends(verify_auth)])
+async def get_network_diagnostics():
+    """Fast (< 1s) network, Telegram MTProto, and Rust bridge diagnostics snapshot."""
+    from app.services.network_monitor import network_monitor
+    return await network_monitor.get_diagnostics(probe=False)
+
+
+@router.post("/network/reconnect", dependencies=[Depends(verify_auth)])
+async def force_network_reconnect():
+    """Triggers an immediate fast recovery cycle and returns updated diagnostics."""
+    from app.services.network_monitor import network_monitor
+    return await network_monitor.force_reconnect()
+
+
+@router.get("/active_streams", dependencies=[Depends(verify_auth)])
+async def get_active_streams():
+    """Fast in-memory list of currently active media streams."""
+    from app.services.stream_engine import stream_engine
+    return {"streams": stream_engine.get_active_streams()}
+
+
 @router.get("/qrcode", dependencies=[Depends(verify_auth)])
 async def get_qrcode(text: str = Query(..., min_length=1, max_length=2048)):
     """Generates a PNG QR code for mobile scanning."""

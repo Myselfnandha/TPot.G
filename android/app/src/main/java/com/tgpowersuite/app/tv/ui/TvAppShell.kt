@@ -15,6 +15,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,10 +29,13 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -80,15 +84,19 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.tgpowersuite.app.TgPowerApp
 import com.tgpowersuite.app.core.AppUpdater
+import com.tgpowersuite.app.core.ConnectivityMonitor
 import com.tgpowersuite.app.core.CoreApiException
 import com.tgpowersuite.app.core.CoreMedia
 import com.tgpowersuite.app.core.CoreMessage
 import com.tgpowersuite.app.core.TelemetryClient
+import com.tgpowersuite.app.core.rememberConnectivityMonitor
 import com.tgpowersuite.app.data.CredentialStore
 import com.tgpowersuite.app.service.ExternalPlayerLauncher
 import com.tgpowersuite.app.tv.ui.auth.TvAuthGateScreen
@@ -440,6 +448,55 @@ fun TvAppShell(
 
     val effectiveTheme = resolveAdaptiveTheme(autoTimeTheme, themeMode, dayTheme, nightTheme, isDayClock)
     val gateState by sessionVm.gateState.collectAsState()
+
+    val connectivityMonitor = rememberConnectivityMonitor()
+    val connectivityState by connectivityMonitor.state.collectAsState()
+    var wasOffline by remember { mutableStateOf(!connectivityState.isOnline) }
+    var showBackOnlineBanner by remember { mutableStateOf(false) }
+    var isReconnecting by remember { mutableStateOf(false) }
+    var retryJob by remember { mutableStateOf<Job?>(null) }
+
+    LaunchedEffect(connectivityState.isOnline) {
+        if (!connectivityState.isOnline) {
+            wasOffline = true
+            showBackOnlineBanner = false
+        } else if (wasOffline) {
+            wasOffline = false
+            isReconnecting = false
+            showBackOnlineBanner = true
+            if (gateState is GateState.Ready) {
+                sessionVm.refreshAccountsAndHealth()
+            } else if (gateState is GateState.Error) {
+                sessionVm.evaluateStartupGate()
+            }
+            delay(2_500L)
+            showBackOnlineBanner = false
+        }
+    }
+
+    fun retryConnectivity() {
+        if (retryJob?.isActive == true) return
+        retryJob = updateScope.launch {
+            isReconnecting = true
+            try {
+                val refreshed = connectivityMonitor.refreshNow()
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        TgPowerApp.instance.ensureCoreReady(restoreSavedSlots = true).getOrNull()?.getHealth()
+                    }
+                }
+                if (gateState is GateState.Ready) {
+                    sessionVm.refreshAccountsAndHealth()
+                } else if (gateState is GateState.Error && refreshed.isOnline) {
+                    sessionVm.evaluateStartupGate()
+                }
+                delay(350L)
+            } finally {
+                isReconnecting = false
+                retryJob = null
+            }
+        }
+    }
 
     var sawOnboarding by remember { mutableStateOf(false) }
     var onboardingBrandRect by remember { mutableStateOf<Rect?>(null) }
@@ -930,6 +987,92 @@ fun TvAppShell(
                                         modifier = Modifier.focusProperties { canFocus = toastCanFocus },
                                         onClick = { updateController.dismissStartupPill() },
                                     )
+                                }
+                            }
+                        }
+
+                        val bannerVisible = (!connectivityState.isOnline || showBackOnlineBanner) && activePlayer == null
+                        val bannerCanFocus = bannerVisible && !updateController.showPrompt
+                        AnimatedVisibility(
+                            visible = bannerVisible,
+                            enter = fadeIn() + slideInVertically { it / 2 },
+                            exit = fadeOut() + slideOutVertically { it / 2 },
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(horizontal = 18.dp, vertical = 18.dp)
+                                .zIndex(30f)
+                                .focusProperties { canFocus = bannerCanFocus },
+                        ) {
+                            val onlineRestored = connectivityState.isOnline && showBackOnlineBanner
+                            val borderColor = if (onlineRestored) {
+                                p.accent.copy(alpha = 0.65f)
+                            } else {
+                                p.accentAmber.copy(alpha = 0.55f)
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = p.bgSurface.copy(alpha = 0.96f),
+                                border = BorderStroke(1.dp, borderColor),
+                                shadowElevation = 12.dp,
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .widthIn(min = 240.dp, max = 560.dp)
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    if (!onlineRestored && isReconnecting) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            color = p.accentAmber,
+                                            strokeWidth = 2.dp,
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = if (onlineRestored) {
+                                                Icons.Rounded.CheckCircle
+                                            } else {
+                                                Icons.Rounded.WifiOff
+                                            },
+                                            contentDescription = if (onlineRestored) "Back Online" else "Offline",
+                                            tint = if (onlineRestored) p.accent else p.accentAmber,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                    Column(
+                                        modifier = Modifier.weight(1f, fill = false),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = when {
+                                                onlineRestored -> "Back Online"
+                                                isReconnecting -> "Reconnecting..."
+                                                else -> "Offline"
+                                            },
+                                            color = p.textPrimary,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Text(
+                                            text = if (onlineRestored) {
+                                                connectivityState.networkType
+                                            } else {
+                                                "${connectivityState.networkType} • Down ${ConnectivityMonitor.formatDowntime(connectivityState.downtimeSeconds)}"
+                                            },
+                                            color = p.textSecondary,
+                                            fontSize = 11.sp,
+                                        )
+                                    }
+                                    if (!onlineRestored) {
+                                        TvSecondaryButton(
+                                            label = if (isReconnecting) "Checking" else "Retry",
+                                            onClick = { retryConnectivity() },
+                                            enabled = !isReconnecting,
+                                            compact = true,
+                                            modifier = Modifier.focusProperties { canFocus = bannerCanFocus && !isReconnecting },
+                                        )
+                                    }
                                 }
                             }
                         }

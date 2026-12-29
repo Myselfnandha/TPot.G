@@ -39,6 +39,8 @@ pyinstaller --noconfirm --onedir \
   --add-data "${ROOT_DIR}/frontend/dist:frontend/dist" \
   --add-data "${ROOT_DIR}/assets:assets" \
   --add-data "${ROOT_DIR}/alembic.ini:." \
+  --add-data "${ROOT_DIR}/backend/alembic:backend/alembic" \
+  --add-data "${ROOT_DIR}/VERSION:." \
   --add-binary "${RUST_BIN}:." \
   --collect-data "babelfish" \
   --collect-data "guessit" \

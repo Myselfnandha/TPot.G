@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import {
+  AlertTriangle,
   ArrowLeft,
   CheckCircle2,
   FileCode,
@@ -82,6 +83,8 @@ export const SecondaryAuthModal: React.FC<SecondaryAuthModalProps> = ({
   const [code, setCode] = useState('');
   const [phoneCodeHash, setPhoneCodeHash] = useState('');
   const [password, setPassword] = useState('');
+  const [capsLockOn, setCapsLockOn] = useState(false);
+  const [twoFactorFailed, setTwoFactorFailed] = useState(false);
   const [sessionString, setSessionString] = useState('');
   const [loading, setLoading] = useState(false);
   const [disconnectingSlot, setDisconnectingSlot] = useState<number | null>(null);
@@ -132,6 +135,8 @@ export const SecondaryAuthModal: React.FC<SecondaryAuthModalProps> = ({
     setCode('');
     setPhoneCodeHash('');
     setPassword('');
+    setCapsLockOn(false);
+    setTwoFactorFailed(false);
     setSessionString('');
     setError(null);
     setConfirmDisconnectSlot(null);
@@ -262,6 +267,8 @@ export const SecondaryAuthModal: React.FC<SecondaryAuthModalProps> = ({
           setTwoFactorOrigin('qr');
           setTwoFactorHint(res.hint || null);
           setPassword('');
+          setCapsLockOn(false);
+          setTwoFactorFailed(false);
           setError(null);
           setTab('otp');
           setStep('2fa');
@@ -355,11 +362,15 @@ export const SecondaryAuthModal: React.FC<SecondaryAuthModalProps> = ({
         setTwoFactorOrigin('otp');
         setTwoFactorHint(res.hint || null);
         setPassword('');
+        setCapsLockOn(false);
+        setTwoFactorFailed(false);
         setStep('2fa');
       }
     } catch (err: any) {
       if (err.message && err.message.toLowerCase().includes('2fa')) {
         setTwoFactorOrigin('otp');
+        setCapsLockOn(false);
+        setTwoFactorFailed(false);
         setStep('2fa');
       } else {
         setError(err.message || 'Verification failed. Please check the code.');
@@ -395,8 +406,10 @@ export const SecondaryAuthModal: React.FC<SecondaryAuthModalProps> = ({
     } catch (err: any) {
       const msg = err.message || 'Incorrect 2FA password';
       const isExpired = err?.status === 410 || msg.toLowerCase().includes('expired');
+      setTwoFactorFailed(true);
       if (isExpired) {
         setPassword('');
+        setCapsLockOn(false);
         setTwoFactorHint(null);
         if (twoFactorOrigin === 'qr') {
           setTab('qr');
@@ -859,7 +872,12 @@ export const SecondaryAuthModal: React.FC<SecondaryAuthModalProps> = ({
 
                 {step === '2fa' && (
                   <form onSubmit={handle2FA} className="space-y-3.5">
-                    <TwoFactorStatusBanner fromQr={twoFactorOrigin === 'qr'} loading={loading} />
+                    {((twoFactorOrigin === 'qr' && !error && !twoFactorFailed) || loading) && (
+                      <TwoFactorStatusBanner
+                        fromQr={twoFactorOrigin === 'qr' && !error && !twoFactorFailed}
+                        loading={loading}
+                      />
+                    )}
                     <div className="space-y-1.5">
                       <label htmlFor="sec-auth-2fa" className="text-xs font-medium text-foreground flex items-center gap-1.5">
                         <Lock className="w-3.5 h-3.5 text-primary" />
@@ -871,10 +889,22 @@ export const SecondaryAuthModal: React.FC<SecondaryAuthModalProps> = ({
                         placeholder={twoFactorHint ? `2FA password (Hint: ${twoFactorHint})` : 'Enter your 2FA password'}
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
+                        onKeyDown={(e) => setCapsLockOn(e.getModifierState('CapsLock'))}
+                        onKeyUp={(e) => setCapsLockOn(e.getModifierState('CapsLock'))}
+                        onBlur={() => setCapsLockOn(false)}
                         className="text-xs"
                         autoFocus
                         disabled={loading}
                       />
+                      {capsLockOn && (
+                        <p
+                          role="alert"
+                          className="flex items-center gap-1.5 text-[11px] font-medium text-amber-600 dark:text-amber-400"
+                        >
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                          <span>Caps Lock is on</span>
+                        </p>
+                      )}
                       {twoFactorHint && (
                         <p className="text-[11px] text-muted-foreground">
                           Hint: {twoFactorHint}
@@ -889,6 +919,8 @@ export const SecondaryAuthModal: React.FC<SecondaryAuthModalProps> = ({
                         onClick={async () => {
                           setError(null);
                           setPassword('');
+                          setCapsLockOn(false);
+                          setTwoFactorFailed(false);
                           setTwoFactorHint(null);
                           if (twoFactorOrigin === 'qr') {
                             await api.cancelAddTurboAuth().catch(() => {});

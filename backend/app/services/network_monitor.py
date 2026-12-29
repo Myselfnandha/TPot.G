@@ -1,6 +1,7 @@
 import socket
 import asyncio
 import logging
+import time
 from typing import Optional, Callable, List, Dict, Any
 
 from app.telegram_client import TelegramClientManager, sender_pool
@@ -28,9 +29,23 @@ class NetworkMonitor:
         self._is_online: bool = True
         self._debounce_task: Optional[asyncio.Task] = None
         self._poll_task: Optional[asyncio.Task] = None
+        self._self_heal_task: Optional[asyncio.Task] = None
         self._listeners: List[Callable[[bool, Dict[str, Any]], Any]] = []
         self._network_service = NetworkService()
         self._running: bool = False
+        self._last_transition_at: Optional[float] = None
+        self._offline_since: Optional[float] = None
+        self._downtime_seconds: float = 0.0
+        self._last_error: Optional[str] = None
+        self._probe_latency_ms: Optional[float] = None
+        self._last_checked_at: Optional[float] = None
+        self._last_reason: str = "init"
+        self._recovery_lock: Optional[asyncio.Lock] = None
+
+    def _get_recovery_lock(self) -> asyncio.Lock:
+        if self._recovery_lock is None:
+            self._recovery_lock = asyncio.Lock()
+        return self._recovery_lock
 
     @property
     def is_online(self) -> bool:
@@ -40,19 +55,33 @@ class NetworkMonitor:
         self._listeners.append(fn)
 
     def check_connectivity(self) -> bool:
+        """
+        Real internet reachability probe using short TCP connects (1.0s timeout).
+        Avoids UDP connect() false positives where a local route exists with no upstream internet.
+        """
         targets = [
-            ("1.1.1.1", 53),
+            ("1.1.1.1", 443),
             ("8.8.8.8", 53),
             ("1.1.1.1", 80),
         ]
+        last_err: Optional[str] = None
+        start_all = time.monotonic()
         for host, port in targets:
+            t0 = time.monotonic()
             try:
-                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-                    s.settimeout(0.8)
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                    s.settimeout(1.0)
                     s.connect((host, port))
+                    self._probe_latency_ms = round((time.monotonic() - t0) * 1000.0, 2)
+                    self._last_error = None
+                    self._last_checked_at = time.time()
                     return True
-            except Exception:
+            except Exception as exc:
+                last_err = f"{host}:{port} {type(exc).__name__}: {exc}"
                 continue
+        self._probe_latency_ms = round((time.monotonic() - start_all) * 1000.0, 2)
+        self._last_error = last_err or "all connectivity probes failed"
+        self._last_checked_at = time.time()
         return False
 
     def start(self, loop: Optional[asyncio.AbstractEventLoop] = None):
@@ -61,6 +90,12 @@ class NetworkMonitor:
         self._running = True
         self._loop = loop or asyncio.get_running_loop()
         self._is_online = self.check_connectivity()
+        self._last_transition_at = time.time()
+        if not self._is_online:
+            self._offline_since = time.monotonic()
+            self._last_reason = "offline_at_start"
+        else:
+            self._last_reason = "online_at_start"
 
         has_netlink = hasattr(socket, "AF_NETLINK") and hasattr(socket, "NETLINK_ROUTE")
         netlink_started = False
@@ -87,6 +122,8 @@ class NetworkMonitor:
         if not netlink_started:
             self._poll_task = self._loop.create_task(self._poll_loop())
             logger.info("NetworkMonitor: Active socket polling fallback initialized.")
+        else:
+            self._self_heal_task = self._loop.create_task(self._self_heal_loop())
 
     def stop(self):
         self._running = False
@@ -106,6 +143,9 @@ class NetworkMonitor:
 
         if self._poll_task and not self._poll_task.done():
             self._poll_task.cancel()
+
+        if self._self_heal_task and not self._self_heal_task.done():
+            self._self_heal_task.cancel()
 
     def _on_netlink_event(self):
         try:
@@ -128,8 +168,8 @@ class NetworkMonitor:
 
     async def _debounced_eval(self):
         try:
-            await asyncio.sleep(0.4)
-            current_online = self.check_connectivity()
+            await asyncio.sleep(0.3)
+            current_online = await asyncio.to_thread(self.check_connectivity)
             if current_online != self._is_online:
                 await self._handle_state_transition(current_online)
         except asyncio.CancelledError:
@@ -137,20 +177,148 @@ class NetworkMonitor:
         except Exception as e:
             logger.debug(f"NetworkMonitor: Debounced eval error: {e}")
 
+    async def _self_heal_check(self):
+        """Lightweight check: if online but Telegram sender is disconnected/broken, heal it."""
+        if not self._is_online:
+            return
+        client = getattr(TelegramClientManager, "_client", None)
+        if client is None:
+            return
+        try:
+            is_conn = bool(client.is_connected())
+        except Exception:
+            is_conn = False
+        sender = getattr(client, "_sender", None)
+        broken = TelegramClientManager._is_sender_broken(sender)
+        if not is_conn or broken:
+            logger.warning(
+                "NetworkMonitor: Self-heal detected Telegram client issue "
+                f"(connected={is_conn}, sender_broken={broken}). Triggering fast reconnect."
+            )
+            try:
+                TelegramClientManager.reset_reconnect_backoff()
+                await TelegramClientManager.ensure_connected(timeout=8.0)
+            except Exception as exc:
+                logger.debug(f"NetworkMonitor: Self-heal reconnect notice: {exc}")
+
+    async def _self_heal_loop(self):
+        """Periodic reachability + Telegram sender health check (catches carrier-up-but-no-internet)."""
+        while self._running:
+            try:
+                await asyncio.sleep(10.0)
+                lock = self._get_recovery_lock()
+                if lock.locked():
+                    continue
+                current_online = await asyncio.to_thread(self.check_connectivity)
+                if lock.locked():
+                    continue
+                async with lock:
+                    if current_online != self._is_online:
+                        await self._handle_state_transition(current_online)
+                    elif current_online:
+                        await self._self_heal_check()
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.debug(f"NetworkMonitor: Self-heal loop notice: {e}")
+
     async def _poll_loop(self):
         while self._running:
             try:
                 await asyncio.sleep(2.5)
-                current_online = self.check_connectivity()
-                if current_online != self._is_online:
-                    await self._handle_state_transition(current_online)
+                lock = self._get_recovery_lock()
+                if lock.locked():
+                    continue
+                current_online = await asyncio.to_thread(self.check_connectivity)
+                if lock.locked():
+                    continue
+                async with lock:
+                    if current_online != self._is_online:
+                        await self._handle_state_transition(current_online)
+                    elif current_online:
+                        await self._self_heal_check()
             except asyncio.CancelledError:
                 break
             except Exception as e:
                 logger.debug(f"NetworkMonitor: Poll loop notice: {e}")
 
+    async def _run_fast_recovery(self):
+        """Parallelized fast recovery sequence after connectivity returns or manual trigger."""
+        try:
+            await sender_pool.disconnect_all()
+        except Exception as pe:
+            logger.debug(f"NetworkMonitor: Post-reconnect sender pool refresh notice: {pe}")
+
+        try:
+            from app.services.connection_recovery import connection_recovery_manager
+            await connection_recovery_manager.notify_network_changed(True, reason="reconnected")
+        except Exception:
+            pass
+
+        TelegramClientManager.reset_reconnect_backoff()
+
+        async def _reconnect_primary():
+            try:
+                await TelegramClientManager.ensure_connected(timeout=10.0)
+            except Exception as ce:
+                logger.debug(f"NetworkMonitor: Reconnect primary client notice: {ce}")
+
+        async def _reconnect_secondary():
+            try:
+                if await TelegramClientManager.is_secondary_authorized():
+                    sec_client = await TelegramClientManager.get_secondary_client()
+                    if sec_client is not None:
+                        sender = getattr(sec_client, "_sender", None)
+                        if not sec_client.is_connected() or TelegramClientManager._is_sender_broken(sender):
+                            await TelegramClientManager._reset_client_sender_state(sec_client)
+                            await sec_client.connect()
+            except Exception as se:
+                logger.debug(f"NetworkMonitor: Reconnect secondary client notice: {se}")
+
+        await asyncio.gather(_reconnect_primary(), _reconnect_secondary(), return_exceptions=True)
+
+        try:
+            from app.services.rust_bridge import rust_bridge
+            from app.task_utils import spawn_background_task
+            rust_bridge.on_network_reconnected()
+            spawn_background_task(rust_bridge.ensure_sessions_registered(), name="netmon_rust_reg", task_logger=logger)
+        except Exception:
+            pass
+
+        queue_manager.resume_all_tasks()
+
+        try:
+            from app.services.stream_engine import stream_engine
+            from app.task_utils import spawn_background_task
+            spawn_background_task(stream_engine.on_network_restored(), name="netmon_stream_recover", task_logger=logger)
+        except Exception:
+            pass
+
+        try:
+            from app.services.telegram_sync import telegram_sync_service
+            from app.task_utils import spawn_background_task
+            spawn_background_task(
+                telegram_sync_service.on_network_restored(),
+                name="netmon_sync_recover",
+                task_logger=logger,
+            )
+        except Exception as sye:
+            logger.debug(f"NetworkMonitor: Sync catch-up recovery notice: {sye}")
+
     async def _handle_state_transition(self, new_online: bool):
+        now_ts = time.time()
+        now_mono = time.monotonic()
         self._is_online = new_online
+        self._last_transition_at = now_ts
+        if not new_online:
+            self._offline_since = now_mono
+            self._last_reason = "carrier_down"
+        else:
+            if self._offline_since is not None:
+                self._downtime_seconds = round(max(0.0, now_mono - self._offline_since), 2)
+                self._offline_since = None
+            self._last_reason = "reconnected"
+
         lan_ip = self._network_service.get_local_ip() if new_online else "127.0.0.1"
 
         from app.socket_handlers import sio
@@ -197,62 +365,13 @@ class NetworkMonitor:
                 f"NetworkMonitor: Network interface reconnected (LAN IP: {lan_ip}). "
                 f"Reconnecting Telegram MTProto and resuming transfers."
             )
-            try:
-                await sender_pool.disconnect_all()
-            except Exception as pe:
-                logger.debug(f"NetworkMonitor: Post-reconnect sender pool refresh notice: {pe}")
-            try:
-                from app.services.connection_recovery import connection_recovery_manager
-                await connection_recovery_manager.notify_network_changed(True, reason="reconnected")
-            except Exception:
-                pass
-            try:
-                TelegramClientManager.reset_reconnect_backoff()
-                await TelegramClientManager.ensure_connected(timeout=10.0)
-            except Exception as ce:
-                logger.debug(f"NetworkMonitor: Reconnect primary client notice: {ce}")
-
-            try:
-                if await TelegramClientManager.is_secondary_authorized():
-                    sec_client = await TelegramClientManager.get_secondary_client()
-                    if sec_client and not sec_client.is_connected():
-                        await sec_client.connect()
-            except Exception as se:
-                logger.debug(f"NetworkMonitor: Reconnect secondary client notice: {se}")
-
-            try:
-                from app.services.rust_bridge import rust_bridge
-                from app.task_utils import spawn_background_task
-                rust_bridge.on_network_reconnected()
-                spawn_background_task(rust_bridge.ensure_sessions_registered(), name="netmon_rust_reg", task_logger=logger)
-            except Exception:
-                pass
-
-            queue_manager.resume_all_tasks()
+            await self._run_fast_recovery()
 
             payload = {"online": True, "reason": "reconnected", "ip": lan_ip}
             try:
                 await sio.emit("network:status", payload)
             except Exception:
                 pass
-
-            try:
-                from app.services.stream_engine import stream_engine
-                from app.task_utils import spawn_background_task
-                spawn_background_task(stream_engine.on_network_restored(), name="netmon_stream_recover", task_logger=logger)
-            except Exception:
-                pass
-
-            try:
-                from app.services.telegram_sync import telegram_sync_service
-                from app.task_utils import spawn_background_task
-                spawn_background_task(
-                    telegram_sync_service.on_network_restored(),
-                    name="netmon_sync_recover",
-                    task_logger=logger,
-                )
-            except Exception as sye:
-                logger.debug(f"NetworkMonitor: Sync catch-up recovery notice: {sye}")
 
             for fn in self._listeners:
                 try:
@@ -261,5 +380,83 @@ class NetworkMonitor:
                         await res
                 except Exception:
                     pass
+
+    async def get_diagnostics(self, probe: bool = False) -> Dict[str, Any]:
+        """Fast diagnostics snapshot (< 1s) for UI health panel and manual reconnect feedback."""
+        if probe:
+            current = await asyncio.to_thread(self.check_connectivity)
+            if current != self._is_online:
+                await self._handle_state_transition(current)
+
+        lan_ip = self._network_service.get_local_ip() if self._is_online else "127.0.0.1"
+        tg_diag = TelegramClientManager.get_connection_diagnostics()
+
+        rust_healthy = False
+        rust_url = ""
+        try:
+            from app.services.rust_bridge import rust_bridge
+            rust_url = str(getattr(rust_bridge, "base_url", "") or getattr(rust_bridge, "_base_url", "") or "")
+            rust_status = await asyncio.wait_for(rust_bridge.get_status(), timeout=0.5)
+            if isinstance(rust_status, dict):
+                rust_healthy = bool(rust_status.get("healthy") or rust_status.get("ok") or rust_status.get("status") == "ok")
+        except Exception:
+            rust_healthy = False
+
+        downtime = self._downtime_seconds
+        if not self._is_online and self._offline_since is not None:
+            downtime = round(max(0.0, time.monotonic() - self._offline_since), 2)
+
+        return {
+            "online": bool(self._is_online),
+            "reason": self._last_reason,
+            "lan_ip": lan_ip,
+            "backend_ok": True,
+            "telegram_connected": bool(tg_diag.get("telegram_connected")),
+            "telegram_state": tg_diag.get("telegram_state", "UNKNOWN"),
+            "telegram_reconnect_attempts": int(tg_diag.get("telegram_reconnect_attempts", 0)),
+            "telegram_last_error": tg_diag.get("telegram_last_error") or self._last_error,
+            "rust_healthy": rust_healthy,
+            "rust_url": rust_url,
+            "active_accounts": int(tg_diag.get("active_accounts", 0)),
+            "last_transition_at": self._last_transition_at,
+            "downtime_seconds": downtime,
+            "probe_latency_ms": self._probe_latency_ms,
+            "checked_at": self._last_checked_at or time.time(),
+        }
+
+    async def force_reconnect(self) -> Dict[str, Any]:
+        """Trigger an immediate fast recovery cycle and return updated diagnostics."""
+        async with self._get_recovery_lock():
+            online = await asyncio.to_thread(self.check_connectivity)
+            now_ts = time.time()
+            now_mono = time.monotonic()
+            prev_online = self._is_online
+            self._is_online = online
+            self._last_transition_at = now_ts
+            if online:
+                if self._offline_since is not None:
+                    self._downtime_seconds = round(max(0.0, now_mono - self._offline_since), 2)
+                    self._offline_since = None
+                self._last_reason = "manual_reconnect" if prev_online else "reconnected"
+                await self._run_fast_recovery()
+            else:
+                if self._offline_since is None:
+                    self._offline_since = now_mono
+                self._last_reason = "carrier_down"
+
+            lan_ip = self._network_service.get_local_ip() if online else "127.0.0.1"
+            try:
+                from app.socket_handlers import sio
+                await sio.emit(
+                    "network:status",
+                    {
+                        "online": online,
+                        "reason": self._last_reason,
+                        "ip": lan_ip,
+                    },
+                )
+            except Exception:
+                pass
+            return await self.get_diagnostics(probe=False)
 
 network_monitor = NetworkMonitor()

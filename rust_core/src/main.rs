@@ -150,6 +150,13 @@ struct EnsureDcAuthedRequest {
     tenant_id: Option<String>,
 }
 
+#[derive(Deserialize, Default)]
+struct EvictNetworkRequest {
+    tenant_id: Option<String>,
+    account_idx: Option<usize>,
+    dc_id: Option<i32>,
+}
+
 fn deserialize_seconds_u64<'de, D>(deserializer: D) -> Result<u64, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -646,9 +653,9 @@ async fn prewarm_handler(
 
     let prewarm_prio = StreamPriority::High;
 
-    if let Some(client) = state
+    if let Some((client, pool_handle)) = state
         .pool
-        .get_scoped_lane_client(
+        .get_scoped_lane_client_and_handle(
             &tenant_id,
             selected_idx,
             prewarm_prio == StreamPriority::High,
@@ -659,6 +666,7 @@ async fn prewarm_handler(
             .stream_engine
             .prewarm_header_and_tail(
                 &client,
+                pool_handle,
                 &tenant_id,
                 payload.dc_id,
                 payload.doc_id,
@@ -708,9 +716,15 @@ async fn ensure_dc_authed_handler(
             format!("Account {selected_idx} is cooling down"),
         ));
     }
+    // Warm the express lane client (when alive) so VLC first-time probes don't pay
+    // cold DC auth delay; both lanes share the same SqliteSession auth keys.
+    let prefer_express = state
+        .pool
+        .is_runner_alive(&tenant_id, selected_idx, true)
+        .await;
     let client = state
         .pool
-        .get_scoped_lane_client(&tenant_id, selected_idx, false)
+        .get_scoped_lane_client(&tenant_id, selected_idx, prefer_express)
         .await
         .ok_or((
             StatusCode::BAD_REQUEST,
@@ -736,6 +750,71 @@ async fn ensure_dc_authed_handler(
             Err((status, e))
         }
     }
+}
+
+async fn evict_network_handler(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<EvictNetworkRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let dcs: Vec<i32> = match payload.dc_id {
+        Some(dc) => {
+            if !(1..=5).contains(&dc) {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    format!("Invalid Telegram DC ID: {dc}"),
+                ));
+            }
+            vec![dc]
+        }
+        None => vec![1, 2, 3, 4, 5],
+    };
+
+    let targets: Vec<(String, usize)> = match payload.tenant_id.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => {
+            let tenant_id = normalize_tenant_id(Some(raw));
+            match payload.account_idx {
+                Some(idx) => vec![(tenant_id, idx)],
+                None => state
+                    .pool
+                    .scoped_indices(&tenant_id)
+                    .await
+                    .into_iter()
+                    .map(|idx| (tenant_id.clone(), idx))
+                    .collect(),
+            }
+        }
+        _ => state
+            .pool
+            .all_scoped_keys()
+            .await
+            .into_iter()
+            .filter(|(_, idx)| payload.account_idx.map(|a| a == *idx).unwrap_or(true))
+            .collect(),
+    };
+
+    let mut evicted = 0usize;
+    for (tid, idx) in &targets {
+        for &dc in &dcs {
+            if state.pool.disconnect_dc_scoped(tid, *idx, dc, false).await {
+                evicted += 1;
+            }
+            if state.pool.disconnect_dc_scoped(tid, *idx, dc, true).await {
+                evicted += 1;
+            }
+        }
+    }
+
+    tracing::info!(
+        "evict_network_handler: evicted={evicted} sockets across accounts={} dcs={dcs:?}",
+        targets.len()
+    );
+
+    Ok(Json(serde_json::json!({
+        "success": true,
+        "evicted": evicted,
+        "accounts": targets.len(),
+        "dcs": dcs,
+    })))
 }
 
 async fn upload_part_handler(
@@ -940,6 +1019,7 @@ pub fn build_router(app_state: Arc<AppState>) -> Router {
         .route("/stream/cancel", post(cancel_stream_handler))
         .route("/stream/prewarm", post(prewarm_handler))
         .route("/stream/ensure_dc_authed", post(ensure_dc_authed_handler))
+        .route("/network/evict", post(evict_network_handler))
         .route("/upload/part", post(upload_part_handler))
         .route("/safety/report_flood", post(report_flood_handler))
         .route_layer(middleware::from_fn_with_state(
@@ -1088,6 +1168,27 @@ mod tests {
         )
         .await;
         assert_eq!(unreg.0["success"], true);
+
+        let evict_all = evict_network_handler(
+            State(Arc::clone(&state)),
+            Json(EvictNetworkRequest::default()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(evict_all.0["success"], true);
+        assert_eq!(evict_all.0["evicted"], 0);
+
+        let evict_bad_dc = evict_network_handler(
+            State(Arc::clone(&state)),
+            Json(EvictNetworkRequest {
+                tenant_id: None,
+                account_idx: None,
+                dc_id: Some(99),
+            }),
+        )
+        .await;
+        assert_eq!(evict_bad_dc.unwrap_err().0, StatusCode::BAD_REQUEST);
+
         let _router = build_router(state);
         assert_eq!(Method::POST.as_str(), "POST");
     }

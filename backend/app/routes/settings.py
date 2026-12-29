@@ -11,7 +11,15 @@ logger = logging.getLogger("settings_route")
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
-_SECRET_KEYS = {"TG_API_HASH", "API_HASH", "TG_BOT_TOKEN", "BOT_TOKEN"}
+_SECRET_KEYS = {
+    "TG_API_HASH",
+    "API_HASH",
+    "TG_BOT_TOKEN",
+    "BOT_TOKEN",
+    "TMDB_API_KEY",
+    "OMDB_API_KEY",
+    "MDBLIST_API_KEY",
+}
 _ALLOWED_SETTINGS_KEYS = {
     "TG_API_ID",
     "API_ID",
@@ -21,6 +29,9 @@ _ALLOWED_SETTINGS_KEYS = {
     "PHONE_NUMBER",
     "TG_BOT_TOKEN",
     "BOT_TOKEN",
+    "TMDB_API_KEY",
+    "OMDB_API_KEY",
+    "MDBLIST_API_KEY",
     "PREFERRED_MANAGER",
     "MIN_FILE_SIZE_MB",
     "QUALITY_WAIT_SECS",
@@ -88,6 +99,9 @@ async def get_settings():
         "NOTIFICATION_MODE": _val("NOTIFICATION_MODE", default="downloads_only"),
         "TARGET_CHANNELS": _val("TARGET_CHANNELS", default=""),
         "ENABLE_MULTI_ACCOUNT_TURBO": _val("ENABLE_MULTI_ACCOUNT_TURBO", default="true"),
+        "TMDB_API_KEY": _mask_secret(_val("TMDB_API_KEY")),
+        "OMDB_API_KEY": _mask_secret(_val("OMDB_API_KEY")),
+        "MDBLIST_API_KEY": _mask_secret(_val("MDBLIST_API_KEY")),
         "PORT": _val("PORT", default="8088")
     }
 

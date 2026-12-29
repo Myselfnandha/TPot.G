@@ -11,7 +11,6 @@ import { SeriesWatchlistPanel } from '@/components/SeriesWatchlistPanel';
 import { VideoPlayerModal } from '@/components/VideoPlayerModal';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Badge } from '@/components/ui/badge';
 import {
   ChevronDown,
   ChevronUp,
@@ -528,225 +527,223 @@ export const SnifferView: React.FC<{ isDocked?: boolean }> = ({ isDocked = false
 
   return (
     <div className="w-full lg:h-full lg:min-h-0 flex flex-col gap-3 px-3 sm:px-4 lg:px-5 py-2.5 lg:overflow-hidden animate-in fade-in duration-300">
-      <div className="shrink-0 rounded-xl border border-border/60 bg-card/85 shadow-xs overflow-hidden">
-        <button
-          type="button"
-          onClick={() => setSnifferBarExpanded((v) => !v)}
-          aria-expanded={snifferBarExpanded}
-          className="w-full flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-xs hover:bg-muted/30 transition-colors cursor-pointer"
-        >
-          <div className="flex items-center gap-2 min-w-0 flex-wrap">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0 animate-pulse" />
-            <span className="font-semibold text-foreground">Sniffer</span>
-            <span className="text-muted-foreground">•</span>
-            <span className="text-emerald-600 dark:text-emerald-400 font-medium">Listening</span>
-            <span className="text-muted-foreground">•</span>
-            <span className="font-mono text-muted-foreground">
-              {activeChannels.length} {activeChannels.length === 1 ? 'channel' : 'channels'}
+      <SeriesWatchlistPanel
+        onPlayVideo={setPreviewVideo}
+        snifferHeaderSlot={
+          <button
+            type="button"
+            onClick={() => setSnifferBarExpanded((v) => !v)}
+            aria-expanded={snifferBarExpanded}
+            className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border text-[11px] transition-colors cursor-pointer shrink-0 ${
+              snifferBarExpanded
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                : 'border-border/60 bg-background/60 text-muted-foreground hover:text-foreground hover:bg-muted/40'
+            }`}
+            title="Manage watched Telegram channels & raw sniffer feed"
+          >
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0 animate-pulse" />
+            <span className="font-medium text-foreground">Listening</span>
+            <span className="font-mono text-[10px]">
+              {activeChannels.length} ch
             </span>
-            {Object.entries(detectedManagers).map(([mgr, path]) => (
-              <Badge
-                key={mgr}
-                variant="secondary"
-                className="text-[10px] h-5 px-1.5 uppercase font-mono"
-                title={path}
-              >
-                {mgr}
-              </Badge>
-            ))}
-          </div>
-          <span className="text-muted-foreground inline-flex items-center gap-1 shrink-0">
-            <span className="text-[11px]">{snifferBarExpanded ? 'Hide' : 'Manage'}</span>
-            {snifferBarExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-          </span>
-        </button>
-
-        {snifferBarExpanded && (
-          <div className="border-t border-border/40 px-3.5 py-3 space-y-3 bg-background/30">
-            {statusError && (
-              <ErrorStateBanner
-                compact
-                error={statusError}
-                onRetry={() => void loadStatus()}
-              />
+            {Object.keys(detectedManagers).length > 0 && (
+              <span className="hidden sm:inline font-mono text-[9px] uppercase opacity-75">
+                • {Object.keys(detectedManagers).join('/')}
+              </span>
             )}
-
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 flex-wrap">
-                <Button
-                  variant="default"
-                  size="sm"
-                  onClick={() => setChatPickerOpen(true)}
-                  className="h-8 gap-1.5 cursor-pointer text-xs"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Pick Channel</span>
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => handleScanChats()}
-                  disabled={scanningChats || activeChannels.length === 0}
-                  className="h-8 gap-1.5 cursor-pointer text-xs"
-                  title="Scan recent messages in watched channels"
-                >
-                  <Search className={`w-3.5 h-3.5 ${scanningChats ? 'animate-pulse' : ''}`} />
-                  <span>{scanningChats ? 'Scanning...' : 'Scan Chats'}</span>
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={loadFeed}
-                  disabled={loading}
-                  className="h-8 text-xs cursor-pointer"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 mr-1 ${loading ? 'animate-spin' : ''}`} />
-                  Refresh
-                </Button>
-              </div>
-
-              <div className="flex items-center gap-1.5 w-full sm:w-auto">
-                <Input
-                  aria-label="Channel username or ID"
-                  placeholder="Or type @channel or ID..."
-                  value={manualChannelInput}
-                  onChange={(e) => setManualChannelInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') handleAddChannel(manualChannelInput);
-                  }}
-                  className="h-8 text-xs flex-1 sm:w-48"
-                />
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => handleAddChannel(manualChannelInput)}
-                  className="h-8 text-xs px-2.5 cursor-pointer shrink-0"
-                >
-                  Add
-                </Button>
-              </div>
-            </div>
-
-            {activeChannels.length === 0 ? (
-              <div className="text-xs text-muted-foreground/70 italic py-0.5">
-                No channels monitored yet. Click &quot;+ Pick Channel&quot; above to start listening.
-              </div>
+            {snifferBarExpanded ? (
+              <ChevronUp className="w-3 h-3 opacity-70" />
             ) : (
-              <div className="flex flex-wrap gap-2">
-                {activeChannels.map((ch) => {
-                  const isFiltered = selectedChannelFilter === ch;
-                  return (
-                    <div
-                      key={ch}
-                      className={`inline-flex items-center rounded-lg border text-xs font-mono transition-colors ${
-                        isFiltered
-                          ? 'border-primary bg-primary/10 text-primary font-semibold ring-1 ring-primary/40'
-                          : 'border-border bg-background text-foreground hover:border-border/80'
+              <ChevronDown className="w-3 h-3 opacity-70" />
+            )}
+          </button>
+        }
+        snifferDrawerSlot={
+          snifferBarExpanded ? (
+            <div className="shrink-0 rounded-xl border border-border/60 bg-background/50 px-3.5 py-3 space-y-3">
+              {statusError && (
+                <ErrorStateBanner
+                  compact
+                  error={statusError}
+                  onRetry={() => void loadStatus()}
+                />
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <Button
+                    variant="default"
+                    size="sm"
+                    onClick={() => setChatPickerOpen(true)}
+                    className="h-8 gap-1.5 cursor-pointer text-xs"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Pick Channel</span>
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => handleScanChats()}
+                    disabled={scanningChats || activeChannels.length === 0}
+                    className="h-8 gap-1.5 cursor-pointer text-xs"
+                    title="Scan recent messages in watched channels"
+                  >
+                    <Search className={`w-3.5 h-3.5 ${scanningChats ? 'animate-pulse' : ''}`} />
+                    <span>{scanningChats ? 'Scanning...' : 'Scan Chats'}</span>
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={loadFeed}
+                    disabled={loading}
+                    className="h-8 text-xs cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 mr-1 ${loading ? 'animate-spin' : ''}`} />
+                    Refresh
+                  </Button>
+                </div>
+
+                <div className="flex items-center gap-1.5 w-full sm:w-auto">
+                  <Input
+                    aria-label="Channel username or ID"
+                    placeholder="Or type @channel or ID..."
+                    value={manualChannelInput}
+                    onChange={(e) => setManualChannelInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') handleAddChannel(manualChannelInput);
+                    }}
+                    className="h-8 text-xs flex-1 sm:w-48"
+                  />
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => handleAddChannel(manualChannelInput)}
+                    className="h-8 text-xs px-2.5 cursor-pointer shrink-0"
+                  >
+                    Add
+                  </Button>
+                </div>
+              </div>
+
+              {activeChannels.length === 0 ? (
+                <div className="text-xs text-muted-foreground/70 italic py-0.5">
+                  No channels monitored yet. Click &quot;+ Pick Channel&quot; above to start listening.
+                </div>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {activeChannels.map((ch) => {
+                    const isFiltered = selectedChannelFilter === ch;
+                    return (
+                      <div
+                        key={ch}
+                        className={`inline-flex items-center rounded-lg border text-xs font-mono transition-colors ${
+                          isFiltered
+                            ? 'border-primary bg-primary/10 text-primary font-semibold ring-1 ring-primary/40'
+                            : 'border-border bg-background text-foreground hover:border-border/80'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setSelectedChannelFilter(isFiltered ? null : ch)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 cursor-pointer"
+                          title={isFiltered ? 'Click to clear filter' : 'Click to filter feed'}
+                          aria-pressed={isFiltered}
+                        >
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                          <span>{ch}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleScanChats(ch)}
+                          disabled={scanningChats}
+                          className="text-muted-foreground hover:text-primary p-1 transition-colors cursor-pointer disabled:opacity-50"
+                          title={`Scan ${ch} now`}
+                          aria-label={`Scan ${ch} now`}
+                        >
+                          <Search className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveChannel(ch)}
+                          className="text-muted-foreground hover:text-destructive p-1 pr-1.5 rounded-r-lg transition-colors cursor-pointer"
+                          title="Stop watching"
+                          aria-label={`Stop watching ${ch}`}
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                  {selectedChannelFilter && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedChannelFilter(null)}
+                      className="text-xs text-muted-foreground hover:text-foreground underline cursor-pointer self-center"
+                    >
+                      Clear channel filter
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border/60">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(['all', 'video', 'audio', 'document'] as const).map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setCategoryFilter(cat)}
+                      aria-pressed={categoryFilter === cat}
+                      className={`px-2.5 py-1 rounded-md text-xs capitalize transition-colors cursor-pointer ${
+                        categoryFilter === cat
+                          ? 'bg-primary text-primary-foreground font-medium'
+                          : 'bg-background text-muted-foreground border border-border hover:text-foreground'
                       }`}
                     >
-                      <button
-                        type="button"
-                        onClick={() => setSelectedChannelFilter(isFiltered ? null : ch)}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 cursor-pointer"
-                        title={isFiltered ? 'Click to clear filter' : 'Click to filter feed'}
-                        aria-pressed={isFiltered}
-                      >
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                        <span>{ch}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleScanChats(ch)}
-                        disabled={scanningChats}
-                        className="text-muted-foreground hover:text-primary p-1 transition-colors cursor-pointer disabled:opacity-50"
-                        title={`Scan ${ch} now`}
-                        aria-label={`Scan ${ch} now`}
-                      >
-                        <Search className="w-3 h-3" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveChannel(ch)}
-                        className="text-muted-foreground hover:text-destructive p-1 pr-1.5 rounded-r-lg transition-colors cursor-pointer"
-                        title="Stop watching"
-                        aria-label={`Stop watching ${ch}`}
-                      >
-                        <X className="w-3 h-3" />
-                      </button>
+                      {cat}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center gap-2">
+                  <Input
+                    aria-label="Search sniffer feed"
+                    placeholder="Filter detections..."
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    className="h-7 text-xs w-44"
+                  />
+                  <span className="text-xs text-muted-foreground tabular-nums">
+                    {filteredFeed.length} match{filteredFeed.length === 1 ? '' : 'es'}
+                  </span>
+                </div>
+              </div>
+              {feedError ? (
+                <div className="text-xs text-destructive">{feedError}</div>
+              ) : filteredFeed.length > 0 ? (
+                <div className="max-h-44 overflow-y-auto divide-y divide-border/50 rounded-md border border-border/60 bg-background/50">
+                  {filteredFeed.slice(0, 20).map((item, idx) => (
+                    <div
+                      key={`${item.chat_id}-${item.message_id}-${idx}`}
+                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs"
+                    >
+                      <span className="truncate font-medium">
+                        {item.filename || `Message #${item.message_id}`}
+                      </span>
+                      <span className="text-muted-foreground shrink-0 font-mono">
+                        {item.chat_title || item.chat_id}
+                      </span>
                     </div>
-                  );
-                })}
-                {selectedChannelFilter && (
-                  <button
-                    type="button"
-                    onClick={() => setSelectedChannelFilter(null)}
-                    className="text-xs text-muted-foreground hover:text-foreground underline cursor-pointer self-center"
-                  >
-                    Clear channel filter
-                  </button>
-                )}
-              </div>
-            )}
-
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border/60">
-              <div className="flex flex-wrap items-center gap-1.5">
-                {(['all', 'video', 'audio', 'document'] as const).map((cat) => (
-                  <button
-                    key={cat}
-                    type="button"
-                    onClick={() => setCategoryFilter(cat)}
-                    aria-pressed={categoryFilter === cat}
-                    className={`px-2.5 py-1 rounded-md text-xs capitalize transition-colors cursor-pointer ${
-                      categoryFilter === cat
-                        ? 'bg-primary text-primary-foreground font-medium'
-                        : 'bg-background text-muted-foreground border border-border hover:text-foreground'
-                    }`}
-                  >
-                    {cat}
-                  </button>
-                ))}
-              </div>
-              <div className="flex items-center gap-2">
-                <Input
-                  aria-label="Search sniffer feed"
-                  placeholder="Filter detections..."
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  className="h-7 text-xs w-44"
-                />
-                <span className="text-xs text-muted-foreground tabular-nums">
-                  {filteredFeed.length} match{filteredFeed.length === 1 ? '' : 'es'}
-                </span>
-              </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="text-xs text-muted-foreground italic">
+                  No matching sniffer detections for the current filter.
+                </div>
+              )}
             </div>
-            {feedError ? (
-              <div className="text-xs text-destructive">{feedError}</div>
-            ) : filteredFeed.length > 0 ? (
-              <div className="max-h-48 overflow-y-auto divide-y divide-border/50 rounded-md border border-border/60 bg-background/50">
-                {filteredFeed.slice(0, 20).map((item, idx) => (
-                  <div
-                    key={`${item.chat_id}-${item.message_id}-${idx}`}
-                    className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs"
-                  >
-                    <span className="truncate font-medium">
-                      {item.filename || `Message #${item.message_id}`}
-                    </span>
-                    <span className="text-muted-foreground shrink-0 font-mono">
-                      {item.chat_title || item.chat_id}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="text-xs text-muted-foreground italic">
-                No matching sniffer detections for the current filter.
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
-      <SeriesWatchlistPanel onPlayVideo={setPreviewVideo} />
+          ) : null
+        }
+      />
 
       <ChatPickerModal
         open={isChatPickerOpen}

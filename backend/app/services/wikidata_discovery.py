@@ -145,17 +145,23 @@ def build_wikidata_sparql_query(
     safe_limit = _validate_limit(limit)
     lang_norm = _normalize_lang(lang)
 
+    if media_type == "movie":
+        type_clause = "  { ?item wdt:P31 wd:Q11424 . } UNION { ?item wdt:P31 wd:Q24869 . }\n"
+    else:
+        type_clause = f"  ?item wdt:P31 wd:{type_qid} .\n"
+
     if lang_norm is not None:
         if lang_norm not in LANG_TO_QID:
             raise ValueError(f"Unsupported Wikidata language code: {lang_norm!r}")
-        lang_clause = f"  ?item wdt:P364 wd:{LANG_TO_QID[lang_norm]} ."
+        lqid = LANG_TO_QID[lang_norm]
+        lang_clause = f"  {{ ?item wdt:P364 wd:{lqid} . }} UNION {{ ?item wdt:P407 wd:{lqid} . }}"
     else:
         lang_clause = "  OPTIONAL { ?item wdt:P364 ?lang . }"
 
     return (
         "SELECT ?item ?itemLabel ?pubDate ?lang ?imdbId ?duration WHERE {\n"
-        f"  ?item wdt:P31 wd:{type_qid} ;\n"
-        "        wdt:P577 ?pubDate .\n"
+        f"{type_clause}"
+        "  ?item wdt:P577 ?pubDate .\n"
         f'  FILTER(?pubDate >= "{start_iso}T00:00:00Z"^^xsd:dateTime && '
         f'?pubDate <= "{end_iso}T23:59:59Z"^^xsd:dateTime)\n'
         f"{lang_clause}\n"

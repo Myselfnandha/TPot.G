@@ -859,12 +859,12 @@ async def handle_proxy_download(
                 logger.info(f"STREAM [{clean_name}] Coalesced probe hit: {len(joined_slice):,}B at offset {start:,}")
                 return Response(content=joined_slice, status_code=status_code, headers=headers)
 
+            is_non_default_tenant = bool(t_uid_str and str(t_uid_str).strip() not in ("", "default", "None"))
+            rust_allowed = (not is_non_default_tenant) or bool(app_config.RUST_MULTI_TENANT_ENABLED)
             doc_id = getattr(file_loc, "id", None)
             access_hash = getattr(file_loc, "access_hash", None)
             file_ref = getattr(file_loc, "file_reference", None)
             if doc_id and access_hash and file_ref:
-                is_non_default_tenant = bool(t_uid_str and str(t_uid_str).strip() not in ("", "default", "None"))
-                rust_allowed = (not is_non_default_tenant) or bool(app_config.RUST_MULTI_TENANT_ENABLED)
                 if rust_allowed:
                     try:
                         from app.services.rust_bridge import rust_bridge
@@ -926,18 +926,30 @@ async def handle_proxy_download(
                                     probe_slice = rust_chunk[slice_offset:slice_offset + length]
                                     if len(probe_slice) == length:
                                         return Response(content=probe_slice, status_code=status_code, headers=headers)
+                                if is_media_player:
+                                    logger.warning(
+                                        f"Rust VLC probe returned incomplete/empty slice at offset {aligned_offset}; "
+                                        f"falling back to Telethon direct probe"
+                                    )
+                            elif is_media_player:
+                                logger.warning(
+                                    f"Rust VLC probe DC {dc_id} auth unavailable; falling back to Telethon direct probe"
+                                )
+                        elif is_media_player:
+                            logger.warning(
+                                "Rust streaming core unhealthy for VLC probe; falling back to Telethon direct probe"
+                            )
                     except Exception as r_probe_err:
                         if is_media_player:
-                            logger.warning(f"Rust-only VLC probe failed (no Telethon fallback): {r_probe_err}")
-                            raise HTTPException(
-                                status_code=503,
-                                detail="Rust streaming core unavailable for media player probe.",
-                            ) from r_probe_err
-                        logger.debug(f"Rust direct probe fallback: {r_probe_err}")
-            if is_media_player:
+                            logger.warning(
+                                f"Rust VLC probe failed; falling back to Telethon direct probe: {r_probe_err}"
+                            )
+                        else:
+                            logger.debug(f"Rust direct probe fallback: {r_probe_err}")
+            if is_media_player and not rust_allowed:
                 raise HTTPException(
                     status_code=503,
-                    detail="Rust streaming core required for media player probe.",
+                    detail="Rust streaming core disabled for tenant.",
                 )
 
             try:

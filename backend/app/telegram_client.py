@@ -390,6 +390,71 @@ async def _safe_conn_connect(self, *args, **kwargs):
 Connection.connect = _safe_conn_connect
 
 _orig_sender_connect = MTProtoSender.connect
+_orig_sender_disconnect = MTProtoSender._disconnect
+_orig_sender_reconnect = MTProtoSender._reconnect
+_orig_sender_try_connect = MTProtoSender._try_connect
+
+
+async def _safe_sender_disconnect(self, error=None):
+    """
+    Ensures any active _reconnect_task is cancelled before _disconnect() nulls
+    out self._connection, preventing zombie reconnect loops.
+    """
+    reconnect_task = getattr(self, "_reconnect_task", None)
+    cur = asyncio.current_task()
+    if reconnect_task is not None and reconnect_task is not cur and not reconnect_task.done():
+        reconnect_task.cancel()
+        try:
+            await asyncio.wait_for(asyncio.shield(reconnect_task), timeout=1.0)
+        except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+            pass
+    if reconnect_task is not cur:
+        self._reconnect_task = None
+    self._reconnecting = False
+    return await _orig_sender_disconnect(self, error=error)
+
+
+async def _safe_sender_try_connect(self, attempt):
+    """
+    Guards against AttributeError: 'NoneType' object has no attribute 'connect'
+    if self._connection is cleared while a reconnect loop is running.
+    """
+    if getattr(self, "_connection", None) is None:
+        self._log.warning(
+            "MTProtoSender._try_connect aborted on attempt %s: _connection is None",
+            attempt,
+        )
+        self._reconnecting = False
+        self._user_connected = False
+        cur = asyncio.current_task()
+        if cur is not None and cur is getattr(self, "_reconnect_task", None):
+            raise asyncio.CancelledError("MTProtoSender connection is None")
+        return False
+    return await _orig_sender_try_connect(self, attempt)
+
+
+async def _safe_sender_reconnect(self, last_error):
+    """
+    Aborts immediately instead of looping indefinitely when _connection is None
+    or when the sender was already disconnected by the caller.
+    """
+    if getattr(self, "_connection", None) is None:
+        self._log.warning(
+            "MTProtoSender._reconnect aborted: _connection is None (preventing infinite reconnect loop)"
+        )
+        self._reconnecting = False
+        self._user_connected = False
+        return
+    try:
+        return await _orig_sender_reconnect(self, last_error)
+    except asyncio.CancelledError:
+        self._reconnecting = False
+        return
+    finally:
+        if getattr(self, "_connection", None) is None:
+            self._reconnecting = False
+            self._user_connected = False
+
 
 async def _safe_sender_connect(self, *args, **kwargs):
     connection = args[0] if args else kwargs.get("connection")
@@ -409,7 +474,11 @@ async def _safe_sender_connect(self, *args, **kwargs):
             task.add_done_callback(_ACTIVE_TELETHON_TASKS.discard)
     return ret
 
+
 MTProtoSender.connect = _safe_sender_connect
+MTProtoSender._disconnect = _safe_sender_disconnect
+MTProtoSender._try_connect = _safe_sender_try_connect
+MTProtoSender._reconnect = _safe_sender_reconnect
 
 
 def _patched_iter_download(
@@ -695,6 +764,94 @@ class TelegramClientManager:
     _consecutive_db_locks: int = 0
     _primary_connect_backoff_until: float = 0.0
     _primary_connect_failures: int = 0
+    _telegram_reconnect_attempts: int = 0
+    _telegram_last_error: Optional[str] = None
+
+    @staticmethod
+    def _is_sender_broken(sender: Any) -> bool:
+        """Detect a Telethon MTProtoSender that is missing its connection or stuck reconnecting."""
+        if sender is None:
+            return True
+        conn = getattr(sender, "_connection", None)
+        if conn is None:
+            return True
+        reconnect_task = getattr(sender, "_reconnect_task", None)
+        if reconnect_task is not None and not reconnect_task.done() and not getattr(sender, "is_connected", lambda: True)():
+            return True
+        return False
+
+    @classmethod
+    async def _reset_client_sender_state(cls, client: Any) -> None:
+        """Cancel stuck sender reconnect tasks and reset broken sender state so connect() can succeed."""
+        if client is None:
+            return
+        sender = getattr(client, "_sender", None)
+        if sender is None:
+            return
+        cur = asyncio.current_task()
+        for attr in ("_reconnect_task", "_send_loop_handle", "_recv_loop_handle"):
+            task = getattr(sender, attr, None)
+            if task is not None and task is not cur and isinstance(task, asyncio.Task) and not task.done():
+                task.cancel()
+                try:
+                    await asyncio.wait_for(asyncio.shield(task), timeout=1.0)
+                except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+                    pass
+        try:
+            sender._reconnect_task = None
+            sender._reconnecting = False
+            if getattr(sender, "_connection", None) is None:
+                sender._user_connected = False
+        except Exception:
+            pass
+
+    @classmethod
+    def get_connection_diagnostics(cls) -> Dict[str, Any]:
+        """Lightweight snapshot of Telegram client connection state (no network I/O)."""
+        client = cls._client
+        sender = getattr(client, "_sender", None) if client is not None else None
+        is_connected = False
+        sender_broken = False
+        if client is not None:
+            try:
+                is_connected = bool(client.is_connected())
+            except Exception:
+                is_connected = False
+            sender_broken = cls._is_sender_broken(sender)
+            if sender_broken:
+                is_connected = False
+
+        active_accounts = 0
+        if cls._client is not None and cls._is_ready:
+            active_accounts += 1
+        if cls._secondary_client is not None and cls._is_secondary_ready:
+            active_accounts += 1
+        active_accounts += len(cls._cached_extra_me or {})
+
+        tg_state = "DISCONNECTED"
+        try:
+            from app.services.connection_recovery import connection_recovery_manager, RecoveryScope
+            dc = 5
+            if client and hasattr(client, "session") and hasattr(client.session, "dc_id"):
+                dc = client.session.dc_id or 5
+            scope = RecoveryScope(tenant_id="default", account_id="primary", dc_id=dc, transport="telethon")
+            tg_state = connection_recovery_manager.get_state(scope).value
+        except Exception:
+            tg_state = "CONNECTED" if is_connected else "DISCONNECTED"
+
+        if sender_broken and tg_state == "CONNECTED":
+            tg_state = "DEGRADED"
+        elif not is_connected and tg_state == "CONNECTED":
+            tg_state = "DISCONNECTED"
+
+        return {
+            "telegram_connected": is_connected,
+            "telegram_state": tg_state,
+            "telegram_reconnect_attempts": int(cls._telegram_reconnect_attempts),
+            "telegram_last_error": cls._telegram_last_error,
+            "active_accounts": active_accounts,
+            "sender_broken": sender_broken,
+        }
 
     @classmethod
     def _is_network_offline(cls) -> bool:
@@ -1194,7 +1351,12 @@ class TelegramClientManager:
     @classmethod
     async def ensure_connected(cls, timeout: float = 15.0) -> bool:
         if cls._client is not None and cls._client.is_connected():
-            return True
+            sender = getattr(cls._client, "_sender", None)
+            if not cls._is_sender_broken(sender):
+                cls._telegram_last_error = None
+                return True
+            logger.warning("ensure_connected: primary client reports connected but sender is broken; resetting sender state.")
+            await cls._reset_client_sender_state(cls._client)
 
         from app.services.connection_recovery import (
             connection_recovery_manager,
@@ -1215,14 +1377,21 @@ class TelegramClientManager:
         )
 
         async def _do_reconnect() -> bool:
+            cls._telegram_reconnect_attempts += 1
             if cls._client is not None:
                 try:
+                    await cls._reset_client_sender_state(cls._client)
                     await asyncio.wait_for(cls._client.connect(), timeout=min(5.0, timeout))
-                    if cls._client.is_connected():
+                    if cls._client.is_connected() and not cls._is_sender_broken(getattr(cls._client, "_sender", None)):
+                        cls._telegram_last_error = None
                         return True
-                except Exception:
-                    pass
-            return await cls.reconnect_primary(timeout=timeout)
+                except Exception as conn_err:
+                    cls._telegram_last_error = _format_exc(conn_err)
+                    logger.debug(f"ensure_connected fast connect failed: {cls._telegram_last_error}")
+            ok = await cls.reconnect_primary(timeout=timeout)
+            if ok:
+                cls._telegram_last_error = None
+            return ok
 
         state = await connection_recovery_manager.recover_connection(
             scope=scope,

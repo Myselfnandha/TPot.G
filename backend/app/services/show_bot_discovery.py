@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import random
 import re
 import sqlite3
@@ -52,6 +53,12 @@ from app.services.series_tracker import (
     _extract_video_metadata,
     _match_show_tokens,
     parse_episode_release,
+)
+from app.services.show_metadata import (
+    build_file_match_profile,
+    build_show_search_queries,
+    has_year_mismatch,
+    lookup_show_metadata,
 )
 
 logger = logging.getLogger("show_bot_discovery")
@@ -154,6 +161,114 @@ _PUBLIC_TME_RE = re.compile(
     re.IGNORECASE,
 )
 _AT_USERNAME_RE = re.compile(r"(?<![A-Za-z0-9_])@([A-Za-z][A-Za-z0-9_]{3,31})\b")
+_SPAM_LINK_RE = re.compile(
+    r"(?:crypto|payment|pay|shop|bet|casino|earn|promo|sponsor|adult|hot_actress|porn|xxx|vip_pay|buy_now)",
+    re.IGNORECASE,
+)
+_SPAM_LABEL_RE = re.compile(
+    r"\b(?:crypto|payment|pay|shop|bet|casino|earn|promo|sponsor|adult|hot[\s_]*actress|porn|xxx|buy|subscribe|join\s+channel|backup|donate)\b",
+    re.IGNORECASE,
+)
+_FOREIGN_CONCAT_MARKERS: Tuple[str, ...] = (
+    "mexico",
+    "mexican",
+    "espanol",
+    "spanish",
+    "latino",
+    "latina",
+    "castellano",
+    "brasil",
+    "brazil",
+    "portugues",
+    "portuguese",
+    "french",
+    "francais",
+    "german",
+    "deutsch",
+    "italian",
+    "italiano",
+    "turkish",
+    "turkce",
+    "russian",
+    "arabic",
+    "korean",
+    "japanese",
+    "tagalog",
+    "pinoy",
+    "filipino",
+    "indonesian",
+    "polish",
+    "vietnamese",
+    "colombia",
+    "argentina",
+    "espana",
+    "australia",
+)
+_FOREIGN_WORD_MARKERS: Tuple[str, ...] = (
+    "urdu",
+    "thai",
+    "dutch",
+    "peru",
+    "chile",
+    "spain",
+    "uk",
+    "usa",
+)
+_FOREIGN_WORD_RE = re.compile(
+    r"(?<![a-z])(?:" + "|".join(_FOREIGN_WORD_MARKERS) + r")(?![a-z])",
+    re.IGNORECASE,
+)
+_DEAD_CANDIDATE_RE = re.compile(
+    r"(?:no\s+user\s+has\s+.*?\s+as\s+username|"
+    r"cannot\s+find\s+any\s+entity\s+corresponding\s+to|"
+    r"nobody\s+is\s+using\s+this\s+username|"
+    r"username\s+is\s+(?:not\s+occupied|invalid)|"
+    r"invite\s+hash\s+(?:has\s+expired|is\s+invalid)|"
+    r"the\s+channel\s+specified\s+is\s+private)",
+    re.IGNORECASE,
+)
+_DEAD_CANDIDATE_ERRORS = tuple(
+    cls
+    for cls in (
+        getattr(telethon_errors, "UsernameNotOccupiedError", None),
+        getattr(telethon_errors, "UsernameInvalidError", None),
+        getattr(telethon_errors, "InviteHashExpiredError", None),
+        getattr(telethon_errors, "InviteHashInvalidError", None),
+        getattr(telethon_errors, "ChannelPrivateError", None),
+    )
+    if cls is not None
+)
+
+
+def _is_dead_candidate_error(exc: Exception) -> bool:
+    """Return True if an exception represents a dead/unresolvable/private Telegram candidate link."""
+    if _DEAD_CANDIDATE_ERRORS and isinstance(exc, _DEAD_CANDIDATE_ERRORS):
+        return True
+    return bool(_DEAD_CANDIDATE_RE.search(str(exc or "")))
+
+
+def _has_foreign_region_mismatch(
+    candidate_text: str,
+    rule_title: str,
+    aliases: Sequence[str] = (),
+    rule_language: Optional[str] = None,
+) -> Optional[str]:
+    """Return the mismatched foreign region/language marker if candidate conflicts with the show."""
+    if not candidate_text:
+        return None
+    cand_low = str(candidate_text).lower()
+    allowed_blob = " ".join(
+        [str(rule_title or ""), *(str(a) for a in (aliases or [])), str(rule_language or "")]
+    ).lower()
+
+    for marker in _FOREIGN_CONCAT_MARKERS:
+        if marker in cand_low and marker not in allowed_blob:
+            return marker
+    for m in _FOREIGN_WORD_RE.finditer(cand_low):
+        marker = m.group(0).lower()
+        if marker not in allowed_blob:
+            return marker
+    return None
 
 
 @dataclass(frozen=True)
@@ -240,7 +355,7 @@ def extract_tme_candidates(
         # skip t.me system paths like /joinchat, /addstickers, /share
         for m in _PUBLIC_TME_RE.finditer(blob):
             username = m.group(1).lower()
-            if username in _RESERVED_TME_PATHS:
+            if username in _RESERVED_TME_PATHS or _SPAM_LINK_RE.search(username):
                 continue
             key = ("public_username", username)
             if key not in seen:
@@ -256,7 +371,7 @@ def extract_tme_candidates(
 
         for m in _AT_USERNAME_RE.finditer(blob):
             username = m.group(1).lower()
-            if username in _RESERVED_TME_PATHS:
+            if username in _RESERVED_TME_PATHS or _SPAM_LINK_RE.search(username):
                 continue
             key = ("public_username", username)
             if key not in seen:
@@ -401,6 +516,8 @@ def _find_best_callback_button(
                 label = str(getattr(btn, "text", None) or "").strip()
                 if not label:
                     continue
+                if _SPAM_LABEL_RE.search(label):
+                    continue
                 label_l = label.lower()
                 score = 0
                 if tokens:
@@ -529,19 +646,47 @@ def _inspect_messages_for_show(
     messages: Sequence[Any],
     rule_title: str,
     aliases: List[str],
+    last_season: int = 0,
+    last_episode: int = 0,
+    ended_seasons: Optional[Sequence[int]] = None,
+    rule_language: Optional[str] = None,
+    chat_title: str = "",
+    chat_username: str = "",
+    chat_about: str = "",
+    match_profile: Optional[Dict[str, Any]] = None,
 ) -> Tuple[int, int, Optional[Dict[str, Any]]]:
     """Inspect a sequence of Telethon messages for matching video/files of a tracked show.
 
     Returns `(match_count, best_resolution, best_sample_dict_or_none)`.
     """
+    profile = match_profile or build_file_match_profile(
+        {
+            "title": rule_title,
+            "aliases": aliases,
+            "language": rule_language,
+            "ended_seasons": ended_seasons,
+        }
+    )
+    eff_language = profile.get("language") or rule_language
+    chat_meta = " ".join(part for part in (chat_title, chat_username, chat_about) if part)
+    if chat_meta and _has_foreign_region_mismatch(chat_meta, rule_title, aliases, eff_language):
+        return 0, 0, None
+
     match_count = 0
     best_res = 0
     best_score = -1
     best_sample: Optional[Dict[str, Any]] = None
+    ended_set = {int(s) for s in (ended_seasons or profile.get("ended_seasons") or [])}
 
     for msg in messages or []:
         is_vid, fname, size, width, height, duration, caption = _extract_video_metadata(msg)
         if not is_vid:
+            continue
+        if _has_foreign_region_mismatch(fname, rule_title, aliases, eff_language):
+            continue
+        if caption and _has_foreign_region_mismatch(caption, rule_title, aliases, eff_language):
+            continue
+        if has_year_mismatch(fname, profile):
             continue
         parsed = parse_episode_release(
             fname,
@@ -551,8 +696,21 @@ def _inspect_messages_for_show(
             caption=caption,
             duration=duration,
         )
+        if not parsed.is_series:
+            continue
         if not _match_show_tokens(parsed, rule_title, aliases):
             continue
+        eff_season = parsed.season
+        if not parsed.season_explicit and last_season > 1 and last_episode > 0 and parsed.episode_end > last_episode:
+            eff_season = last_season
+        if eff_season in ended_set:
+            continue
+        if last_season > 0 or last_episode > 0:
+            if parsed.episode_start == 0 and parsed.episode_end == 0:
+                if not (eff_season > last_season or (eff_season == last_season and last_episode == 0)):
+                    continue
+            elif (eff_season, parsed.episode_end) <= (last_season, last_episode):
+                continue
         match_count += 1
         if parsed.resolution > best_res or (
             parsed.resolution == best_res and parsed.quality_score > best_score
@@ -705,6 +863,14 @@ class ShowBotDiscoveryService:
                     updated_at REAL NOT NULL DEFAULT 0,
                     PRIMARY KEY (user_id, bot_ref)
                 );
+                """
+            )
+            conn.execute(
+                """
+                UPDATE show_discovery_state
+                SET status = 'interrupted',
+                    last_error = COALESCE(NULLIF(last_error, ''), 'Interrupted by server restart')
+                WHERE status = 'running';
                 """
             )
             conn.commit()
@@ -1558,6 +1724,37 @@ class ShowBotDiscoveryService:
         rule_id = str(rule["id"])
         rule_title = str(rule["title"])
         aliases = list(rule.get("aliases") or [])
+        rule_meta = dict(rule)
+        if (
+            os.environ.get("TG_TEST_MODE") != "1"
+            and (not rule_meta.get("language") or not rule_meta.get("web_status"))
+        ):
+            try:
+                web_meta = await lookup_show_metadata(rule_title)
+                if web_meta:
+                    for key_name in (
+                        "poster_url",
+                        "overview",
+                        "web_status",
+                        "web_seasons",
+                        "web_latest_season",
+                        "web_latest_episode",
+                        "language",
+                        "genres",
+                        "premiered",
+                        "year",
+                    ):
+                        if not rule_meta.get(key_name) and web_meta.get(key_name) is not None:
+                            rule_meta[key_name] = web_meta[key_name]
+            except Exception as meta_exc:
+                logger.debug("Discovery web metadata lookup skipped for %r: %s", rule_title, meta_exc)
+        match_profile = build_file_match_profile(rule_meta)
+        search_queries = build_show_search_queries(rule_meta, max_queries=2)
+        primary_query = search_queries[0] if search_queries else rule_title
+        rule_language = match_profile.get("language")
+        rule_last_season = int(rule.get("last_season") or 0)
+        rule_last_episode = int(rule.get("last_episode") or 0)
+        rule_ended_seasons = list(rule.get("ended_seasons") or [])
         target_quality = _target_quality_for_rule(rule)
         key = (user_id, rule_id)
 
@@ -1808,7 +2005,7 @@ class ShowBotDiscoveryService:
                     # 2. Send query via learned text/command method if inline didn't satisfy.
                     if not candidates and direct_count == 0:
                         send_method = "plain" if learned_method in ("inline", "callback_click") else learned_method
-                        query_text = _build_query_text(send_method, rule_title)
+                        query_text = _build_query_text(send_method, primary_query)
                         active_method = send_method
                         sent = await _with_rpc_timeout(client.send_message(bot_peer, query_text))
                         bot_queries_sent += 1
@@ -1842,7 +2039,52 @@ class ShowBotDiscoveryService:
                             replies,
                             rule_title,
                             aliases,
+                            last_season=rule_last_season,
+                            last_episode=rule_last_episode,
+                            ended_seasons=rule_ended_seasons,
+                            rule_language=rule_language,
+                            match_profile=match_profile,
                         )
+
+                        # 2b. If primary query returned nothing and web metadata yielded a distinct smart query, try it once.
+                        if not candidates and direct_count == 0 and len(search_queries) > 1:
+                            alt_query_text = _build_query_text(send_method, search_queries[1])
+                            sent_alt = await _with_rpc_timeout(client.send_message(bot_peer, alt_query_text))
+                            bot_queries_sent += 1
+                            sent_alt_id = int(getattr(sent_alt, "id", 0) or 0)
+                            await self._append_log(
+                                rule_id,
+                                user_id,
+                                "bot_queried_alt",
+                                detail=f"Sent smart fallback '{alt_query_text}' (method={send_method})",
+                                bot_ref=bot_ref_str,
+                            )
+                            alt_replies = await self._collect_bot_replies(
+                                client,
+                                bot_peer,
+                                sent_alt_id,
+                                wait_secs=reply_wait_secs,
+                            )
+                            alt_cands = await self._extract_candidates_from_replies(
+                                alt_replies,
+                                source_bot=bot_ref_str,
+                                bot_usernames=bot_usernames,
+                            )
+                            alt_dcount, alt_dres, alt_dsample = _inspect_messages_for_show(
+                                alt_replies,
+                                rule_title,
+                                aliases,
+                                last_season=rule_last_season,
+                                last_episode=rule_last_episode,
+                                ended_seasons=rule_ended_seasons,
+                                rule_language=rule_language,
+                                match_profile=match_profile,
+                            )
+                            if alt_cands or alt_dcount > 0:
+                                replies = alt_replies
+                                sent_id = sent_alt_id
+                                candidates = alt_cands
+                                direct_count, direct_res, direct_sample = alt_dcount, alt_dres, alt_dsample
 
                         # 3. Inspect reply inline buttons for a clickable query/search callback button once.
                         if not candidates and direct_count == 0 and replies:
@@ -1867,6 +2109,9 @@ class ShowBotDiscoveryService:
                                         replies,
                                         rule_title,
                                         aliases,
+                                        last_season=rule_last_season,
+                                        last_episode=rule_last_episode,
+                                        ended_seasons=rule_ended_seasons,
                                     )
                                     if cb_cands or cb_dcount > 0:
                                         candidates = cb_cands
@@ -1914,6 +2159,9 @@ class ShowBotDiscoveryService:
                                     cmd_replies,
                                     rule_title,
                                     aliases,
+                                    last_season=rule_last_season,
+                                    last_episode=rule_last_episode,
+                                    ended_seasons=rule_ended_seasons,
                                 )
                                 if cmd_cands or cmd_dcount > 0:
                                     replies = cmd_replies
@@ -2075,6 +2323,38 @@ class ShowBotDiscoveryService:
                         )
                         continue
 
+                    if cand.kind in ("public_username", "chat_name"):
+                        mismatch = _has_foreign_region_mismatch(
+                            cand.value,
+                            rule_title,
+                            aliases,
+                            rule_language,
+                        )
+                        if mismatch:
+                            await self._mark_seen_candidate(
+                                user_id,
+                                cand.kind,
+                                cand.value,
+                                "rejected_region_mismatch",
+                                f"mismatched marker '{mismatch}'",
+                            )
+                            await self._append_log(
+                                rule_id,
+                                user_id,
+                                "skipped_region_mismatch",
+                                detail=f"Skipped '{cand.raw_url}' (region/language mismatch: '{mismatch}')",
+                                bot_ref=str(bot_ref),
+                                candidate=cand.raw_url,
+                                candidate_kind=cand.kind,
+                            )
+                            logger.info(
+                                "Skipped mismatched candidate rule=%s cand=%s marker=%s",
+                                rule_id,
+                                cand.raw_url,
+                                mismatch,
+                            )
+                            continue
+
                     if cand.kind == "private_invite":
                         if public_only:
                             await self._append_log(
@@ -2145,7 +2425,19 @@ class ShowBotDiscoveryService:
                                 or cand.raw_url
                             )
                             msgs = [m async for m in client.iter_messages(chat_entity, limit=inspect_limit)]
-                            match_count, cand_res, sample = _inspect_messages_for_show(msgs, rule_title, aliases)
+                            match_count, cand_res, sample = _inspect_messages_for_show(
+                                msgs,
+                                rule_title,
+                                aliases,
+                                last_season=rule_last_season,
+                                last_episode=rule_last_episode,
+                                ended_seasons=rule_ended_seasons,
+                                rule_language=rule_language,
+                                chat_title=str(chat_title or ""),
+                                chat_username=str(getattr(chat_entity, "username", "") or ""),
+                                chat_about=str(getattr(chat_entity, "about", "") or ""),
+                                match_profile=match_profile,
+                            )
                             if match_count == 0:
                                 await self._mark_seen_candidate(user_id, cand.kind, cand.value, "rejected_no_match", f"0 matches in {len(msgs)} msgs")
                                 leaves_day = await self._count_recent_actions(user_id, "leave", 86400.0)
@@ -2228,7 +2520,18 @@ class ShowBotDiscoveryService:
                                 matched_any_channel = True
                                 ch_ref = getattr(chat_entity, "username", None) or str(chat_title)
                                 msgs = [m async for m in client.iter_messages(chat_entity, limit=inspect_limit)]
-                                match_count, cand_res, sample = _inspect_messages_for_show(msgs, rule_title, aliases)
+                                match_count, cand_res, sample = _inspect_messages_for_show(
+                                    msgs,
+                                    rule_title,
+                                    aliases,
+                                    last_season=rule_last_season,
+                                    last_episode=rule_last_episode,
+                                    ended_seasons=rule_ended_seasons,
+                                    rule_language=rule_language,
+                                    chat_title=str(chat_title or ""),
+                                    chat_username=str(getattr(chat_entity, "username", "") or ""),
+                                    chat_about=str(getattr(chat_entity, "about", "") or ""),
+                                )
                                 if match_count == 0:
                                     await self._append_log(
                                         rule_id,
@@ -2337,7 +2640,19 @@ class ShowBotDiscoveryService:
                                 or cand.value
                             )
                             msgs = [m async for m in client.iter_messages(chat_entity, limit=inspect_limit)]
-                            match_count, cand_res, sample = _inspect_messages_for_show(msgs, rule_title, aliases)
+                            match_count, cand_res, sample = _inspect_messages_for_show(
+                                msgs,
+                                rule_title,
+                                aliases,
+                                last_season=rule_last_season,
+                                last_episode=rule_last_episode,
+                                ended_seasons=rule_ended_seasons,
+                                rule_language=rule_language,
+                                chat_title=str(chat_title or ""),
+                                chat_username=str(getattr(chat_entity, "username", "") or ""),
+                                chat_about=str(getattr(chat_entity, "about", "") or ""),
+                                match_profile=match_profile,
+                            )
                             if match_count == 0:
                                 await self._mark_seen_candidate(user_id, cand.kind, cand.value, "rejected_no_match", f"0 matches in {len(msgs)} msgs")
                                 await self._append_log(
@@ -2393,6 +2708,30 @@ class ShowBotDiscoveryService:
                     except Exception as exc:
                         if await _handle_safety_error(exc, bot_ref=str(bot_ref), cand_url=cand.raw_url):
                             break
+                        if _is_dead_candidate_error(exc):
+                            await self._mark_seen_candidate(
+                                user_id,
+                                cand.kind,
+                                cand.value,
+                                "rejected_dead",
+                                str(exc)[:200],
+                            )
+                            await self._append_log(
+                                rule_id,
+                                user_id,
+                                "skipped_dead_candidate",
+                                detail=str(exc),
+                                bot_ref=str(bot_ref),
+                                candidate=cand.raw_url,
+                                candidate_kind=cand.kind,
+                            )
+                            logger.info(
+                                "Skipped dead candidate rule=%s cand=%s err=%s",
+                                rule_id,
+                                cand.raw_url,
+                                exc,
+                            )
+                            continue
                         last_error = str(exc)
                         await self._append_log(
                             rule_id,
@@ -2416,6 +2755,12 @@ class ShowBotDiscoveryService:
             final_status = "paused" if circuit_tripped else "completed"
             merged_joined = _merge_joined_chats(existing_joined_chats, joined_chats)
             merged_best_res = max(existing_best_resolution, best_resolution)
+            state_last_error = last_error
+            if final_status == "completed" and (
+                len(merged_joined) >= 1
+                or (state_last_error and _DEAD_CANDIDATE_RE.search(state_last_error))
+            ):
+                state_last_error = None
             await self._upsert_state(
                 rule_id=rule_id,
                 user_id=user_id,
@@ -2427,7 +2772,7 @@ class ShowBotDiscoveryService:
                 target_quality=target_quality,
                 met_target_quality=met_target or (merged_best_res >= target_quality),
                 joined_chats=merged_joined,
-                last_error=last_error,
+                last_error=state_last_error,
             )
             await self._append_log(
                 rule_id,
@@ -2447,6 +2792,28 @@ class ShowBotDiscoveryService:
                 direct_hits_total,
                 merged_best_res,
             )
+            if joined_chats:
+                try:
+                    from app.services.series_tracker import series_tracker as _st
+
+                    existing_sources = list(rule.get("source_channels") or [])
+                    if existing_sources:
+                        new_ids = [str(ch.get("id")).strip() for ch in joined_chats if ch.get("id")]
+                        merged_sources = list(dict.fromkeys([*existing_sources, *new_ids]))
+                        if merged_sources != existing_sources:
+                            await _st.update_rule(
+                                rule_id=rule_id,
+                                user_id=user_id,
+                                patch={"source_channels": merged_sources},
+                            )
+                    if hasattr(_st, "scan_now") and callable(_st.scan_now):
+                        await _st.scan_now(user_id=user_id, rule_id=rule_id, client=client)
+                except Exception as scan_exc:
+                    logger.debug(
+                        "Post-discovery scan_now skipped for rule=%s: %s",
+                        rule_id,
+                        scan_exc,
+                    )
         except Exception as exc:
             last_error = str(exc)
             merged_joined = _merge_joined_chats(existing_joined_chats, joined_chats)

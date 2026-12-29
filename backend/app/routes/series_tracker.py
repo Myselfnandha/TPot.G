@@ -6,9 +6,10 @@ All endpoints are authenticated via `verify_auth` and tenant-scoped when v3 auth
 from __future__ import annotations
 
 import logging
+import os
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from app.auth import _get_verified_principal, verify_auth
@@ -18,6 +19,7 @@ from app.services.show_bot_discovery import (
     MIN_STALE_DAYS,
     show_bot_discovery,
 )
+from app.services.show_metadata import lookup_show_metadata
 
 logger = logging.getLogger("series_tracker_route")
 
@@ -42,6 +44,15 @@ class SeriesRuleUpsertRequest(BaseModel):
     auto_save_me: bool = True
     enabled: bool = True
     scan_now: bool = True
+    ended_seasons: Optional[List[int]] = None
+    poster_url: Optional[str] = None
+    overview: Optional[str] = None
+    web_status: Optional[str] = None
+    web_seasons: Optional[int] = Field(default=None, ge=0, le=200)
+    web_latest_season: Optional[int] = Field(default=None, ge=0, le=200)
+    web_latest_episode: Optional[int] = Field(default=None, ge=0, le=9999)
+    language: Optional[str] = None
+    genres: Optional[List[str]] = None
 
 
 class SeriesRulePatchRequest(BaseModel):
@@ -58,6 +69,15 @@ class SeriesRulePatchRequest(BaseModel):
     auto_save_me: Optional[bool] = None
     enabled: Optional[bool] = None
     scan_now: Optional[bool] = None
+    ended_seasons: Optional[List[int]] = None
+    poster_url: Optional[str] = None
+    overview: Optional[str] = None
+    web_status: Optional[str] = None
+    web_seasons: Optional[int] = Field(default=None, ge=0, le=200)
+    web_latest_season: Optional[int] = Field(default=None, ge=0, le=200)
+    web_latest_episode: Optional[int] = Field(default=None, ge=0, le=9999)
+    language: Optional[str] = None
+    genres: Optional[List[str]] = None
 
 
 class ScanRequest(BaseModel):
@@ -103,6 +123,19 @@ async def _resolve_caller_scope(request: Request):
     return "default", series_tracker._clients.get("default")
 
 
+@router.get("/lookup")
+async def lookup_series_metadata(
+    q: str = Query(..., min_length=1, max_length=200),
+) -> Dict[str, Any]:
+    """Look up public web metadata (TVmaze) for a show title."""
+    metadata = await lookup_show_metadata(q)
+    return {
+        "success": True,
+        "query": q,
+        "metadata": metadata,
+    }
+
+
 @router.get("/state")
 async def get_series_tracker_state(request: Request, limit: int = 80) -> Dict[str, Any]:
     """Return tracked series rules, recent detected/upgraded episodes, and worker status."""
@@ -110,10 +143,18 @@ async def get_series_tracker_state(request: Request, limit: int = 80) -> Dict[st
     # pull latest playback progress before returning rules so watched badges stay fresh
     await series_tracker.sync_watched_from_playback_history(user_id=user_id)
     rules = await series_tracker.list_rules(user_id=user_id)
-    detections = await series_tracker.list_detections(
+    watched_limit = max(1, min(limit, 200))
+    active_detections = await series_tracker.list_detections(
         user_id=user_id,
-        limit=max(1, min(limit, 200)),
+        limit=200,
+        status_mode="active",
     )
+    watched_detections = await series_tracker.list_detections(
+        user_id=user_id,
+        limit=watched_limit,
+        status_mode="watched",
+    )
+    detections = active_detections + watched_detections
     return {
         "rules": rules,
         "detections": detections,
@@ -134,6 +175,32 @@ async def create_or_update_series_rule(
 ) -> Dict[str, Any]:
     """Add or update a tracked web series rule and optionally scan immediately."""
     user_id, client = await _resolve_caller_scope(request)
+
+    poster_url = payload.poster_url
+    overview = payload.overview
+    web_status = payload.web_status
+    web_seasons = payload.web_seasons
+    web_latest_season = payload.web_latest_season
+    web_latest_episode = payload.web_latest_episode
+    language = payload.language
+    genres = payload.genres
+
+    if poster_url is None and web_status is None and os.environ.get("TG_TEST_MODE") != "1":
+        try:
+            meta = await lookup_show_metadata(payload.title)
+            if meta:
+                poster_url = poster_url or meta.get("poster_url")
+                overview = overview or meta.get("overview")
+                web_status = web_status or meta.get("web_status")
+                web_seasons = web_seasons if web_seasons is not None else meta.get("web_seasons")
+                web_latest_season = web_latest_season if web_latest_season is not None else meta.get("web_latest_season")
+                web_latest_episode = web_latest_episode if web_latest_episode is not None else meta.get("web_latest_episode")
+                language = language or meta.get("language")
+                if genres is None and meta.get("genres"):
+                    genres = meta.get("genres")
+        except Exception as meta_exc:
+            logger.debug("Optional metadata enrichment skipped for %r: %s", payload.title, meta_exc)
+
     try:
         rule = await series_tracker.upsert_rule(
             title=payload.title,
@@ -149,6 +216,15 @@ async def create_or_update_series_rule(
             auto_download=payload.auto_download,
             auto_save_me=payload.auto_save_me,
             enabled=payload.enabled,
+            ended_seasons=payload.ended_seasons,
+            poster_url=poster_url,
+            overview=overview,
+            web_status=web_status,
+            web_seasons=web_seasons,
+            web_latest_season=web_latest_season,
+            web_latest_episode=web_latest_episode,
+            language=language,
+            genres=genres,
         )
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
@@ -217,6 +293,43 @@ async def mark_series_rule_watched(rule_id: str, request: Request) -> Dict[str, 
         raise HTTPException(status_code=404, detail="Tracked series rule not found.")
     count = await series_tracker.mark_rule_watched(rule_id=rule_id, user_id=user_id)
     updated_rule = await series_tracker.get_rule(rule_id=rule_id, user_id=user_id)
+    return {"success": True, "marked_count": count, "rule": updated_rule}
+
+
+@router.post("/rules/{rule_id}/seasons/{season}/end")
+async def end_series_season(rule_id: str, season: int, request: Request) -> Dict[str, Any]:
+    """Mark a specific season as ended so future episodes in that season are skipped."""
+    if season < 1 or season > 99:
+        raise HTTPException(status_code=400, detail="Season must be between 1 and 99.")
+    user_id, _ = await _resolve_caller_scope(request)
+    rule = await series_tracker.end_season(rule_id=rule_id, season=season, user_id=user_id)
+    if rule is None:
+        raise HTTPException(status_code=404, detail="Tracked series rule not found.")
+    return {"success": True, "rule": rule}
+
+
+@router.post("/rules/{rule_id}/seasons/{season}/reopen")
+async def reopen_series_season(rule_id: str, season: int, request: Request) -> Dict[str, Any]:
+    """Reopen a previously ended season so new episodes are tracked again."""
+    if season < 1 or season > 99:
+        raise HTTPException(status_code=400, detail="Season must be between 1 and 99.")
+    user_id, _ = await _resolve_caller_scope(request)
+    rule = await series_tracker.reopen_season(rule_id=rule_id, season=season, user_id=user_id)
+    if rule is None:
+        raise HTTPException(status_code=404, detail="Tracked series rule not found.")
+    return {"success": True, "rule": rule}
+
+
+@router.post("/rules/{rule_id}/seasons/{season}/mark-watched")
+async def mark_series_season_watched(rule_id: str, season: int, request: Request) -> Dict[str, Any]:
+    """Mark all active detections in a specific season as watched."""
+    if season < 1 or season > 99:
+        raise HTTPException(status_code=400, detail="Season must be between 1 and 99.")
+    user_id, _ = await _resolve_caller_scope(request)
+    res = await series_tracker.mark_season_watched(rule_id=rule_id, season=season, user_id=user_id)
+    if res is None:
+        raise HTTPException(status_code=404, detail="Tracked series rule not found.")
+    count, updated_rule = res
     return {"success": True, "marked_count": count, "rule": updated_rule}
 
 

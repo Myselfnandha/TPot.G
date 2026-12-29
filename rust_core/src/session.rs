@@ -554,7 +554,6 @@ impl MultiAccountSessionPool {
         }
     }
 
-    #[allow(dead_code)]
     pub async fn disconnect_dc_scoped(
         &self,
         tenant_id: &str,
@@ -576,6 +575,13 @@ impl MultiAccountSessionPool {
             Some(h) => h.disconnect_from_dc(dc_id),
             None => false,
         }
+    }
+
+    pub async fn all_scoped_keys(&self) -> Vec<(String, usize)> {
+        let map = self.clients.read().await;
+        let mut keys: Vec<(String, usize)> = map.keys().cloned().collect();
+        keys.sort();
+        keys
     }
 
     pub async fn scoped_count(&self, tenant_id: &str) -> usize {

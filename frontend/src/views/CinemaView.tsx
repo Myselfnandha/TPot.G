@@ -2149,226 +2149,113 @@ export const CinemaView: React.FC = () => {
       <div
         inert={isMobileDrawerActive ? true : undefined}
         aria-hidden={isMobileDrawerActive ? true : undefined}
-        className="shrink-0 px-2.5 py-1.5 rounded-xl border border-border/60 bg-card/90 shadow-xs flex flex-wrap 2xl:flex-nowrap items-center justify-between gap-2 relative min-h-[38px]"
+        className="shrink-0 px-2 py-1 rounded-xl border border-border/60 bg-card/90 shadow-xs flex flex-nowrap items-center gap-1.5 relative min-h-[40px] w-full min-w-0 overflow-x-auto"
       >
-        <div className="flex items-center gap-1.5 min-w-0 shrink-0">
-          <button
-            type="button"
-            onClick={handleToggleChannelDock}
-            aria-expanded={isChannelDockOpen}
-            aria-controls="telegram-chat-dock"
-            aria-label={isChannelDockOpen ? 'Close Telegram Chat Dock' : 'Open Channels & Chats Sidebar'}
-            title={`${isChannelDockOpen ? 'Close' : 'Open'} Telegram Chat Dock (Ctrl+B)`}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[36px] rounded-lg border text-xs font-semibold transition-colors duration-150 ease-out cursor-pointer shrink-0 ${isChannelDockOpen
-                ? 'border-sky-500/40 bg-sky-500/15 text-sky-700 dark:text-sky-400 hover:bg-sky-500/25 shadow-2xs'
-                : 'border-border/80 bg-muted/40 text-muted-foreground hover:text-foreground hover:bg-muted/70 hover:border-sky-500/40'
-              }`}
-          >
-            {isChannelDockOpen ? (
-              <PanelLeftClose className="w-3.5 h-3.5 shrink-0" />
-            ) : (
-              <PanelLeftOpen className="w-3.5 h-3.5 shrink-0" />
-            )}
-            <span className={selectedIds.size > 0 ? 'hidden 2xl:inline' : 'hidden sm:inline'}>
-              {isChannelDockOpen ? 'Close Chat' : 'Open Chat'}
-            </span>
-          </button>
+        <button
+          type="button"
+          onClick={handleToggleChannelDock}
+          aria-expanded={isChannelDockOpen}
+          aria-controls="telegram-chat-dock"
+          aria-label={isChannelDockOpen ? 'Close Telegram Chat Dock' : 'Open Channels & Chats Sidebar'}
+          title={`${isChannelDockOpen ? 'Close' : 'Open'} Telegram Chat Dock (Ctrl+B)`}
+          className={`inline-flex items-center gap-1.5 px-2 h-8 rounded-lg border text-xs font-semibold transition-colors duration-150 ease-out cursor-pointer shrink-0 ${isChannelDockOpen
+              ? 'border-sky-500/40 bg-sky-500/15 text-sky-700 dark:text-sky-400 hover:bg-sky-500/25 shadow-2xs'
+              : 'border-border/80 bg-muted/40 text-muted-foreground hover:text-foreground hover:bg-muted/70 hover:border-sky-500/40'
+            }`}
+        >
+          {isChannelDockOpen ? (
+            <PanelLeftClose className="w-3.5 h-3.5 shrink-0" />
+          ) : (
+            <PanelLeftOpen className="w-3.5 h-3.5 shrink-0" />
+          )}
+          <span className={selectedIds.size > 0 ? 'hidden 2xl:inline' : 'hidden sm:inline whitespace-nowrap'}>
+            {isChannelDockOpen ? 'Close Chat' : 'Open Chat'}
+          </span>
+        </button>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            <div className="w-7 h-7 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0 shadow-inner">
-              <Clapperboard className="w-3.5 h-3.5" />
-            </div>
-            <div className="text-xs font-semibold text-foreground flex items-center gap-1.5 shrink-0">
-              <span className="truncate hidden 2xl:inline">Cinema Video Catalog</span>
-              <span className="truncate 2xl:hidden">Cinema</span>
-              <Badge variant="secondary" className="text-[10px] h-3.5 px-1 py-0 font-mono shrink-0">
-                {videos.length} Videos
-              </Badge>
-            </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <div className="w-7 h-7 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0 shadow-inner">
+            <Clapperboard className="w-3.5 h-3.5" />
           </div>
-
-          {(filter === 'movies' || filter === 'series') && (
-            <div
-              role="group"
-              aria-label="Cinema library method (Experimental)"
-              className="inline-flex items-center p-0.5 rounded-full border border-border/80 bg-muted/40 shadow-2xs shrink-0"
-              title="Experimental: switch between Old Method (current chat) and New Method (all-conversations index in Movies/Series)"
+          <div className="text-xs font-semibold text-foreground flex items-center gap-1 shrink-0">
+            <span className="hidden 2xl:inline whitespace-nowrap">Cinema Video Catalog</span>
+            <span className="2xl:hidden whitespace-nowrap">Cinema</span>
+            <Badge
+              variant="secondary"
+              className="text-[10px] h-4 px-1.5 py-0 font-mono shrink-0"
+              title={`${videos.length} Videos`}
             >
-              <button
-                type="button"
-                onClick={() => handleSetLibraryMode('old')}
-                aria-pressed={libraryMode === 'old'}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 min-h-[30px] rounded-full text-[11px] font-semibold transition-colors duration-150 ease-out cursor-pointer ${libraryMode === 'old'
-                    ? 'bg-foreground text-background shadow-xs'
-                    : 'text-muted-foreground hover:text-foreground'
-                  }`}
-              >
-                <span>Old Method</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSetLibraryMode('new')}
-                aria-pressed={libraryMode === 'new'}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 min-h-[30px] rounded-full text-[11px] font-semibold transition-colors duration-150 ease-out cursor-pointer ${libraryMode === 'new'
-                    ? 'bg-primary text-primary-foreground shadow-xs'
-                    : 'text-muted-foreground hover:text-foreground'
-                  }`}
-              >
-                <span>New Method</span>
-                <span className="text-[9px] px-1 py-0 rounded bg-amber-500/20 text-amber-400 font-mono">EXP</span>
-              </button>
-            </div>
-          )}
-
-          {isExperimentalCategory && (
-            <div
-              role="group"
-              aria-label="Cinema library scope"
-              className="inline-flex items-center p-0.5 rounded-full border border-border/80 bg-muted/40 shadow-2xs shrink-0"
-            >
-              <button
-                type="button"
-                onClick={() => handleSetScope('all')}
-                aria-pressed={scope === 'all'}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 min-h-[30px] rounded-full text-[11px] font-semibold transition-colors duration-150 ease-out cursor-pointer ${scope === 'all'
-                    ? 'bg-primary text-primary-foreground shadow-xs'
-                    : 'text-muted-foreground hover:text-foreground'
-                  }`}
-                title="Browse indexed media across all Telegram chats"
-              >
-                <Globe className="w-3 h-3 shrink-0" />
-                <span>All Chats</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSetScope('chat')}
-                aria-pressed={scope === 'chat'}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 min-h-[30px] rounded-full text-[11px] font-semibold transition-colors duration-150 ease-out cursor-pointer ${scope === 'chat'
-                    ? 'bg-foreground text-background shadow-xs'
-                    : 'text-muted-foreground hover:text-foreground'
-                  }`}
-                title="Browse media in the currently selected chat"
-              >
-                <Hash className="w-3 h-3 shrink-0" />
-                <span>Current Chat</span>
-              </button>
-            </div>
-          )}
-
-          <button
-            type="button"
-            onClick={() => setChatPickerOpen(true)}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[36px] rounded-full border border-border/80 bg-muted/40 hover:bg-muted/70 hover:border-primary/50 transition-colors duration-150 ease-out text-xs font-semibold text-foreground shadow-2xs cursor-pointer max-w-[130px] sm:max-w-[145px] 2xl:max-w-[220px] group shrink-0 ${effectiveScope === 'all' ? 'opacity-65 hover:opacity-100' : ''
-              }`}
-            title="Switch Telegram Channel or Group"
-          >
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
-            <Hash className="w-3.5 h-3.5 text-primary shrink-0" />
-            <span className="truncate group-hover:text-primary transition-colors">{selectedChat.name}</span>
-          </button>
-
-          {effectiveScope === 'chat' && selectedTopicId !== null && (
-            <div
-              className="inline-flex items-center gap-1 pl-2.5 pr-1 py-1 min-h-[36px] rounded-full border border-primary/40 bg-primary/10 text-primary text-xs font-semibold shadow-2xs max-w-[160px] sm:max-w-[200px] shrink-0"
-              title={`Filtering by topic: ${selectedTopicTitle || `Topic #${selectedTopicId}`}`}
-            >
-              <Layers className="w-3 h-3 shrink-0" />
-              <span className="truncate">{selectedTopicTitle || `Topic #${selectedTopicId}`}</span>
-              <button
-                type="button"
-                onClick={handleClearTopic}
-                aria-label="Clear topic filter and show all topics"
-                title="Show all topics"
-                className="ml-0.5 p-1 rounded-full hover:bg-primary/20 text-primary transition-colors cursor-pointer shrink-0"
-              >
-                <X className="w-3 h-3" />
-              </button>
-            </div>
-          )}
+              {videos.length}
+            </Badge>
+          </div>
         </div>
 
-        <div className="flex flex-wrap sm:flex-nowrap items-center justify-center gap-1.5 min-w-0 xl:mx-auto">
-          <div
-            ref={navDragRef}
-            onMouseDown={handleNavMouseDown}
-            onMouseMove={handleNavMouseMove}
-            onMouseUp={handleNavMouseUp}
-            onMouseLeave={handleNavMouseLeave}
-            role="tablist"
-            aria-label="Video category filters"
-            className={`inline-flex items-center gap-0.5 p-0.5 rounded-full bg-muted/60 border border-border/60 shadow-2xs select-none touch-pan-x transition-colors duration-150 ease-out shrink-0 ${isNavDragging ? 'cursor-grabbing select-none' : 'cursor-grab'
-              }`}
-          >
-            {(
-              [
-                { id: 'all', label: 'All Videos' },
-                { id: 'movies', label: 'Movies' },
-                { id: 'series', label: 'Series / Episodes' },
-              ] as const
-            ).map((tab) => {
-              const isActive = filter === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  role="tab"
-                  aria-selected={isActive}
-                  onClick={(e) => {
-                    if (navDragState.current.hasMoved) {
-                      e.preventDefault();
-                      return;
-                    }
-                    handleSetFilter(tab.id);
-                  }}
-                  className={`text-xs px-3 py-1.5 min-h-[36px] flex items-center justify-center rounded-full transition-colors duration-150 ease-out shrink-0 select-none cursor-pointer ${isActive
-                      ? 'bg-foreground text-background font-bold shadow-xs'
-                      : 'text-muted-foreground hover:text-foreground hover:bg-muted/60 font-medium'
-                    }`}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
-          </div>
+        <div
+          ref={navDragRef}
+          onMouseDown={handleNavMouseDown}
+          onMouseMove={handleNavMouseMove}
+          onMouseUp={handleNavMouseUp}
+          onMouseLeave={handleNavMouseLeave}
+          role="tablist"
+          aria-label="Video category filters"
+          className={`inline-flex items-center gap-0.5 p-0.5 rounded-full bg-muted/60 border border-border/60 shadow-2xs select-none touch-pan-x transition-colors duration-150 ease-out shrink-0 ${isNavDragging ? 'cursor-grabbing select-none' : 'cursor-grab'
+            }`}
+        >
+          {(
+            [
+              { id: 'all', label: 'All', title: 'All Videos' },
+              { id: 'movies', label: 'Movies', title: 'Movies' },
+              { id: 'series', label: 'Series', title: 'Series / Episodes' },
+            ] as const
+          ).map((tab) => {
+            const isActive = filter === tab.id;
+            return (
+              <button
+                key={tab.id}
+                role="tab"
+                aria-selected={isActive}
+                aria-label={tab.title}
+                title={tab.title}
+                onClick={(e) => {
+                  if (navDragState.current.hasMoved) {
+                    e.preventDefault();
+                    return;
+                  }
+                  handleSetFilter(tab.id);
+                }}
+                className={`text-xs px-2.5 h-7 flex items-center justify-center rounded-full transition-colors duration-150 ease-out shrink-0 select-none cursor-pointer whitespace-nowrap ${isActive
+                    ? 'bg-foreground text-background font-bold shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground hover:bg-muted/60 font-medium'
+                  }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
 
-          <div className="flex items-center gap-1 px-2 h-8 rounded-lg border border-border bg-background text-xs shrink-0">
-            <ArrowDownUp className="w-3 h-3 text-muted-foreground shrink-0" />
-            <InlineSelect
-              ariaLabel="Sort videos by"
-              value={sortBy}
-              onValueChange={(val) => setSortBy(val)}
-              options={[
-                { value: 'newest', label: 'Date: Newest' },
-                { value: 'oldest', label: 'Date: Oldest' },
-                { value: 'size', label: 'Largest Size' },
-                { value: 'title', label: 'Title (A-Z)' },
-              ]}
-            />
-          </div>
+        <div className="relative min-w-0 flex-1 max-w-[220px]">
+          <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" aria-hidden="true" />
+          <Input
+            placeholder="Search archive..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            aria-label="Search video archive titles"
+            className="pl-8 pr-2 h-8 w-full min-w-[84px] text-xs bg-background/60"
+          />
+        </div>
 
-          <div className="relative w-28 sm:w-36 xl:w-40 2xl:w-44 shrink-0">
-            <Search className="w-3 h-3 absolute left-2 top-1/2 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-            <Input
-              placeholder="Search archive..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              aria-label="Search video archive titles"
-              className="pl-7 h-8 text-xs bg-background/60"
-            />
-          </div>
-
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => loadVideos(true)}
-            disabled={loading}
-            className="h-8 px-2.5 text-xs cursor-pointer shrink-0"
-            title={effectiveScope === 'all' ? 'Refresh Indexed Library' : 'Sync Channel Archive'}
-            aria-label={effectiveScope === 'all' ? 'Refresh Indexed Library' : 'Sync Channel Archive'}
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          </Button>
-
-          {isExperimentalCategory && (() => {
+        <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+          {(() => {
+            const hasNonDefaultMethod = (filter === 'movies' || filter === 'series') && libraryMode === 'new';
+            const hasNonDefaultScope = isExperimentalCategory && scope === 'chat';
+            const hasNonDefaultSort = sortBy !== 'newest';
+            const hasTopicFilter = effectiveScope === 'chat' && selectedTopicId !== null;
+            const activeFilterCount =
+              Number(hasNonDefaultMethod) +
+              Number(hasNonDefaultScope) +
+              Number(hasNonDefaultSort) +
+              Number(hasTopicFilter);
             const isPaused = Boolean(libraryStatus?.paused || libraryStatus?.status === 'paused');
             const isIndexing = !isPaused && Boolean(libraryStatus?.scanning || libraryStatus?.status === 'scanning');
             const chatsScanned = libraryStatus?.chats_complete ?? libraryStatus?.chats_done ?? libraryStatus?.chats_scanned ?? 0;
@@ -2376,22 +2263,251 @@ export const CinemaView: React.FC = () => {
             const totalVideos = libraryStatus?.total_indexed ?? libraryStatus?.total_videos ?? libraryStatus?.videos_indexed ?? 0;
             const pct = chatsTotal > 0 ? Math.min(100, Math.round((chatsScanned / chatsTotal) * 100)) : 0;
 
+            return (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label="Open cinema filters"
+                    title="Filters, sort, chat scope, and library method"
+                    className={`relative inline-flex items-center gap-1.5 px-2.5 h-8 rounded-lg border text-xs font-semibold transition-colors duration-150 ease-out cursor-pointer shrink-0 whitespace-nowrap ${
+                      activeFilterCount > 0
+                        ? 'border-primary/50 bg-primary/10 text-primary hover:bg-primary/20 shadow-2xs'
+                        : 'border-border/80 bg-muted/40 text-muted-foreground hover:text-foreground hover:bg-muted/70'
+                    }`}
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden sm:inline">Filters</span>
+                    {activeFilterCount > 0 && (
+                      <span className="inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full bg-primary text-primary-foreground text-[10px] font-mono leading-none">
+                        {activeFilterCount}
+                      </span>
+                    )}
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent
+                  align="end"
+                  className="w-72 p-3 space-y-3 bg-popover border border-border/80 shadow-lg"
+                >
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      Active Chat
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setChatPickerOpen(true)}
+                      className="w-full inline-flex items-center gap-2 px-2.5 py-1.5 h-8 rounded-lg border border-border/80 bg-muted/40 hover:bg-muted/70 hover:border-primary/50 transition-colors text-xs font-semibold text-foreground cursor-pointer"
+                      title="Switch Telegram Channel or Group"
+                    >
+                      <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                      <Hash className="w-3.5 h-3.5 text-primary shrink-0" />
+                      <span className="truncate flex-1 text-left">{selectedChat.name}</span>
+                      <ChevronDown className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                    </button>
+                    {hasTopicFilter && (
+                      <div className="inline-flex items-center justify-between w-full gap-1.5 pl-2.5 pr-1 py-1 rounded-lg border border-primary/40 bg-primary/10 text-primary text-xs font-semibold">
+                        <div className="inline-flex items-center gap-1.5 min-w-0">
+                          <Layers className="w-3 h-3 shrink-0" />
+                          <span className="truncate">{selectedTopicTitle || `Topic #${selectedTopicId}`}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleClearTopic}
+                          aria-label="Clear topic filter and show all topics"
+                          title="Show all topics"
+                          className="p-1 rounded hover:bg-primary/20 text-primary transition-colors cursor-pointer shrink-0"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      Sort By
+                    </div>
+                    <div className="flex items-center gap-1.5 px-2.5 h-8 rounded-lg border border-border bg-background text-xs">
+                      <ArrowDownUp className="w-3 h-3 text-muted-foreground shrink-0" />
+                      <InlineSelect
+                        ariaLabel="Sort videos by"
+                        value={sortBy}
+                        onValueChange={(val) => setSortBy(val)}
+                        options={[
+                          { value: 'newest', label: 'Date: Newest' },
+                          { value: 'oldest', label: 'Date: Oldest' },
+                          { value: 'size', label: 'Largest Size' },
+                          { value: 'title', label: 'Title (A-Z)' },
+                        ]}
+                      />
+                    </div>
+                  </div>
+
+                  {(filter === 'movies' || filter === 'series') && (
+                    <div className="space-y-1.5">
+                      <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                        Library Method
+                      </div>
+                      <div
+                        role="group"
+                        aria-label="Cinema library method (Experimental)"
+                        className="grid grid-cols-2 p-0.5 rounded-lg border border-border/80 bg-muted/40"
+                        title="Experimental: switch between Old Method (current chat) and New Method (all-conversations index in Movies/Series)"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleSetLibraryMode('old')}
+                          aria-pressed={libraryMode === 'old'}
+                          className={`inline-flex items-center justify-center gap-1 px-2 h-7 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${libraryMode === 'old'
+                              ? 'bg-foreground text-background shadow-xs'
+                              : 'text-muted-foreground hover:text-foreground'
+                            }`}
+                        >
+                          <span>Old Method</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSetLibraryMode('new')}
+                          aria-pressed={libraryMode === 'new'}
+                          className={`inline-flex items-center justify-center gap-1 px-2 h-7 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${libraryMode === 'new'
+                              ? 'bg-primary text-primary-foreground shadow-xs'
+                              : 'text-muted-foreground hover:text-foreground'
+                            }`}
+                        >
+                          <span>New Method</span>
+                          <span className="text-[9px] px-1 py-0 rounded bg-amber-500/20 text-amber-400 font-mono">EXP</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {isExperimentalCategory && (
+                    <>
+                      <div className="space-y-1.5">
+                        <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                          Chat Scope
+                        </div>
+                        <div
+                          role="group"
+                          aria-label="Cinema library scope"
+                          className="grid grid-cols-2 p-0.5 rounded-lg border border-border/80 bg-muted/40"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleSetScope('all')}
+                            aria-pressed={scope === 'all'}
+                            className={`inline-flex items-center justify-center gap-1 px-2 h-7 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${scope === 'all'
+                                ? 'bg-primary text-primary-foreground shadow-xs'
+                                : 'text-muted-foreground hover:text-foreground'
+                              }`}
+                            title="Browse indexed media across all Telegram chats"
+                          >
+                            <Globe className="w-3 h-3 shrink-0" />
+                            <span>All Chats</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSetScope('chat')}
+                            aria-pressed={scope === 'chat'}
+                            className={`inline-flex items-center justify-center gap-1 px-2 h-7 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${scope === 'chat'
+                                ? 'bg-foreground text-background shadow-xs'
+                                : 'text-muted-foreground hover:text-foreground'
+                              }`}
+                            title="Browse media in the currently selected chat"
+                          >
+                            <Hash className="w-3 h-3 shrink-0" />
+                            <span>Current Chat</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <DropdownMenuSeparator className="my-1" />
+
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          {syncError ? (
+                            <AlertCircle className="w-3.5 h-3.5 text-destructive shrink-0" />
+                          ) : isPaused ? (
+                            <Pause className="w-3 h-3 text-amber-700 dark:text-amber-300 shrink-0" />
+                          ) : isIndexing ? (
+                            <Loader2 className="w-3 h-3 text-primary animate-spin shrink-0" />
+                          ) : (
+                            <span className="w-2 h-2 rounded-full bg-emerald-600 dark:bg-emerald-400 shrink-0" />
+                          )}
+                          <span className="font-mono text-[10.5px] text-muted-foreground truncate">
+                            {syncError
+                              ? 'Sync error'
+                              : `${isPaused ? 'Paused' : isIndexing ? 'Syncing' : 'Indexed'} · ${chatsTotal > 0 ? `${chatsScanned}/${chatsTotal}` : `${chatsScanned} chats`}${isIndexing && chatsTotal > 0 ? ` (${pct}%)` : ''} · ${totalVideos}`}
+                          </span>
+                        </div>
+                        {syncError ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleTriggerLibraryScan()}
+                            disabled={triggeringScan}
+                            className="px-2 py-0.5 rounded-md bg-destructive/10 hover:bg-destructive hover:text-destructive-foreground border border-destructive/40 text-[10px] font-semibold transition-colors cursor-pointer disabled:opacity-50 shrink-0"
+                          >
+                            Retry
+                          </button>
+                        ) : isPaused ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleManualResumeSync()}
+                            disabled={syncToggling}
+                            className="px-2 py-0.5 rounded-md bg-background hover:bg-primary hover:text-primary-foreground border border-border/70 text-[10px] font-semibold transition-colors cursor-pointer disabled:opacity-50 shrink-0"
+                          >
+                            {syncToggling ? 'Resuming' : 'Resume'}
+                          </button>
+                        ) : isIndexing ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleManualPauseSync()}
+                            disabled={syncToggling}
+                            className="px-2 py-0.5 rounded-md bg-background hover:bg-amber-500/20 hover:border-amber-500/40 border border-border/70 text-[10px] font-semibold transition-colors cursor-pointer disabled:opacity-50 shrink-0"
+                          >
+                            {syncToggling ? 'Pausing' : 'Pause'}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => void handleTriggerLibraryScan()}
+                            disabled={triggeringScan}
+                            className="px-2 py-0.5 rounded-md bg-background hover:bg-primary hover:text-primary-foreground border border-border/70 text-[10px] font-semibold transition-colors cursor-pointer disabled:opacity-50 shrink-0"
+                          >
+                            {triggeringScan ? 'Starting' : 'Scan'}
+                          </button>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            );
+          })()}
+
+          {isExperimentalCategory && (() => {
+            const isPaused = Boolean(libraryStatus?.paused || libraryStatus?.status === 'paused');
+            const isIndexing = !isPaused && Boolean(libraryStatus?.scanning || libraryStatus?.status === 'scanning');
+            const chatsScanned = libraryStatus?.chats_complete ?? libraryStatus?.chats_done ?? libraryStatus?.chats_scanned ?? 0;
+            const chatsTotal = libraryStatus?.chats_total ?? 0;
+            const pct = chatsTotal > 0 ? Math.min(100, Math.round((chatsScanned / chatsTotal) * 100)) : 0;
+
             if (syncError) {
               return (
                 <div
                   role="status"
                   aria-live="polite"
-                  className="inline-flex items-center gap-1.5 pl-2.5 pr-1 py-0.5 h-8 rounded-full border border-destructive/40 bg-destructive/10 text-[11px] text-destructive dark:text-red-300 shadow-2xs shrink-0"
+                  className="inline-flex items-center gap-1 pl-2 pr-1 h-8 rounded-full border border-destructive/40 bg-destructive/10 text-[11px] text-destructive dark:text-red-300 shadow-2xs shrink-0 whitespace-nowrap"
                   title={syncError}
                 >
-                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                  <span className="whitespace-nowrap font-semibold max-w-[160px] truncate">Sync error</span>
+                  <AlertCircle className="w-3 h-3 shrink-0" />
+                  <span className="font-semibold hidden lg:inline">Error</span>
                   <button
                     type="button"
                     onClick={() => void handleTriggerLibraryScan()}
                     disabled={triggeringScan}
                     aria-label="Retry library scan"
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-background/90 hover:bg-destructive hover:text-destructive-foreground border border-destructive/40 text-[10px] font-semibold text-foreground transition-colors cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-background/90 hover:bg-destructive hover:text-destructive-foreground border border-destructive/40 text-[10px] font-semibold text-foreground transition-colors cursor-pointer disabled:opacity-50"
                   >
                     <RefreshCw className={`w-2.5 h-2.5 ${triggeringScan ? 'animate-spin' : ''}`} />
                     <span>Retry</span>
@@ -2400,80 +2516,46 @@ export const CinemaView: React.FC = () => {
               );
             }
 
+            if (!isIndexing) return null;
+
             return (
               <div
                 role="status"
                 aria-live="polite"
-                className={`inline-flex items-center gap-1.5 pl-2.5 pr-1 py-0.5 h-8 rounded-full border text-[11px] shadow-2xs shrink-0 transition-colors ${
-                  isPaused
-                    ? 'border-amber-600/30 bg-amber-500/10 text-amber-950 dark:border-amber-400/35 dark:bg-amber-400/10 dark:text-amber-100'
-                    : isIndexing
-                      ? 'border-primary/35 bg-primary/8 text-foreground dark:bg-primary/12'
-                      : 'border-border/80 bg-card/85 dark:bg-muted/45 text-foreground'
-                }`}
-                title={
-                  isPaused
-                    ? 'Background media index sync is paused. Click Resume to continue from where it left off.'
-                    : isIndexing
-                      ? `Indexing media across Telegram chats (${chatsScanned}/${chatsTotal}, ${pct}%)`
-                      : 'Cross-chat media index status'
-                }
+                className="inline-flex items-center gap-1.5 pl-2 pr-1 h-8 rounded-full border border-primary/35 bg-primary/10 text-[11px] text-foreground shadow-2xs shrink-0 whitespace-nowrap"
+                title={`Indexing media across Telegram chats (${chatsScanned}/${chatsTotal}, ${pct}%)`}
               >
-                {isPaused ? (
-                  <Pause className="w-3 h-3 text-amber-700 dark:text-amber-300 shrink-0" />
-                ) : isIndexing ? (
-                  <Loader2 className="w-3 h-3 text-primary animate-spin shrink-0" />
-                ) : (
-                  <span className="w-2 h-2 rounded-full bg-emerald-600 dark:bg-emerald-400 shrink-0" />
-                )}
-                <span className="whitespace-nowrap font-semibold">
-                  {isPaused ? 'Paused' : isIndexing ? 'Syncing' : 'Indexed'}
+                <Loader2 className="w-3 h-3 text-primary animate-spin shrink-0" />
+                <span className="font-semibold hidden xl:inline">Syncing</span>
+                <span className="font-mono text-[10.5px] text-muted-foreground">
+                  {chatsTotal > 0 ? `${chatsScanned}/${chatsTotal}` : `${chatsScanned}`}
                 </span>
-                <span className="whitespace-nowrap font-mono text-[10.5px] text-muted-foreground">
-                  {chatsTotal > 0 ? `${chatsScanned}/${chatsTotal}` : `${chatsScanned} chats`}
-                  {isIndexing && chatsTotal > 0 ? ` (${pct}%)` : ''}
-                  {` • ${totalVideos} videos`}
-                </span>
-                {isPaused ? (
-                  <button
-                    type="button"
-                    onClick={() => void handleManualResumeSync()}
-                    disabled={syncToggling}
-                    aria-label="Resume background library sync"
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-background/90 hover:bg-primary hover:text-primary-foreground border border-border/70 text-[10px] font-semibold text-foreground transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    <Play className="w-2.5 h-2.5 shrink-0" />
-                    <span>{syncToggling ? 'Resuming' : 'Resume'}</span>
-                  </button>
-                ) : isIndexing ? (
-                  <button
-                    type="button"
-                    onClick={() => void handleManualPauseSync()}
-                    disabled={syncToggling}
-                    aria-label="Pause background library sync"
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-background/90 hover:bg-amber-500/20 hover:border-amber-500/40 border border-border/70 text-[10px] font-semibold text-foreground transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    <Pause className="w-2.5 h-2.5 shrink-0" />
-                    <span>{syncToggling ? 'Pausing' : 'Pause'}</span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => void handleTriggerLibraryScan()}
-                    disabled={triggeringScan}
-                    aria-label="Scan library for new videos"
-                    className="px-2 py-0.5 rounded-full bg-background/90 hover:bg-primary hover:text-primary-foreground border border-border/70 text-[10px] font-semibold text-foreground transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    title="Trigger full media index scan"
-                  >
-                    {triggeringScan ? 'Starting' : 'Scan'}
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => void handleManualPauseSync()}
+                  disabled={syncToggling}
+                  aria-label="Pause background library sync"
+                  title="Pause sync"
+                  className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-background/90 hover:bg-amber-500/20 hover:border-amber-500/40 border border-border/70 text-foreground transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <Pause className="w-2.5 h-2.5 shrink-0" />
+                </button>
               </div>
             );
           })()}
-        </div>
 
-        <div className="flex items-center gap-1.5 flex-wrap shrink-0 ml-auto justify-end">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => loadVideos(true)}
+            disabled={loading}
+            className="h-8 w-8 p-0 text-xs cursor-pointer shrink-0"
+            title={effectiveScope === 'all' ? 'Refresh Indexed Library' : 'Sync Channel Archive'}
+            aria-label={effectiveScope === 'all' ? 'Refresh Indexed Library' : 'Sync Channel Archive'}
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+          </Button>
+
           {selectedIds.size > 0 && (
             <div
               role="group"
@@ -2486,10 +2568,10 @@ export const CinemaView: React.FC = () => {
                 onClick={handleExportPlaylist}
                 aria-label="Export selected videos as .M3U playlist"
                 title={`Export ${selectedIds.size} selected video(s) as .M3U playlist`}
-                className="h-8 px-2 min-[1440px]:px-2.5 text-xs font-semibold gap-1 cursor-pointer text-sky-700 dark:text-sky-400 hover:bg-sky-500/10"
+                className="h-8 px-2 text-xs font-semibold gap-1 cursor-pointer text-sky-700 dark:text-sky-400 hover:bg-sky-500/10 shrink-0"
               >
                 <Download className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden min-[1440px]:inline">M3U</span>
+                <span className="hidden 2xl:inline">M3U</span>
               </Button>
               <Button
                 size="sm"
@@ -2497,10 +2579,10 @@ export const CinemaView: React.FC = () => {
                 onClick={handleBatchFdm}
                 aria-label="Download selected videos with FDM"
                 title={`Send ${selectedIds.size} selected video(s) to Free Download Manager`}
-                className="h-8 px-2 min-[1440px]:px-2.5 text-xs font-semibold gap-1 cursor-pointer text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10"
+                className="h-8 px-2 text-xs font-semibold gap-1 cursor-pointer text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10 shrink-0"
               >
                 <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden min-[1440px]:inline">FDM</span>
+                <span className="hidden 2xl:inline">FDM</span>
               </Button>
               <Button
                 size="sm"
@@ -2508,10 +2590,10 @@ export const CinemaView: React.FC = () => {
                 onClick={() => setSelectedIds(new Set())}
                 aria-label="Clear selection"
                 title="Clear selected videos"
-                className="h-8 px-2 min-[1440px]:px-2.5 text-xs font-semibold gap-1 cursor-pointer text-destructive hover:bg-destructive/10"
+                className="h-8 px-2 text-xs font-semibold gap-1 cursor-pointer text-destructive hover:bg-destructive/10 shrink-0"
               >
                 <X className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden min-[1440px]:inline">Clear</span>
+                <span className="hidden 2xl:inline">Clear</span>
               </Button>
             </div>
           )}
@@ -2522,7 +2604,7 @@ export const CinemaView: React.FC = () => {
             aria-pressed={isSelectionMode}
             aria-label={isSelectionMode ? 'Hide grid selection checkboxes' : 'Show checkboxes for grid selection'}
             title={isSelectionMode ? 'Hide grid selection checkboxes' : 'Select files in grid'}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[36px] rounded-lg border text-xs font-semibold transition-colors duration-150 ease-out cursor-pointer shrink-0 ${isSelectionMode || selectedIds.size > 0
+            className={`inline-flex items-center gap-1.5 px-2 h-8 rounded-lg border text-xs font-semibold transition-colors duration-150 ease-out cursor-pointer shrink-0 whitespace-nowrap ${isSelectionMode || selectedIds.size > 0
                 ? 'border-primary/50 bg-primary/15 text-primary hover:bg-primary/25 shadow-2xs'
                 : 'border-border/80 bg-muted/40 text-muted-foreground hover:text-foreground hover:bg-muted/70'
               }`}
@@ -2536,54 +2618,54 @@ export const CinemaView: React.FC = () => {
             )}
           </button>
 
-          <div role="group" aria-label="View display mode" className="flex items-center p-0.5 rounded-lg border border-border bg-background">
+          <div role="group" aria-label="View display mode" className="flex items-center p-0.5 h-8 rounded-lg border border-border bg-background shrink-0">
             <button
               onClick={() => handleSetViewMode('large')}
               aria-label="Switch to large grid layout"
               aria-pressed={viewMode === 'large'}
-              className={`p-2 min-w-[36px] min-h-[36px] flex items-center justify-center rounded-md transition-colors duration-150 ease-out cursor-pointer ${viewMode === 'large'
+              className={`w-7 h-7 flex items-center justify-center rounded-md transition-colors duration-150 ease-out cursor-pointer ${viewMode === 'large'
                   ? 'bg-primary text-primary-foreground shadow-xs'
                   : 'text-muted-foreground hover:text-foreground'
                 }`}
               title="Large Poster Grid"
             >
-              <LayoutGrid className="w-4 h-4" />
+              <LayoutGrid className="w-3.5 h-3.5" />
             </button>
             <button
               onClick={() => handleSetViewMode('dense')}
               aria-label="Switch to dense grid layout"
               aria-pressed={viewMode === 'dense'}
-              className={`p-2 min-w-[36px] min-h-[36px] flex items-center justify-center rounded-md transition-colors duration-150 ease-out cursor-pointer ${viewMode === 'dense'
+              className={`w-7 h-7 flex items-center justify-center rounded-md transition-colors duration-150 ease-out cursor-pointer ${viewMode === 'dense'
                   ? 'bg-primary text-primary-foreground shadow-xs'
                   : 'text-muted-foreground hover:text-foreground'
                 }`}
               title="Dense Media Grid"
             >
-              <Grid3x3 className="w-4 h-4" />
+              <Grid3x3 className="w-3.5 h-3.5" />
             </button>
             <button
               onClick={() => handleSetViewMode('fit')}
               aria-label="Switch to screen-fit compact grid"
               aria-pressed={viewMode === 'fit'}
-              className={`p-2 min-w-[36px] min-h-[36px] flex items-center justify-center rounded-md transition-colors duration-150 ease-out cursor-pointer ${viewMode === 'fit'
+              className={`w-7 h-7 flex items-center justify-center rounded-md transition-colors duration-150 ease-out cursor-pointer ${viewMode === 'fit'
                   ? 'bg-primary text-primary-foreground shadow-xs'
                   : 'text-muted-foreground hover:text-foreground'
                 }`}
               title="Fit Screen (Compact View)"
             >
-              <LayoutGrid className="w-4 h-4" />
+              <LayoutGrid className="w-3.5 h-3.5" />
             </button>
             <button
               onClick={() => handleSetViewMode('files')}
               aria-label="Switch to files table layout"
               aria-pressed={viewMode === 'files'}
-              className={`p-2 min-w-[36px] min-h-[36px] flex items-center justify-center rounded-md transition-colors duration-150 ease-out cursor-pointer ${viewMode === 'files'
+              className={`w-7 h-7 flex items-center justify-center rounded-md transition-colors duration-150 ease-out cursor-pointer ${viewMode === 'files'
                   ? 'bg-primary text-primary-foreground shadow-xs'
                   : 'text-muted-foreground hover:text-foreground'
                 }`}
               title="Files Explorer Table"
             >
-              <List className="w-4 h-4" />
+              <List className="w-3.5 h-3.5" />
             </button>
           </div>
 
@@ -2595,7 +2677,7 @@ export const CinemaView: React.FC = () => {
               aria-controls="continue-watching-dock"
               aria-label={isContinueWatchingOpen ? 'Close Continue Watching Dock' : 'Open Continue Watching'}
               title={`${isContinueWatchingOpen ? 'Close' : 'Open'} Continue Watching (${continueWatching.length})`}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[36px] rounded-lg border text-xs font-semibold transition-colors duration-150 ease-out cursor-pointer shrink-0 ${isContinueWatchingOpen
+              className={`inline-flex items-center gap-1.5 px-2 h-8 rounded-lg border text-xs font-semibold transition-colors duration-150 ease-out cursor-pointer shrink-0 whitespace-nowrap ${isContinueWatchingOpen
                   ? 'border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-400 hover:bg-amber-500/25 shadow-2xs'
                   : 'border-border/80 bg-muted/40 text-muted-foreground hover:text-foreground hover:bg-muted/70 hover:border-amber-500/40'
                 }`}

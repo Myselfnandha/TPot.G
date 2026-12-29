@@ -204,7 +204,16 @@ class AdaptiveConnectionRecoveryManager:
                 and scope.transport == "telethon"
             )
 
-            if not is_foreign_dc and client is not None and hasattr(client, "is_connected") and client.is_connected():
+            client_sender = getattr(client, "_sender", None) if client is not None else None
+            sender_broken = False
+            if client is not None and client_sender is not None:
+                try:
+                    from app.telegram_client import TelegramClientManager
+                    sender_broken = TelegramClientManager._is_sender_broken(client_sender)
+                except Exception:
+                    sender_broken = getattr(client_sender, "_connection", None) is None
+
+            if not is_foreign_dc and client is not None and hasattr(client, "is_connected") and client.is_connected() and not sender_broken:
                 if verify_coro:
                     try:
                         ok = await asyncio.wait_for(verify_coro(), timeout=self.config.connection_timeout)
@@ -218,6 +227,13 @@ class AdaptiveConnectionRecoveryManager:
                     self.set_state(scope, ConnectionState.CONNECTED)
                     self._attempt_counters[k] = 0
                     return ConnectionState.CONNECTED
+
+            if not is_foreign_dc and client is not None and sender_broken:
+                try:
+                    from app.telegram_client import TelegramClientManager
+                    await TelegramClientManager._reset_client_sender_state(client)
+                except Exception:
+                    pass
 
             self.set_state(scope, ConnectionState.RECOVERING)
             attempts = 0
