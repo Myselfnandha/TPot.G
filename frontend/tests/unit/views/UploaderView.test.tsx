@@ -16,6 +16,10 @@ const apiMock = vi.hoisted(() => ({
   clearCompletedUploads: vi.fn().mockResolvedValue({}),
   cancelAllUploads: vi.fn().mockResolvedValue({}),
   retryFailedUploads: vi.fn().mockResolvedValue({}),
+  pauseAllUploads: vi.fn().mockResolvedValue({}),
+  resumeAllUploads: vi.fn().mockResolvedValue({}),
+  getTasks: vi.fn().mockResolvedValue([]),
+  getConcurrency: vi.fn().mockResolvedValue({ max_concurrent: 1 }),
   setConcurrency: vi.fn().mockResolvedValue({}),
   setSpeedLimit: vi.fn().mockResolvedValue({}),
 }));
@@ -140,6 +144,9 @@ describe('UploaderView', () => {
     setSelectedChatMock.mockClear();
     (setUploadQueueMock as ReturnType<typeof vi.fn>).mockClear();
     Object.values(apiMock).forEach((fn) => fn.mockClear());
+    apiMock.getConcurrency.mockResolvedValue({ max_concurrent: 1 });
+    apiMock.getTasks.mockResolvedValue([]);
+    apiMock.resumeTask.mockResolvedValue({});
   });
 
   afterEach(() => {
@@ -266,5 +273,118 @@ describe('UploaderView', () => {
     expect(MockXMLHttpRequest.instances[0].body?.get('upload_id')).toBe('task-local-2');
     expect(MockXMLHttpRequest.instances[0].body?.get('topic_id')).toBe('77');
     expect(MockXMLHttpRequest.instances[0].body?.get('topic_title')).toBe('4K Releases');
+  });
+
+  it('syncs maxConcurrency from api.getConcurrency() on mount', async () => {
+    apiMock.getConcurrency.mockResolvedValue({ max_concurrent: 2 });
+    render(<UploaderView />);
+
+    await waitFor(() => {
+      expect(apiMock.getConcurrency).toHaveBeenCalledTimes(1);
+      expect(screen.getByText('2x')).toBeInTheDocument();
+    });
+  });
+
+  it('marks vanished server task failed on 404 during resume instead of leaving it stuck queued', async () => {
+    apiMock.resumeTask.mockRejectedValue(Object.assign(new Error('Not Found'), { status: 404 }));
+    appState.uploadQueue = [
+      {
+        id: 'ghost-srv-1',
+        filename: 'takeout-012.zip',
+        fileSize: 2_000_000,
+        chatId: -100222,
+        chatName: 'Media Forum',
+        status: 'paused',
+        progress: 0,
+        partProgress: 50,
+        uploadedBytes: 0,
+        speed: 0,
+        eta: 0,
+        currentPart: 1,
+        totalParts: 2,
+        transferredToServer: true,
+        isTransferring: false,
+      },
+    ];
+
+    render(<UploaderView />);
+    fireEvent.click(screen.getByRole('button', { name: 'Resume takeout-012.zip' }));
+
+    await waitFor(() => {
+      expect(apiMock.resumeTask).toHaveBeenCalledWith('ghost-srv-1');
+      expect(appState.uploadQueue[0].status).toBe('failed');
+      expect(appState.uploadQueue[0].partProgress).toBe(0);
+      expect(appState.uploadQueue[0].error).toMatch(/Server task lost after restart/i);
+    });
+  });
+
+  it('allows re-adding an orphaned file without File handle and replaces the orphaned row', async () => {
+    localStorage.setItem(
+      'tg_upload_options',
+      JSON.stringify({
+        topic: { chat_id: '-100222', topic_id: 77, topic_title: '4K Releases' },
+      }),
+    );
+    const readded = new File(['abc123'], 'orphan.mp4', { type: 'video/mp4' });
+    appState.uploadQueue = [
+      {
+        id: 'orphan-old',
+        filename: 'orphan.mp4',
+        fileSize: readded.size,
+        chatId: -100222,
+        chatName: 'Media Forum',
+        topicId: 77,
+        topicTitle: '4K Releases',
+        status: 'paused',
+        progress: 0,
+        uploadedBytes: 0,
+        speed: 0,
+        eta: 0,
+        currentPart: 1,
+        totalParts: 1,
+        transferredToServer: false,
+        isTransferring: false,
+      },
+    ];
+
+    const { container } = render(<UploaderView />);
+    const fileInput = container.querySelector('input[type="file"]:not([webkitdirectory])') as HTMLInputElement;
+    fireEvent.change(fileInput, { target: { files: [readded] } });
+
+    await waitFor(() => {
+      expect(appState.uploadQueue).toHaveLength(1);
+      expect(appState.uploadQueue[0].id).not.toBe('orphan-old');
+      expect(appState.uploadQueue[0].file).toBe(readded);
+    });
+  });
+
+  it('does not pulse Part Progress blue when a multi-part upload is merely queued', async () => {
+    appState.uploadQueue = [
+      {
+        id: 'queued-multi',
+        filename: 'takeout-012.zip',
+        fileSize: 2_000_000,
+        chatId: -100222,
+        chatName: 'Media Forum',
+        status: 'queued',
+        progress: 0,
+        partProgress: 50,
+        uploadedBytes: 0,
+        speed: 0,
+        eta: 0,
+        currentPart: 1,
+        totalParts: 2,
+        transferredToServer: true,
+        isTransferring: false,
+      },
+    ];
+
+    const { container } = render(<UploaderView />);
+    expect(screen.getByText('Queued in upload engine')).toBeInTheDocument();
+    expect(container.querySelector('.bg-sky-400.animate-pulse')).toBeNull();
+    expect(screen.queryByText(/50\.0%/)).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(apiMock.getConcurrency).toHaveBeenCalled();
+    });
   });
 });

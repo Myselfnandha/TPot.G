@@ -394,8 +394,11 @@ struct DiskEntry {
     lru_seq: u64,
 }
 
+const MAX_DISK_PINNED_ENTRIES: usize = 16;
+
 struct DiskIndex {
     entries: HashMap<String, DiskEntry>,
+    pinned: VecDeque<String>,
     total_bytes: u64,
     next_seq: u64,
 }
@@ -479,6 +482,7 @@ impl DiskLruCache {
             write_failures: AtomicU64::new(0),
             index: Mutex::new(DiskIndex {
                 entries,
+                pinned: VecDeque::new(),
                 total_bytes,
                 next_seq: seq,
             }),
@@ -504,7 +508,16 @@ impl DiskLruCache {
 
     pub fn put_chunk(&self, dc_id: i32, doc_id: i64, offset: i64, data: &[u8]) {
         let (key, path) = self.chunk_key_and_path(dc_id, doc_id, offset);
-        let _ = self.write_atomic_and_index(&key, &path, data);
+        if self.write_atomic_and_index(&key, &path, data, false).is_err() {
+            self.write_failures.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub fn put_chunk_pinned(&self, dc_id: i32, doc_id: i64, offset: i64, data: &[u8]) {
+        let (key, path) = self.chunk_key_and_path(dc_id, doc_id, offset);
+        if self.write_atomic_and_index(&key, &path, data, true).is_err() {
+            self.write_failures.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     pub fn get_thumb(&self, chat_id: i64, message_id: i32) -> Option<Bytes> {
@@ -514,7 +527,9 @@ impl DiskLruCache {
 
     pub fn put_thumb(&self, chat_id: i64, message_id: i32, data: &[u8]) {
         let (key, path) = self.thumb_key_and_path(chat_id, message_id);
-        let _ = self.write_atomic_and_index(&key, &path, data);
+        if self.write_atomic_and_index(&key, &path, data, false).is_err() {
+            self.write_failures.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     pub async fn get_chunk_async(
@@ -540,6 +555,20 @@ impl DiskLruCache {
         let cache = std::sync::Arc::clone(self);
         let _ = tokio::task::spawn_blocking(move || {
             cache.put_chunk(dc_id, doc_id, offset, &data);
+        })
+        .await;
+    }
+
+    pub async fn put_chunk_pinned_async(
+        self: &std::sync::Arc<Self>,
+        dc_id: i32,
+        doc_id: i64,
+        offset: i64,
+        data: Bytes,
+    ) {
+        let cache = std::sync::Arc::clone(self);
+        let _ = tokio::task::spawn_blocking(move || {
+            cache.put_chunk_pinned(dc_id, doc_id, offset, &data);
         })
         .await;
     }
@@ -620,7 +649,13 @@ impl DiskLruCache {
         Some(Bytes::from(bytes))
     }
 
-    fn write_atomic_and_index(&self, key: &str, path: &Path, data: &[u8]) -> Result<(), String> {
+    fn write_atomic_and_index(
+        &self,
+        key: &str,
+        path: &Path,
+        data: &[u8],
+        pin: bool,
+    ) -> Result<(), String> {
         let max_bytes = self.max_bytes.load(Ordering::Relaxed);
         if max_bytes == 0 || data.is_empty() || (data.len() as u64) > max_bytes {
             return Ok(());
@@ -655,11 +690,22 @@ impl DiskLruCache {
                     lru_seq: seq,
                 },
             );
+            if pin && new_size <= (max_bytes / 8).max(new_size) && max_bytes >= new_size.saturating_mul(2) {
+                idx.pinned.retain(|k| k != key);
+                idx.pinned.push_back(key.to_string());
+                while idx.pinned.len() > MAX_DISK_PINNED_ENTRIES {
+                    idx.pinned.pop_front();
+                }
+            }
             let paths = Self::evict_locked(&mut idx, max_bytes);
             self.total_bytes_metric
                 .store(idx.total_bytes, Ordering::Relaxed);
             paths
         };
+        if !evicted_paths.is_empty() {
+            self.evictions
+                .fetch_add(evicted_paths.len() as u64, Ordering::Relaxed);
+        }
         for p in evicted_paths {
             let _ = std::fs::remove_file(p);
         }
@@ -670,10 +716,11 @@ impl DiskLruCache {
         if idx.total_bytes <= max_bytes {
             return Vec::new();
         }
-        // fast path: avoid sorting when dropping one entry frees enough space
+        // fast path: avoid sorting when dropping one unpinned entry frees enough space
         if let Some((oldest_key, oldest_size)) = idx
             .entries
             .iter()
+            .filter(|(k, _)| !idx.pinned.contains(*k))
             .min_by_key(|(_, entry)| entry.lru_seq)
             .map(|(k, entry)| (k.clone(), entry.size))
         {
@@ -685,21 +732,42 @@ impl DiskLruCache {
             }
         }
 
-        let mut by_age: Vec<(String, u64)> = idx
+        let mut unpinned: Vec<(String, u64)> = idx
             .entries
             .iter()
+            .filter(|(k, _)| !idx.pinned.contains(*k))
             .map(|(k, v)| (k.clone(), v.lru_seq))
             .collect();
-        by_age.sort_by_key(|(_, seq)| *seq);
+        unpinned.sort_by_key(|(_, seq)| *seq);
 
         let mut evicted_paths = Vec::new();
-        for (key, _) in by_age {
+        for (key, _) in unpinned {
             if idx.total_bytes <= max_bytes {
                 break;
             }
             if let Some(entry) = idx.entries.remove(&key) {
                 idx.total_bytes = idx.total_bytes.saturating_sub(entry.size);
                 evicted_paths.push(entry.path);
+            }
+        }
+        // Fallback: if still over budget after dropping unpinned entries (e.g. max_mb shrunk to 0),
+        // evict pinned entries oldest-first so the hard disk budget is always honored.
+        if idx.total_bytes > max_bytes {
+            let mut pinned_by_age: Vec<(String, u64)> = idx
+                .entries
+                .iter()
+                .map(|(k, v)| (k.clone(), v.lru_seq))
+                .collect();
+            pinned_by_age.sort_by_key(|(_, seq)| *seq);
+            for (key, _) in pinned_by_age {
+                if idx.total_bytes <= max_bytes {
+                    break;
+                }
+                if let Some(entry) = idx.entries.remove(&key) {
+                    idx.total_bytes = idx.total_bytes.saturating_sub(entry.size);
+                    idx.pinned.retain(|k| k != &key);
+                    evicted_paths.push(entry.path);
+                }
             }
         }
         evicted_paths
@@ -714,6 +782,10 @@ impl DiskLruCache {
                 .store(idx.total_bytes, Ordering::Relaxed);
             paths
         };
+        if !evicted_paths.is_empty() {
+            self.evictions
+                .fetch_add(evicted_paths.len() as u64, Ordering::Relaxed);
+        }
         for p in evicted_paths {
             let _ = std::fs::remove_file(p);
         }
@@ -749,6 +821,7 @@ impl DiskLruCache {
             for k in keys {
                 if let Some(entry) = idx.entries.remove(&k) {
                     idx.total_bytes = idx.total_bytes.saturating_sub(entry.size);
+                    idx.pinned.retain(|p| p != &k);
                     removed.push((k, entry.path, entry.size));
                 }
             }
@@ -784,6 +857,7 @@ impl DiskLruCache {
             .drain()
             .map(|(_, entry)| (entry.path, entry.size))
             .collect();
+        idx.pinned.clear();
         idx.total_bytes = 0;
         self.total_bytes_metric.store(0, Ordering::Relaxed);
         drained

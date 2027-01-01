@@ -224,6 +224,8 @@ class PlaybackDiagnosticsRecorder:
                     "first_byte_to_resumed_ms": None,
                     "player_telemetry_confirmed": False,
                     "accounts_serving": None,
+                    "active_account_slots": None,
+                    "excluded_reasons": None,
                     "updated_at": round(time.time(), 3),
                 },
             }
@@ -290,6 +292,10 @@ class PlaybackDiagnosticsRecorder:
             summary["filename"] = fields["filename"]
         if isinstance(fields.get("accounts_serving"), int) and fields["accounts_serving"] > 0:
             summary["accounts_serving"] = fields["accounts_serving"]
+        if isinstance(fields.get("active_account_slots"), list):
+            summary["active_account_slots"] = list(fields["active_account_slots"])
+        if isinstance(fields.get("excluded_reasons"), dict):
+            summary["excluded_reasons"] = dict(fields["excluded_reasons"])
 
         if event_type == "play_clicked":
             summary["play_clicked_mono"] = now_mono
@@ -350,6 +356,8 @@ class PlaybackDiagnosticsRecorder:
             "first_byte_to_resumed_ms": s.get("first_byte_to_resumed_ms"),
             "player_telemetry_confirmed": bool(s.get("player_telemetry_confirmed")),
             "accounts_serving": s.get("accounts_serving"),
+            "active_account_slots": s.get("active_account_slots"),
+            "excluded_reasons": s.get("excluded_reasons"),
             "updated_at": s.get("updated_at"),
         }
 

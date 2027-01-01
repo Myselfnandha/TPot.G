@@ -323,6 +323,7 @@ export interface UploadTask {
   relativePath?: string;
   previewUrl?: string | null;
   transferredToServer?: boolean;
+  handoffAt?: number | null;
   isTransferring?: boolean;
   uploadedChunkIndex?: number;
   totalChunks?: number;

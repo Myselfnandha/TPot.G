@@ -370,10 +370,43 @@ pub struct StreamEngine {
     in_flight: Arc<tokio::sync::Mutex<InFlightMap>>,
     session_generations: Arc<RwLock<SessionGenMap>>,
     dc_metrics: Arc<RwLock<HashMap<i32, DcMetrics>>>,
+    slot_dc_metrics: Arc<RwLock<HashMap<(String, usize, i32), DcMetrics>>>,
     adaptive_timeout_enabled: bool,
 }
 
 const DC_DISCONNECT_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(5);
+const AUTH_BYTES_INVALID_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(150);
+const AUTH_BYTES_INVALID_MAX_BACKOFF_SECS: u64 = 10;
+const FILE_MIGRATE_ERROR_CODE: i32 = 303;
+const MAX_FILE_MIGRATE_REDIRECTS: usize = 2;
+
+fn extract_file_migrate_dc(err: &grammers_mtsender::InvocationError) -> Option<i32> {
+    match err {
+        grammers_mtsender::InvocationError::Rpc(rpc)
+            if rpc.code == FILE_MIGRATE_ERROR_CODE && rpc.name == "FILE_MIGRATE" =>
+        {
+            rpc.value
+                .and_then(|v| i32::try_from(v).ok())
+                .filter(|&dc| dc > 0)
+        }
+        _ => None,
+    }
+}
+
+fn compute_dc_auth_failure_backoff(err: &str, prev_failures: u32) -> std::time::Duration {
+    if let Some(fw_secs) = StreamEngine::parse_flood_wait_secs(err) {
+        std::time::Duration::from_secs(fw_secs.max(1))
+    } else {
+        let next_f = prev_failures.saturating_add(1);
+        let max_secs = if err.contains("AUTH_BYTES_INVALID") {
+            AUTH_BYTES_INVALID_MAX_BACKOFF_SECS
+        } else {
+            30
+        };
+        let secs = (1u64 << next_f.saturating_sub(1).min(5)).min(max_secs);
+        std::time::Duration::from_secs(secs)
+    }
+}
 
 pub use tg_core_common::is_runner_dropped_error;
 
@@ -410,6 +443,7 @@ impl StreamEngine {
             in_flight: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             session_generations: Arc::new(RwLock::new(HashMap::new())),
             dc_metrics: Arc::new(RwLock::new(HashMap::new())),
+            slot_dc_metrics: Arc::new(RwLock::new(HashMap::new())),
             adaptive_timeout_enabled,
         }
     }
@@ -445,6 +479,51 @@ impl StreamEngine {
             }
         }
         base
+    }
+
+    pub async fn adaptive_timeout_secs_for_account(
+        &self,
+        tenant_id: &str,
+        account_idx: usize,
+        dc_id: i32,
+        is_express: bool,
+    ) -> u64 {
+        let (base, max_cap, mult) = if is_express {
+            (10u64, 15u64, 4.0f64)
+        } else {
+            (20u64, 30u64, 4.5f64)
+        };
+        if !self.adaptive_timeout_enabled {
+            return base;
+        }
+        let key = (tenant_id.to_string(), account_idx, dc_id);
+        {
+            let smap = self.slot_dc_metrics.read().await;
+            if let Some(m) = smap.get(&key) {
+                if m.completed >= 2 && m.ewma_rtt_ms > 0.0 {
+                    let scaled = ((m.ewma_rtt_ms / 1000.0) * mult).ceil() as u64;
+                    return scaled.max(base).min(max_cap);
+                }
+            }
+        }
+        self.adaptive_timeout_secs(dc_id, is_express).await
+    }
+
+    pub async fn record_slot_dc_rtt(
+        &self,
+        tenant_id: &str,
+        account_idx: usize,
+        dc_id: i32,
+        elapsed_ms: f64,
+    ) -> bool {
+        {
+            let mut smap = self.slot_dc_metrics.write().await;
+            smap.entry((tenant_id.to_string(), account_idx, dc_id))
+                .or_default()
+                .record_rtt(elapsed_ms);
+        }
+        let mut map = self.dc_metrics.write().await;
+        map.entry(dc_id).or_default().record_rtt(elapsed_ms)
     }
 
     pub(crate) fn parse_flood_wait_secs(err_str: &str) -> Option<u64> {
@@ -514,6 +593,7 @@ impl StreamEngine {
 
     async fn copy_auth_to_dc_inner(
         client: &Client,
+        pool_handle: Option<&SenderPoolHandle>,
         dc_id: i32,
         tenant_id: &str,
         account_idx: usize,
@@ -521,6 +601,14 @@ impl StreamEngine {
     ) -> Result<(), String> {
         let t_start = std::time::Instant::now();
         for attempt in 0..2 {
+            if let Some(rem) = pacer
+                .cooldown_remaining_secs_scoped(tenant_id, account_idx)
+                .await
+            {
+                return Err(format!(
+                    "FLOOD_WAIT_{rem}: account {account_idx} cooling before DC auth"
+                ));
+            }
             let exp = tl::functions::auth::ExportAuthorization { dc_id };
             let res =
                 match tokio::time::timeout(std::time::Duration::from_secs(12), client.invoke(&exp))
@@ -580,7 +668,10 @@ impl StreamEngine {
                                 return Err(format!("FLOOD_WAIT_{secs}: {err_str}"));
                             }
                             if err_str.contains("AUTH_BYTES_INVALID") && attempt == 0 {
-                                tokio::time::sleep(std::time::Duration::from_millis(75)).await;
+                                if let Some(h) = pool_handle {
+                                    let _ = h.disconnect_from_dc(dc_id);
+                                }
+                                tokio::time::sleep(AUTH_BYTES_INVALID_RETRY_DELAY).await;
                                 continue;
                             }
                             return Err(format!("ImportAuthorization error: {e:?}"));
@@ -606,14 +697,30 @@ impl StreamEngine {
         account_idx: usize,
         dc_id: i32,
     ) -> Result<(), String> {
+        self.ensure_dc_authed_with_handle(client, None, tenant_id, account_idx, dc_id)
+            .await
+    }
+
+    pub async fn ensure_dc_authed_with_handle(
+        &self,
+        client: &Client,
+        pool_handle: Option<&SenderPoolHandle>,
+        tenant_id: &str,
+        account_idx: usize,
+        dc_id: i32,
+    ) -> Result<(), String> {
         let c = client.clone();
+        let h = pool_handle.cloned();
         let tid = tenant_id.to_string();
         let pacer = Arc::clone(&self.pacer);
         self.ensure_dc_authed_with(tenant_id, account_idx, dc_id, move || {
             let c = c.clone();
+            let h = h.clone();
             let tid = tid.clone();
             let pacer = Arc::clone(&pacer);
-            async move { Self::copy_auth_to_dc_inner(&c, dc_id, &tid, account_idx, &pacer).await }
+            async move {
+                Self::copy_auth_to_dc_inner(&c, h.as_ref(), dc_id, &tid, account_idx, &pacer).await
+            }
         })
         .await
     }
@@ -718,13 +825,7 @@ impl StreamEngine {
                         );
                     }
                     Err(err) => {
-                        let backoff = if let Some(fw_secs) = Self::parse_flood_wait_secs(err) {
-                            std::time::Duration::from_secs(fw_secs.max(1))
-                        } else {
-                            let next_f = prev_failures.saturating_add(1);
-                            let secs = (1u64 << next_f.saturating_sub(1).min(5)).min(30);
-                            std::time::Duration::from_secs(secs)
-                        };
+                        let backoff = compute_dc_auth_failure_backoff(err, prev_failures);
                         let next_failures = prev_failures.saturating_add(1);
                         {
                             let mut st = states_ref.write().await;
@@ -890,50 +991,88 @@ impl StreamEngine {
             limit: req_limit,
         };
 
-        let was_authed = self.is_dc_authed(tenant_id, account_idx, dc_id).await;
+        let mut current_dc_id = dc_id;
+        let was_authed = self.is_dc_authed(tenant_id, account_idx, current_dc_id).await;
         if !was_authed {
-            self.ensure_dc_authed(client, tenant_id, account_idx, dc_id)
-                .await?;
+            self.ensure_dc_authed_with_handle(
+                client,
+                pool_handle,
+                tenant_id,
+                account_idx,
+                current_dc_id,
+            )
+            .await?;
         }
 
-        let rpc_timeout_secs = self.adaptive_timeout_secs(dc_id, is_express).await;
+        let rpc_timeout_secs = self
+            .adaptive_timeout_secs_for_account(tenant_id, account_idx, current_dc_id, is_express)
+            .await;
         {
             let mut map = self.dc_metrics.write().await;
-            let m = map.entry(dc_id).or_default();
+            let m = map.entry(current_dc_id).or_default();
             m.requests = m.requests.saturating_add(1);
         }
         let t_get_file = std::time::Instant::now();
-        let invoke_fut = client.invoke_in_dc(dc_id, &req);
-        let invoke_res = match tokio::time::timeout(
-            std::time::Duration::from_secs(rpc_timeout_secs),
-            invoke_fut,
-        )
-        .await
-        {
+        let mut migrate_redirects = 0usize;
+        let invoke_res = loop {
+            let invoke_fut = client.invoke_in_dc(current_dc_id, &req);
+            match tokio::time::timeout(
+                std::time::Duration::from_secs(rpc_timeout_secs),
+                invoke_fut,
+            )
+            .await
+            {
+                Ok(Err(e)) => {
+                    if let Some(target_dc) = extract_file_migrate_dc(&e) {
+                        if migrate_redirects < MAX_FILE_MIGRATE_REDIRECTS
+                            && target_dc != current_dc_id
+                        {
+                            migrate_redirects += 1;
+                            tracing::info!(
+                                "DC {current_dc_id} FILE_MIGRATE -> DC {target_dc} (tenant={tenant_id}, account={account_idx})"
+                            );
+                            current_dc_id = target_dc;
+                            self.ensure_dc_authed_with_handle(
+                                client,
+                                pool_handle,
+                                tenant_id,
+                                account_idx,
+                                current_dc_id,
+                            )
+                            .await?;
+                            continue;
+                        }
+                    }
+                    break Ok(Err(e));
+                }
+                other => break other,
+            }
+        };
+        let invoke_res = match invoke_res {
             Ok(r) => r,
             Err(_) => {
                 {
                     let mut map = self.dc_metrics.write().await;
-                    let m = map.entry(dc_id).or_default();
+                    let m = map.entry(current_dc_id).or_default();
                     m.timeouts = m.timeouts.saturating_add(1);
                 }
                 tracing::warn!(
-                        "DC {dc_id} GetFile timed out after {rpc_timeout_secs}s (tenant={tenant_id}, account={account_idx}, express={is_express})"
+                        "DC {current_dc_id} GetFile timed out after {rpc_timeout_secs}s (tenant={tenant_id}, account={account_idx}, express={is_express})"
                     );
                 if let Some(h) = pool_handle {
                     if self
                         .should_disconnect_dc(
                             tenant_id,
                             account_idx,
-                            dc_id,
+                            current_dc_id,
                             is_express,
                             DC_DISCONNECT_COOLDOWN,
                         )
                         .await
                     {
-                        let sent = h.disconnect_from_dc(dc_id);
+                        let sent = h.disconnect_from_dc(current_dc_id);
                         tracing::warn!(
-                                "DC {dc_id} stale connection evicted after timeout (sent={sent}, tenant={tenant_id}, account={account_idx}, express={is_express})"
+                                "DC {current_dc_id} stale connection evicted after timeout (sent={sent}, tenant={tenant_id}, account={account_idx}, express={is_express})"
                             );
                     }
                 }
@@ -946,18 +1085,17 @@ impl StreamEngine {
         let result = match invoke_res {
             Ok(file) => {
                 let elapsed_ms = t_get_file.elapsed().as_secs_f64() * 1000.0;
-                let is_slow = {
-                    let mut map = self.dc_metrics.write().await;
-                    map.entry(dc_id).or_default().record_rtt(elapsed_ms)
-                };
+                let is_slow = self
+                    .record_slot_dc_rtt(tenant_id, account_idx, current_dc_id, elapsed_ms)
+                    .await;
                 if is_slow {
                     tracing::debug!(
-                        "DC {dc_id} slow GetFile detected: {elapsed_ms:.1}ms (tenant={tenant_id}, account={account_idx}, express={is_express})"
+                        "DC {current_dc_id} slow GetFile detected: {elapsed_ms:.1}ms (tenant={tenant_id}, account={account_idx}, express={is_express})"
                     );
                 }
                 if !was_authed {
                     tracing::info!(
-                        "DC {dc_id} first GetFile ok in {}ms (tenant={tenant_id}, account={account_idx})",
+                        "DC {current_dc_id} first GetFile ok in {}ms (tenant={tenant_id}, account={account_idx})",
                         t_get_file.elapsed().as_millis()
                     );
                 }
@@ -1447,6 +1585,7 @@ impl StreamEngine {
             in_flight: Arc::clone(&self.in_flight),
             session_generations: Arc::clone(&self.session_generations),
             dc_metrics: Arc::clone(&self.dc_metrics),
+            slot_dc_metrics: Arc::clone(&self.slot_dc_metrics),
             adaptive_timeout_enabled: self.adaptive_timeout_enabled,
         }
     }
@@ -1765,5 +1904,77 @@ mod tests {
         assert_eq!(misses, 1);
         assert_eq!(entries, 1);
         assert_eq!(bytes, 4);
+    }
+
+    #[test]
+    fn test_auth_bytes_invalid_backoff_capped_at_10s() {
+        assert_eq!(AUTH_BYTES_INVALID_RETRY_DELAY, std::time::Duration::from_millis(150));
+        let err = "ImportAuthorization error: AUTH_BYTES_INVALID";
+        assert_eq!(compute_dc_auth_failure_backoff(err, 0).as_secs(), 1);
+        assert_eq!(compute_dc_auth_failure_backoff(err, 3).as_secs(), 8);
+        assert_eq!(compute_dc_auth_failure_backoff(err, 4).as_secs(), 10);
+        assert_eq!(compute_dc_auth_failure_backoff(err, 10).as_secs(), 10);
+        // Non-AUTH_BYTES_INVALID errors keep the 30s cap.
+        let other = "ImportAuthorization error: NETWORK_ERROR";
+        assert_eq!(compute_dc_auth_failure_backoff(other, 10).as_secs(), 30);
+    }
+
+    #[tokio::test]
+    async fn test_pacer_cooldown_remaining_secs_scoped() {
+        let pacer = AntiBanPacer::new(10.0, 20.0);
+        assert!(pacer
+            .cooldown_remaining_secs_scoped("default", 0)
+            .await
+            .is_none());
+        pacer.report_flood_wait_scoped("default", 0, 10).await;
+        let rem = pacer
+            .cooldown_remaining_secs_scoped("default", 0)
+            .await
+            .expect("active cooldown");
+        assert!(rem >= 9);
+        assert!(pacer
+            .cooldown_remaining_secs_scoped("other", 0)
+            .await
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn test_slot_dc_rtt_isolation_desktop() {
+        let pacer = Arc::new(AntiBanPacer::new(16.0, 32.0));
+        let engine = StreamEngine::with_limits(pacer, 4, 16, 4);
+        for _ in 0..3 {
+            engine.record_slot_dc_rtt("default", 0, 2, 5_000.0).await;
+            engine.record_slot_dc_rtt("default", 1, 2, 400.0).await;
+        }
+        assert_eq!(
+            engine
+                .adaptive_timeout_secs_for_account("default", 1, 2, true)
+                .await,
+            10
+        );
+        assert_eq!(
+            engine
+                .adaptive_timeout_secs_for_account("default", 0, 2, true)
+                .await,
+            15
+        );
+    }
+
+    #[test]
+    fn test_extract_file_migrate_dc_desktop() {
+        let migrate = grammers_mtsender::InvocationError::Rpc(grammers_mtsender::RpcError {
+            code: 303,
+            name: "FILE_MIGRATE".to_string(),
+            value: Some(4),
+            caused_by: None,
+        });
+        assert_eq!(extract_file_migrate_dc(&migrate), Some(4));
+        let other = grammers_mtsender::InvocationError::Rpc(grammers_mtsender::RpcError {
+            code: 303,
+            name: "PHONE_MIGRATE".to_string(),
+            value: Some(2),
+            caused_by: None,
+        });
+        assert_eq!(extract_file_migrate_dc(&other), None);
     }
 }

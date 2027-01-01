@@ -164,6 +164,25 @@ export const UploaderView: React.FC<{ isDocked?: boolean }> = ({ isDocked = fals
   }, [uploadQueue]);
 
   useEffect(() => {
+    let active = true;
+    void api
+      .getConcurrency()
+      .then((res) => {
+        if (!active) return;
+        const n = Number(res?.max_concurrent);
+        if (Number.isFinite(n) && n >= 1) {
+          const clamped = Math.max(1, Math.min(3, Math.round(n)));
+          setMaxConcurrency(clamped);
+          maxConcurrencyRef.current = clamped;
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
     try {
       localStorage.setItem(
         UPLOAD_OPTIONS_STORAGE_KEY,
@@ -317,7 +336,14 @@ export const UploaderView: React.FC<{ isDocked?: boolean }> = ({ isDocked = fals
 
     const existingActiveKeys = new Set(
       uploadQueueRef.current
-        .filter((t) => t.status !== 'completed' && t.status !== 'cancelled' && t.status !== 'canceled')
+        .filter(
+          (t) =>
+            t.status !== 'completed' &&
+            t.status !== 'cancelled' &&
+            t.status !== 'canceled' &&
+            t.status !== 'failed' &&
+            (Boolean(t.file) || Boolean(t.transferredToServer))
+        )
         .map((t) => `${t.filename}::${t.fileSize}::${String(t.chatId)}::${t.topicId ?? ''}`)
     );
 
@@ -405,8 +431,17 @@ export const UploaderView: React.FC<{ isDocked?: boolean }> = ({ isDocked = fals
       };
     });
 
-    uploadQueueRef.current = [...uploadQueueRef.current, ...newTasks];
-    setUploadQueue((prev) => [...prev, ...newTasks]);
+    const replacedKeys = new Set(
+      newTasks.map((t) => `${t.filename}::${t.fileSize}::${String(t.chatId)}::${t.topicId ?? ''}`)
+    );
+    const keepTask = (t: UploadTask) => {
+      const isOrphanLocal = !t.file && !t.transferredToServer && t.status !== 'completed';
+      if (!isOrphanLocal) return true;
+      const key = `${t.filename}::${t.fileSize}::${String(t.chatId)}::${t.topicId ?? ''}`;
+      return !replacedKeys.has(key);
+    };
+    uploadQueueRef.current = [...uploadQueueRef.current.filter(keepTask), ...newTasks];
+    setUploadQueue((prev) => [...prev.filter(keepTask), ...newTasks]);
     addToast({
       type: 'info',
       title: 'Files Queued',
@@ -612,8 +647,10 @@ export const UploaderView: React.FC<{ isDocked?: boolean }> = ({ isDocked = fals
             revokePreviewUrl(task.previewUrl);
             updateTaskQueue(task.id, {
               transferredToServer: true,
+              handoffAt: Date.now(),
               status: 'uploading',
               progress: 0,
+              partProgress: 0,
               uploadedBytes: 0,
               speed: 0,
               eta: 0,
@@ -774,8 +811,10 @@ export const UploaderView: React.FC<{ isDocked?: boolean }> = ({ isDocked = fals
       revokePreviewUrl(task.previewUrl);
       updateTaskQueue(task.id, {
         transferredToServer: true,
+        handoffAt: Date.now(),
         status: 'uploading',
         progress: 0,
+        partProgress: 0,
         uploadedBytes: 0,
         speed: 0,
         eta: 0,
@@ -818,7 +857,7 @@ export const UploaderView: React.FC<{ isDocked?: boolean }> = ({ isDocked = fals
     }
   };
 
-  const handleResumeTask = (task: UploadTask) => {
+  const handleResumeTask = async (task: UploadTask) => {
     if (!task.file && !task.transferredToServer) {
       addToast({
         type: 'warning',
@@ -828,16 +867,36 @@ export const UploaderView: React.FC<{ isDocked?: boolean }> = ({ isDocked = fals
       return;
     }
     if (task.transferredToServer) {
-      updateTaskQueue(task.id, { status: 'queued', error: null, statusReason: null });
-      void api.resumeTask(task.id).catch((err: any) => {
-        if (err?.status !== 404) {
+      setTaskBusy(task.id, true);
+      try {
+        await api.resumeTask(task.id);
+        updateTaskQueue(task.id, { status: 'queued', error: null, statusReason: null });
+      } catch (err: any) {
+        if (err?.status === 404) {
+          updateTaskQueue(task.id, {
+            status: 'failed',
+            isTransferring: false,
+            speed: 0,
+            eta: 0,
+            partProgress: 0,
+            handoffAt: null,
+            error: 'Server task lost after restart — re-add file.',
+          });
+          addToast({
+            type: 'warning',
+            title: 'Task Lost on Server',
+            message: `"${task.filename}" is no longer on the server. Please re-add the file.`,
+          });
+        } else {
           addToast({
             type: 'warning',
             title: 'Resume Sync Warning',
             message: err?.message || 'Could not resume task on server.',
           });
         }
-      });
+      } finally {
+        setTaskBusy(task.id, false);
+      }
       return;
     }
     updateTaskQueue(task.id, { status: 'queued', error: null, statusReason: null, isTransferring: false });
@@ -902,8 +961,19 @@ export const UploaderView: React.FC<{ isDocked?: boolean }> = ({ isDocked = fals
     }
     if (task.transferredToServer) {
       updateTaskQueue(task.id, { status: 'retrying', error: null, statusReason: 'Resuming from last confirmed offset...' });
-      void api.retryTask(task.id).catch(() => {
-        updateTaskQueue(task.id, { status: 'failed', error: 'Unable to retry server task.' });
+      void api.retryTask(task.id).catch((err: any) => {
+        updateTaskQueue(task.id, {
+          status: 'failed',
+          isTransferring: false,
+          speed: 0,
+          eta: 0,
+          partProgress: 0,
+          handoffAt: null,
+          error:
+            err?.status === 404
+              ? 'Server task lost after restart — re-add file.'
+              : 'Unable to retry server task.',
+        });
       });
       return;
     }
@@ -972,11 +1042,16 @@ export const UploaderView: React.FC<{ isDocked?: boolean }> = ({ isDocked = fals
       }
     });
 
+    const hasServerActive = toPause.some((t) => Boolean(t.transferredToServer));
+    if (hasServerActive) {
+      void api.pauseAllUploads().catch(() => {});
+    }
+
     uploadQueueRef.current = uploadQueueRef.current.map((t) =>
-      pauseIds.has(t.id) ? { ...t, status: 'paused', isTransferring: false } : t
+      pauseIds.has(t.id) ? { ...t, status: 'paused', isTransferring: false, speed: 0, eta: 0 } : t
     );
     setUploadQueue((prev) =>
-      prev.map((t) => (pauseIds.has(t.id) ? { ...t, status: 'paused', isTransferring: false } : t))
+      prev.map((t) => (pauseIds.has(t.id) ? { ...t, status: 'paused', isTransferring: false, speed: 0, eta: 0 } : t))
     );
     addToast({
       type: 'info',
@@ -985,49 +1060,139 @@ export const UploaderView: React.FC<{ isDocked?: boolean }> = ({ isDocked = fals
     });
   };
 
-  const handleResumeAll = () => {
+  const handleResumeAll = async () => {
     const pausedTasks = uploadQueueRef.current.filter((t) => t.status === 'paused');
     if (pausedTasks.length === 0) return;
 
-    const pausedIds = new Set(pausedTasks.map((t) => t.id));
-    uploadQueueRef.current = uploadQueueRef.current.map((t) =>
-      pausedIds.has(t.id) ? { ...t, status: 'queued', error: null, isTransferring: false } : t
-    );
-    setUploadQueue((prev) =>
-      prev.map((t) => (pausedIds.has(t.id) ? { ...t, status: 'queued', error: null, isTransferring: false } : t))
-    );
-    addToast({
-      type: 'info',
-      title: 'Resumed All',
-      message: `Re-queued ${pausedTasks.length} paused upload(s).`,
-    });
-    scheduleProcessNext();
+    const serverPaused = pausedTasks.filter((t) => Boolean(t.transferredToServer));
+    const localPaused = pausedTasks.filter((t) => !t.transferredToServer && Boolean(t.file));
+    const localPausedIds = new Set(localPaused.map((t) => t.id));
+
+    if (localPausedIds.size > 0) {
+      uploadQueueRef.current = uploadQueueRef.current.map((t) =>
+        localPausedIds.has(t.id) ? { ...t, status: 'queued', error: null, statusReason: null, isTransferring: false } : t
+      );
+      setUploadQueue((prev) =>
+        prev.map((t) =>
+          localPausedIds.has(t.id) ? { ...t, status: 'queued', error: null, statusReason: null, isTransferring: false } : t
+        )
+      );
+    }
+
+    if (serverPaused.length > 0) {
+      try {
+        await api.resumeAllUploads();
+        const serverTasks = await api.getTasks();
+        const serverIds = new Set(
+          (Array.isArray(serverTasks) ? serverTasks : [])
+            .map((st: any) => st?.task_id ?? st?.id)
+            .filter(Boolean)
+        );
+        const serverPausedIds = new Set(serverPaused.map((t) => t.id));
+        const applySync = (t: UploadTask): UploadTask => {
+          if (!serverPausedIds.has(t.id)) return t;
+          if (!serverIds.has(t.id)) {
+            return {
+              ...t,
+              status: 'failed',
+              isTransferring: false,
+              speed: 0,
+              eta: 0,
+              partProgress: 0,
+              handoffAt: null,
+              error: 'Server task lost after restart — re-add file.',
+            };
+          }
+          return { ...t, status: 'queued', error: null, statusReason: null, isTransferring: false };
+        };
+        uploadQueueRef.current = uploadQueueRef.current.map(applySync);
+        if (mountedRef.current) setUploadQueue((prev) => prev.map(applySync));
+      } catch (err: any) {
+        addToast({
+          type: 'warning',
+          title: 'Resume Sync Warning',
+          message: err?.message || 'Could not resume server uploads.',
+        });
+      }
+    }
+
+    if (localPausedIds.size > 0 || serverPaused.length > 0) {
+      addToast({
+        type: 'info',
+        title: 'Resumed All',
+        message: `Re-queued ${localPausedIds.size + serverPaused.length} paused upload(s).`,
+      });
+      scheduleProcessNext();
+    }
   };
 
-  const handleRetryFailed = () => {
+  const handleRetryFailed = async () => {
     const failedTasks = uploadQueueRef.current.filter(
       (t) => t.status === 'failed' && (Boolean(t.file) || Boolean(t.transferredToServer))
     );
     if (failedTasks.length === 0) return;
 
-    const serverFailed = failedTasks.filter((t) => t.transferredToServer);
-    if (serverFailed.length > 0) {
-      void api.retryFailedUploads().catch(() => {});
+    const serverFailed = failedTasks.filter((t) => Boolean(t.transferredToServer));
+    const localFailedIds = new Set(
+      failedTasks.filter((t) => !t.transferredToServer && Boolean(t.file)).map((t) => t.id)
+    );
+
+    if (localFailedIds.size > 0) {
+      uploadQueueRef.current = uploadQueueRef.current.map((t) =>
+        localFailedIds.has(t.id) ? { ...t, status: 'queued', error: null, statusReason: null, isTransferring: false } : t
+      );
+      setUploadQueue((prev) =>
+        prev.map((t) =>
+          localFailedIds.has(t.id) ? { ...t, status: 'queued', error: null, statusReason: null, isTransferring: false } : t
+        )
+      );
     }
 
-    const failedIds = new Set(failedTasks.map((t) => t.id));
-    uploadQueueRef.current = uploadQueueRef.current.map((t) =>
-      failedIds.has(t.id)
-        ? { ...t, status: t.transferredToServer ? 'retrying' : 'queued', error: null, isTransferring: false }
-        : t
-    );
-    setUploadQueue((prev) =>
-      prev.map((t) =>
-        failedIds.has(t.id)
-          ? { ...t, status: t.transferredToServer ? 'retrying' : 'queued', error: null, isTransferring: false }
-          : t
-      )
-    );
+    if (serverFailed.length > 0) {
+      const serverFailedIds = new Set(serverFailed.map((t) => t.id));
+      try {
+        await api.retryFailedUploads();
+        const serverTasks = await api.getTasks();
+        const serverIds = new Set(
+          (Array.isArray(serverTasks) ? serverTasks : [])
+            .map((st: any) => st?.task_id ?? st?.id)
+            .filter(Boolean)
+        );
+        const applyRetry = (t: UploadTask): UploadTask => {
+          if (!serverFailedIds.has(t.id)) return t;
+          if (!serverIds.has(t.id)) {
+            return {
+              ...t,
+              status: 'failed',
+              isTransferring: false,
+              speed: 0,
+              eta: 0,
+              partProgress: 0,
+              handoffAt: null,
+              error: 'Server task lost after restart — re-add file.',
+            };
+          }
+          return { ...t, status: 'retrying', error: null, statusReason: null, isTransferring: false };
+        };
+        uploadQueueRef.current = uploadQueueRef.current.map(applyRetry);
+        if (mountedRef.current) setUploadQueue((prev) => prev.map(applyRetry));
+      } catch (err: any) {
+        const revert = (t: UploadTask): UploadTask =>
+          serverFailedIds.has(t.id)
+            ? {
+                ...t,
+                status: 'failed',
+                error:
+                  err?.status === 404
+                    ? 'Server task lost after restart — re-add file.'
+                    : err?.message || 'Unable to retry server tasks.',
+              }
+            : t;
+        uploadQueueRef.current = uploadQueueRef.current.map(revert);
+        if (mountedRef.current) setUploadQueue((prev) => prev.map(revert));
+      }
+    }
+
     addToast({
       type: 'info',
       title: 'Retrying Failed',
@@ -1073,7 +1238,13 @@ export const UploaderView: React.FC<{ isDocked?: boolean }> = ({ isDocked = fals
         return {
           label: 'Queued',
           badgeClass: 'bg-muted text-muted-foreground border-border',
-          explanation: task.statusReason || 'Waiting for an available upload slot',
+          explanation:
+            task.statusReason ||
+            (!task.file && !task.transferredToServer
+              ? 'File handle lost after reload — remove or re-add file'
+              : task.transferredToServer
+                ? 'Queued in upload engine'
+                : 'Waiting for an available upload slot'),
         };
       case 'scheduled':
         return {
@@ -1518,6 +1689,13 @@ export const UploaderView: React.FC<{ isDocked?: boolean }> = ({ isDocked = fals
                 const isPaused = task.status === 'paused';
                 const isCanceled = task.status === 'cancelled' || task.status === 'canceled';
                 const isActive = isActiveStatus(task.status);
+                const isActivelyTransferring =
+                  task.status === 'preparing' ||
+                  task.status === 'streaming' ||
+                  task.status === 'buffering' ||
+                  task.status === 'splitting' ||
+                  task.status === 'uploading' ||
+                  task.status === 'retrying';
                 const statusInfo = getCanonicalStatusInfo(task);
                 const canPause = isActive && !busyTaskIds.has(task.id);
                 const canResume = isPaused && (Boolean(task.file) || Boolean(task.transferredToServer)) && !busyTaskIds.has(task.id);
@@ -1668,13 +1846,15 @@ export const UploaderView: React.FC<{ isDocked?: boolean }> = ({ isDocked = fals
                           <span>Part Progress</span>
                           <span>
                             Part {task.currentPart} of {task.totalParts}
-                            {computedPartProgress !== undefined && isActive ? ` (${computedPartProgress.toFixed(1)}%)` : ''}
+                            {computedPartProgress !== undefined && isActivelyTransferring
+                              ? ` (${computedPartProgress.toFixed(1)}%)`
+                              : ''}
                           </span>
                         </div>
                         <div className="grid grid-cols-4 gap-1">
                           {Array.from({ length: task.totalParts }).map((_, idx) => {
                             const partNum = idx + 1;
-                            const isCurrent = partNum === task.currentPart && isActive;
+                            const isCurrent = partNum === task.currentPart && isActivelyTransferring;
                             const isDonePart = partNum < task.currentPart || isDone;
 
                             return (

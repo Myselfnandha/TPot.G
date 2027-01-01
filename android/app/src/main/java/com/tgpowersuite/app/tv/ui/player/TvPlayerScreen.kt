@@ -415,7 +415,9 @@ fun TvPlayerScreen(
     val resumeSelectedAudio = remember(stableMediaIdentity) { mutableStateOf(resumePlan.audioTrack) }
     val resumeSelectedSubtitle = remember(stableMediaIdentity) { mutableStateOf(resumePlan.subtitleTrack) }
     val resumeSubtitlesEnabled = remember(stableMediaIdentity) { mutableStateOf(resumePlan.subtitlesEnabled) }
-    val decoderMode = remember(request.streamUrl) { credentialStore.tvDecoderMode }
+    var decoderMode by remember(request.streamUrl) { mutableStateOf(credentialStore.tvDecoderMode) }
+    val attemptedSwFallbackSignatures = remember(request.streamUrl) { mutableSetOf<String>() }
+    var pendingFallbackResumePosMs by remember(request.streamUrl) { mutableLongStateOf(-1L) }
     val initialSubSizeSp = remember(request.streamUrl) { credentialStore.tvSubtitleSizeSp }
     var subtitleStyle by remember(request.streamUrl, initialSubSizeSp) {
         mutableStateOf(SubtitleStylePrefs.loadFrom(tvPrefs, defaultSizeSp = initialSubSizeSp))
@@ -529,7 +531,17 @@ fun TvPlayerScreen(
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
 
-        val mediaItem = buildMediaItem(request.streamUrl, request.mimeType)
+        val resumeTargetMs = if (pendingFallbackResumePosMs >= 0L) {
+            pendingFallbackResumePosMs
+        } else {
+            initialResumePositionMs
+        }
+        val effectiveStreamUrl = if (pendingFallbackResumePosMs >= 0L) {
+            refreshLocalStreamUrlToken(request.streamUrl, request.chatId, request.messageId)
+        } else {
+            request.streamUrl
+        }
+        val mediaItem = buildMediaItem(effectiveStreamUrl, request.mimeType)
 
         ExoPlayer.Builder(context, renderersFactory)
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
@@ -564,8 +576,8 @@ fun TvPlayerScreen(
                     }
                 }.build()
                 setMediaItem(mediaItem)
-                if (initialResumePositionMs > 2_000L) {
-                    seekTo(initialResumePositionMs)
+                if (resumeTargetMs > 2_000L || (pendingFallbackResumePosMs > 0L && resumeTargetMs > 0L)) {
+                    seekTo(resumeTargetMs)
                 }
                 prepare()
                 playWhenReady = true
@@ -899,6 +911,17 @@ fun TvPlayerScreen(
                             put("decoder_mode", decoderMode.lowercase(Locale.ROOT))
                         },
                     )
+                    TelemetryClient.logError(
+                        context = context,
+                        component = "tv_player",
+                        level = "warn",
+                        errorCode = "decoder_fallback_recommended",
+                        message = "Decoder fallback recommended (mode=${decoderMode.lowercase(Locale.ROOT)})",
+                        meta = buildMap {
+                            decoderName?.let { put("decoder", it) }
+                            put("decoder_mode", decoderMode.lowercase(Locale.ROOT))
+                        },
+                    )
                 }
 
                 override fun onWaitForRecoveryBuffer(sessionId: String, generation: Long) {
@@ -916,6 +939,16 @@ fun TvPlayerScreen(
                         context = context,
                         event = "recovery_exhausted",
                         player = "media3",
+                        meta = buildMap {
+                            cause?.let { put("cause", it.name.lowercase(Locale.ROOT)) }
+                        },
+                    )
+                    TelemetryClient.logError(
+                        context = context,
+                        component = "tv_player",
+                        level = "error",
+                        errorCode = "recovery_exhausted",
+                        message = "TV playback recovery exhausted${cause?.let { " (cause=${it.name.lowercase(Locale.ROOT)})" } ?: ""}",
                         meta = buildMap {
                             cause?.let { put("cause", it.name.lowercase(Locale.ROOT)) }
                         },
@@ -1107,12 +1140,95 @@ fun TvPlayerScreen(
             override fun onPlayerError(error: PlaybackException) {
                 isBuffering = false
                 val elapsedMs = (SystemClock.elapsedRealtime() - playbackStartElapsedMs).coerceAtLeast(0L)
+                val rendererFormat = (error as? ExoPlaybackException)?.rendererFormat
+                val selectedVideoFormat = tracksSnapshot.groups
+                    .firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }
+                    ?.let { group ->
+                        (0 until group.length)
+                            .firstOrNull { group.isTrackSelected(it) }
+                            ?.let { group.getTrackFormat(it) }
+                    }
+                val effectiveFormat = rendererFormat ?: selectedVideoFormat
+                val fallbackSignature = buildDecoderFallbackSignature(
+                    mimeType = effectiveFormat?.sampleMimeType ?: request.mimeType,
+                    codecs = effectiveFormat?.codecs,
+                    width = effectiveFormat?.width ?: 0,
+                    height = effectiveFormat?.height ?: 0,
+                )
+                if (
+                    shouldAutoFallbackToSoftware(
+                        errorCode = error.errorCode,
+                        currentDecoderMode = decoderMode,
+                        signature = fallbackSignature,
+                        attemptedSignatures = attemptedSwFallbackSignatures,
+                    )
+                ) {
+                    attemptedSwFallbackSignatures.add(fallbackSignature)
+                    val previousMode = decoderMode
+                    val fallbackPosMs = currentPosMs.coerceAtLeast(player.currentPosition.coerceAtLeast(0L))
+                    val fallbackMeta = buildSanitizedPlaybackMeta(
+                        tracks = tracksSnapshot,
+                        fallbackMime = effectiveFormat?.sampleMimeType ?: request.mimeType,
+                        error = error,
+                        decoderFallbackEnabled = true,
+                        decoderMode = CredentialStore.TV_DECODER_SW,
+                    ) + mapOf(
+                        "from_decoder_mode" to previousMode.lowercase(Locale.ROOT),
+                        "codec_signature" to fallbackSignature,
+                    )
+                    TelemetryClient.track(
+                        context = context,
+                        event = "decoder_auto_fallback",
+                        player = "media3",
+                        durationMs = elapsedMs,
+                        errorCode = error.errorCodeName,
+                        meta = fallbackMeta,
+                    )
+                    TelemetryClient.logError(
+                        context = context,
+                        component = "tv_player",
+                        level = "warn",
+                        errorCode = "decoder_auto_fallback",
+                        message = "Auto-falling back from ${previousMode.lowercase(Locale.ROOT)} to software decoder (${error.errorCodeName})",
+                        throwable = error,
+                        meta = fallbackMeta,
+                    )
+                    playbackError = null
+                    errorSuppressVlc = false
+                    isBuffering = true
+                    seekHoldFromHidden = false
+                    seekRepeatSeen = false
+                    val refreshedUrl = refreshLocalStreamUrlToken(activeStreamUrl, request.chatId, request.messageId)
+                    if (refreshedUrl != activeStreamUrl) {
+                        activeStreamUrl = refreshedUrl
+                    }
+                    pendingFallbackResumePosMs = fallbackPosMs
+                    currentPosMs = fallbackPosMs
+                    decoderMode = CredentialStore.TV_DECODER_SW
+                    hudInteractionTick++
+                    return
+                }
                 TelemetryClient.track(
                     context = context,
                     event = "player_error",
                     player = "media3",
                     durationMs = elapsedMs,
                     errorCode = error.errorCodeName,
+                    meta = buildSanitizedPlaybackMeta(
+                        tracks = tracksSnapshot,
+                        fallbackMime = request.mimeType,
+                        error = error,
+                        decoderFallbackEnabled = true,
+                        decoderMode = decoderMode,
+                    ),
+                )
+                TelemetryClient.logError(
+                    context = context,
+                    component = "tv_player",
+                    level = "error",
+                    errorCode = error.errorCodeName,
+                    message = "TV player error: ${error.errorCodeName}",
+                    throwable = error,
                     meta = buildSanitizedPlaybackMeta(
                         tracks = tracksSnapshot,
                         fallbackMime = request.mimeType,
@@ -3193,6 +3309,32 @@ private fun resolutionBucket(height: Int, rawErrorLower: String): String {
         "1280, 720" in rawErrorLower || "1280x720" in rawErrorLower || "720p" in rawErrorLower -> "720p"
         else -> "unknown"
     }
+}
+
+internal fun buildDecoderFallbackSignature(
+    mimeType: String?,
+    codecs: String?,
+    width: Int,
+    height: Int,
+): String {
+    val normMime = mimeType?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: "unknown"
+    val normCodecs = codecs?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: "unknown"
+    val safeW = width.coerceAtLeast(0)
+    val safeH = height.coerceAtLeast(0)
+    return "$normMime|$normCodecs|${safeW}x${safeH}"
+}
+
+internal fun shouldAutoFallbackToSoftware(
+    errorCode: Int,
+    currentDecoderMode: String,
+    signature: String,
+    attemptedSignatures: Set<String>,
+): Boolean {
+    val isDecoderError = errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
+        errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED
+    if (!isDecoderError) return false
+    if (currentDecoderMode.equals(CredentialStore.TV_DECODER_SW, ignoreCase = true)) return false
+    return signature !in attemptedSignatures
 }
 
 private fun buildSanitizedPlaybackMeta(

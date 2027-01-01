@@ -140,6 +140,9 @@ const loadPersistedUploadQueue = (): UploadTask[] => {
   }
 };
 
+const HANDOFF_GRACE_MS = 10_000;
+const STALE_SERVER_TASK_ERROR = 'Server task lost after restart — re-add file.';
+
 const mergeServerTaskIntoUploadQueue = (
   prevQueue: UploadTask[],
   serverTasks: any[],
@@ -149,17 +152,30 @@ const mergeServerTaskIntoUploadQueue = (
   const serverIds = new Set(
     serverTasks.map((st: any) => st?.task_id ?? st?.id).filter((id): id is string => Boolean(id))
   );
+  const now = Date.now();
 
   const taskMap = new Map<string, UploadTask>();
   prevQueue.forEach((t) => {
-    if (isAuthoritativeList && t.transferredToServer && ACTIVE_UPLOAD_STATUSES.has(t.status) && !serverIds.has(t.id)) {
+    const withinHandoffGrace =
+      typeof t.handoffAt === 'number' && t.handoffAt > 0 && now - t.handoffAt < HANDOFF_GRACE_MS;
+    const isReconcilableServerStatus =
+      ACTIVE_UPLOAD_STATUSES.has(t.status) || t.status === 'paused';
+    if (
+      isAuthoritativeList &&
+      t.transferredToServer &&
+      isReconcilableServerStatus &&
+      !withinHandoffGrace &&
+      !serverIds.has(t.id)
+    ) {
       taskMap.set(t.id, {
         ...t,
         status: 'failed',
         isTransferring: false,
         speed: 0,
         eta: 0,
-        error: t.error || 'Upload session expired or server restarted — remove or re-add file.',
+        partProgress: 0,
+        handoffAt: null,
+        error: t.error || STALE_SERVER_TASK_ERROR,
       });
     } else {
       taskMap.set(t.id, t);
@@ -190,6 +206,7 @@ const mergeServerTaskIntoUploadQueue = (
         statusReason: st.status_reason ?? st.reason ?? existing.statusReason,
         topicId: st.topic_id ?? existing.topicId ?? null,
         topicTitle: st.topic_title ?? existing.topicTitle ?? null,
+        handoffAt: null,
         transferredToServer: true,
         isTransferring: false,
       });
@@ -633,6 +650,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const progressFlushTimerRef = useRef<number | null>(null);
   const latestUploadQueueRef = useRef<UploadTask[]>(uploadQueue);
   const storageFlushTimerRef = useRef<number | null>(null);
+  const tasksReqSeqRef = useRef<number>(0);
+
+  const reconcileTasksWithServer = useCallback(async () => {
+    const reqSeq = ++tasksReqSeqRef.current;
+    try {
+      const serverTasks = await api.getTasks();
+      if (reqSeq !== tasksReqSeqRef.current || !Array.isArray(serverTasks)) return;
+      setUploadQueue((prev) => mergeServerTaskIntoUploadQueue(prev, serverTasks, true));
+    } catch (err) {
+      console.debug('Queue reconciliation skipped:', err);
+    }
+  }, []);
+  const reconcileTasksRef = useRef(reconcileTasksWithServer);
+  const authReadyRef = useRef(Boolean(authStatus?.authenticated || isLocalNoAuth));
+
+  useEffect(() => {
+    reconcileTasksRef.current = reconcileTasksWithServer;
+  }, [reconcileTasksWithServer]);
+
+  useEffect(() => {
+    authReadyRef.current = Boolean(authStatus?.authenticated || isLocalNoAuth);
+  }, [authStatus?.authenticated, isLocalNoAuth]);
 
   useEffect(() => {
     latestUploadQueueRef.current = uploadQueue;
@@ -655,8 +694,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
 
     const unsubQueue = socketService.onQueueSnapshot((tasks) => {
-      if (Array.isArray(tasks) && tasks.length > 0) {
-        setUploadQueue((prevQueue) => mergeServerTaskIntoUploadQueue(prevQueue, tasks));
+      if (Array.isArray(tasks)) {
+        tasksReqSeqRef.current += 1;
+        setUploadQueue((prevQueue) => mergeServerTaskIntoUploadQueue(prevQueue, tasks, true));
       }
     });
 
@@ -724,18 +764,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
 
     let consecutiveProbeFailures = 0;
+    let wasBackendOffline = false;
     const probeBackend = async () => {
       try {
         await api.getAuthStatus();
+        const recovered = wasBackendOffline || consecutiveProbeFailures > 0;
         consecutiveProbeFailures = 0;
+        wasBackendOffline = false;
         setIsBackendConnected(true);
+        if (recovered && authReadyRef.current) {
+          void reconcileTasksRef.current();
+        }
       } catch {
         consecutiveProbeFailures += 1;
         if (consecutiveProbeFailures >= 3) {
+          wasBackendOffline = true;
           setIsBackendConnected(false);
         }
       }
     };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && authReadyRef.current) {
+        void reconcileTasksRef.current();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     void probeBackend();
     const probeTimer = window.setInterval(probeBackend, 5000);
@@ -746,6 +800,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     return () => {
       clearTimeout(initTimer);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       if (progressFlushTimerRef.current !== null) {
         window.clearTimeout(progressFlushTimerRef.current);
         progressFlushTimerRef.current = null;
@@ -764,7 +819,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const persistUploadQueueNow = useCallback((queue: UploadTask[]) => {
     try {
-      const serializable = queue.map(({ file: _file, previewUrl: _previewUrl, isTransferring: _isTransferring, ...rest }) => rest);
+      const serializable = queue.map(
+        ({ file: _file, previewUrl: _previewUrl, isTransferring: _isTransferring, handoffAt: _handoffAt, ...rest }) => rest
+      );
       localStorage.setItem(UPLOAD_QUEUE_STORAGE_KEY, JSON.stringify(serializable));
     } catch (err) {
       console.debug('Storage write unavailable for upload queue:', err);
@@ -801,12 +858,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     if (!authStatus?.authenticated && !isLocalNoAuth) return;
     let cancelled = false;
+    const reqSeq = ++tasksReqSeqRef.current;
     void api
       .getTasks()
       .then((serverTasks) => {
-        if (!cancelled && Array.isArray(serverTasks)) {
-          setUploadQueue((prev) => mergeServerTaskIntoUploadQueue(prev, serverTasks, true));
-        }
+        if (cancelled || reqSeq !== tasksReqSeqRef.current || !Array.isArray(serverTasks)) return;
+        setUploadQueue((prev) => mergeServerTaskIntoUploadQueue(prev, serverTasks, true));
       })
       .catch((err) => {
         console.debug('Queue reconciliation skipped:', err);
@@ -824,17 +881,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     if ((!authStatus?.authenticated && !isLocalNoAuth) || !hasActiveServerUploads) return;
     const timer = setInterval(() => {
-      void api
-        .getTasks()
-        .then((serverTasks) => {
-          if (Array.isArray(serverTasks)) {
-            setUploadQueue((prev) => mergeServerTaskIntoUploadQueue(prev, serverTasks, true));
-          }
-        })
-        .catch(() => {});
+      void reconcileTasksWithServer();
     }, 2500);
     return () => clearInterval(timer);
-  }, [authStatus?.authenticated, isLocalNoAuth, hasActiveServerUploads]);
+  }, [authStatus?.authenticated, isLocalNoAuth, hasActiveServerUploads, reconcileTasksWithServer]);
 
   const { activeUploadsCount, failedUploadsCount } = useMemo(() => {
     let active = 0;

@@ -149,10 +149,21 @@ class UploadItem:
 
 
 class QueueManager:
-    def __init__(self, max_concurrent: int = 1):
+    def __init__(self, max_concurrent: Optional[int] = None):
         self.tasks: Dict[str, UploadItem] = {}
         self.queue: asyncio.Queue[UploadItem] = asyncio.Queue()
-        self.max_concurrent = max_concurrent
+        if max_concurrent is None:
+            resolved_concurrency = 2
+            try:
+                from app.services.app_settings_store import get_setting
+                saved_conc = get_setting("upload_max_concurrent", default=None)
+                if saved_conc is not None:
+                    resolved_concurrency = int(saved_conc)
+            except Exception as e:
+                logger.warning(f"Failed to load persisted upload concurrency: {e}")
+            self.max_concurrent = max(1, min(10, resolved_concurrency))
+        else:
+            self.max_concurrent = max(1, min(10, int(max_concurrent)))
         self._workers: List[asyncio.Task] = []
         self._scheduler_task: Optional[asyncio.Task] = None
         self._is_running = False
@@ -173,10 +184,24 @@ class QueueManager:
         self.progress_emitter: Optional[Callable[[UploadItem], Any]] = None
         self.db_logger: Optional[Callable[[UploadItem], Any]] = None
 
-    def set_max_concurrent(self, max_concurrent: int) -> int:
+    @staticmethod
+    def _reset_transient_progress(item: UploadItem) -> None:
+        item.part_progress = 0.0
+        item.part_uploaded_bytes = 0
+        item.part_total_bytes = 0
+        item.speed = 0.0
+        item.eta = 0.0
+
+    def set_max_concurrent(self, max_concurrent: int, persist: bool = True) -> int:
         """Dynamically updates max concurrent active uploads without disrupting completed tasks."""
         clamped = max(1, min(10, int(max_concurrent)))
         self.max_concurrent = clamped
+        if persist:
+            try:
+                from app.services.app_settings_store import set_setting
+                set_setting("upload_max_concurrent", clamped)
+            except Exception as e:
+                logger.warning(f"Failed to persist upload concurrency: {e}")
         if self._is_running:
             self._workers = [w for w in self._workers if not w.done()]
             while len(self._workers) < self.max_concurrent:
@@ -237,6 +262,7 @@ class QueueManager:
                             item.cooldown_until = None
                             item.cooldown_client_id = None
                             item.error_message = None
+                            self._reset_transient_progress(item)
                             item.pause_event.set()
                             in_worker = task_id in getattr(self, "_in_worker_ids", set())
                             if not in_worker and task_id not in self._queued_task_ids and task_id not in self._active_task_ids:
@@ -249,8 +275,6 @@ class QueueManager:
 
     async def add_task(self, item: UploadItem, scheduled_at: Optional[float] = None) -> str:
         """Adds a new upload item to the processing queue (or schedule)."""
-        if item.queue_index == 1 and self._next_queue_index > 1 and "{index}" not in (item.caption or ""):
-            pass
         self._next_queue_index += 1
         self.tasks[item.id] = item
         if scheduled_at and scheduled_at > time.time():
@@ -329,6 +353,7 @@ class QueueManager:
             in_queued = task_id in getattr(self, "_queued_task_ids", set())
             if not in_active and not in_worker and not in_queued:
                 item.status = UploadStatus.QUEUED
+                self._reset_transient_progress(item)
                 self._queued_task_ids.add(task_id)
                 await self.queue.put(item)
             else:
@@ -358,6 +383,8 @@ class QueueManager:
         if item and item.status in (UploadStatus.UPLOADING, UploadStatus.SPLITTING, UploadStatus.QUEUED, UploadStatus.SCHEDULED):
             item._pre_pause_status = item.status
             item.pause_event.clear()
+            item.speed = 0.0
+            item.eta = 0.0
             item.status = UploadStatus.PAUSED
             logger.info(f"Paused task: {task_id}")
             self._notify_update(item)
@@ -404,6 +431,7 @@ class QueueManager:
             item.error_message = None
             item.scheduled_at = None
             item.status = UploadStatus.QUEUED
+            self._reset_transient_progress(item)
             in_active = task_id in getattr(self, "_active_task_ids", set())
             in_worker = task_id in getattr(self, "_in_worker_ids", set())
             in_queued = task_id in getattr(self, "_queued_task_ids", set())
@@ -582,11 +610,20 @@ class QueueManager:
                     self._notify_update(item)
                     continue
 
+                waited_for_night = False
                 while self._is_running and self.night_mode.enabled and not self.night_mode.is_in_night_window():
                     if item.cancel_event.is_set():
                         break
-                    logger.info(f"Night Mode active: Task {item.id} waiting for night window ({self.night_mode.start_time} - {self.night_mode.end_time})...")
+                    wait_msg = f"Waiting for Night Mode window ({self.night_mode.start_time} - {self.night_mode.end_time})"
+                    if item.error_message != wait_msg:
+                        item.error_message = wait_msg
+                        self._notify_update(item)
+                    waited_for_night = True
+                    logger.info(f"Night Mode active: Task {item.id} {wait_msg}...")
                     await asyncio.sleep(15)
+                if waited_for_night and not item.cancel_event.is_set() and item.error_message and item.error_message.startswith("Waiting for Night Mode window"):
+                    item.error_message = None
+                    self._notify_update(item)
 
                 assigned_client = None
                 self._active_task_ids.add(item.id)
@@ -833,4 +870,4 @@ class QueueManager:
                     pass
 
 
-queue_manager = QueueManager(max_concurrent=2)
+queue_manager = QueueManager()

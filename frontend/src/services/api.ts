@@ -837,6 +837,10 @@ class ApiService {
     return this.request('/api/upload/batch/retry_failed', { method: 'POST' });
   }
 
+  async getConcurrency(): Promise<{ max_concurrent: number }> {
+    return this.request<{ max_concurrent: number }>('/api/settings/concurrency');
+  }
+
   async setConcurrency(maxConcurrent: number): Promise<any> {
     return this.request('/api/settings/concurrency', {
       method: 'POST',

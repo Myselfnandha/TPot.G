@@ -1119,6 +1119,26 @@ async def handle_proxy_download(
                 if stop_event.is_set():
                     break
                 if bytes_yielded == 0:
+                    if used_turbo_pool:
+                        diag_accounts_serving = turbo_accounts_serving
+                        diag_slots = None
+                        diag_excluded = None
+                    else:
+                        _get_status = getattr(stream_engine, "get_account_status", None)
+                        if callable(_get_status):
+                            _st = _get_status(norm_chat_id, message_id, tenant_id=tenant_id, request_id=req_id)
+                            diag_accounts_serving = _st.get("accounts_serving", 1)
+                            diag_slots = _st.get("active_account_slots")
+                            diag_excluded = _st.get("excluded_reasons")
+                        else:
+                            _get_serving = getattr(stream_engine, "get_accounts_serving", None)
+                            diag_accounts_serving = (
+                                _get_serving(norm_chat_id, message_id, tenant_id=tenant_id, request_id=req_id)
+                                if callable(_get_serving)
+                                else 1
+                            )
+                            diag_slots = None
+                            diag_excluded = None
                     playback_diagnostics.record(
                         norm_chat_id,
                         message_id,
@@ -1126,7 +1146,9 @@ async def handle_proxy_download(
                         t_admission_mono=t_admission,
                         source="telegram",
                         range_start=start,
-                        accounts_serving=turbo_accounts_serving,
+                        accounts_serving=max(1, int(diag_accounts_serving or 1)),
+                        active_account_slots=diag_slots,
+                        excluded_reasons=diag_excluded,
                     )
                 bytes_yielded += len(chunk)
                 yield chunk

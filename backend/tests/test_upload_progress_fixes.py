@@ -754,3 +754,208 @@ async def test_list_chat_topics_includes_closed_flag(monkeypatch):
     assert by_id[1]["closed"] is False
     assert by_id[2]["closed"] is True
     assert by_id[3]["closed"] is False
+
+
+def test_max_concurrent_persists_across_queue_manager_reinit(monkeypatch):
+    store = {}
+    monkeypatch.setattr("app.services.app_settings_store.get_setting", lambda k, default=None: store.get(k, default))
+    monkeypatch.setattr("app.services.app_settings_store.set_setting", lambda k, v: store.__setitem__(k, v))
+
+    # Default when unset
+    qm_default = QueueManager()
+    assert qm_default.max_concurrent == 2
+
+    # Persists and reloads across re-init
+    assert qm_default.set_max_concurrent(4) == 4
+    assert store["upload_max_concurrent"] == 4
+    qm_reloaded = QueueManager()
+    assert qm_reloaded.max_concurrent == 4
+
+    # Clamps bounds cleanly
+    assert qm_reloaded.set_max_concurrent(0) == 1
+    assert QueueManager().max_concurrent == 1
+    assert qm_reloaded.set_max_concurrent(99) == 10
+    assert QueueManager().max_concurrent == 10
+
+    # Explicit constructor override does not read persisted value
+    assert QueueManager(max_concurrent=2).max_concurrent == 2
+
+
+@pytest.mark.asyncio
+async def test_transient_part_progress_reset_on_pause_retry_and_requeue(tmp_path):
+    f = tmp_path / "reset.bin"
+    f.write_bytes(b"x" * 1024)
+    qm = QueueManager(max_concurrent=1)
+
+    item = UploadItem("rst-1", f, "reset.bin", "me", is_temp_file=False)
+    item.status = UploadStatus.UPLOADING
+    item.part_progress = 62.5
+    item.part_uploaded_bytes = 500
+    item.part_total_bytes = 800
+    item.speed = 1234.0
+    item.eta = 12.0
+    item.uploaded_bytes = 500
+    item.completed_part_indices.add(1)
+    qm.tasks[item.id] = item
+
+    # Pause clears live speed/eta
+    assert qm.pause_task(item.id) is True
+    assert item.status == UploadStatus.PAUSED
+    assert item.speed == 0.0
+    assert item.eta == 0.0
+
+    # Retry from FAILED clears part progress while preserving confirmed parts
+    item.status = UploadStatus.FAILED
+    item.part_progress = 50.0
+    item.part_uploaded_bytes = 400
+    item.part_total_bytes = 800
+    item.speed = 999.0
+    item.eta = 8.0
+    assert qm.retry_task(item.id) is True
+    assert item.status == UploadStatus.QUEUED
+    assert item.part_progress == 0.0
+    assert item.part_uploaded_bytes == 0
+    assert item.part_total_bytes == 0
+    assert item.speed == 0.0
+    assert item.eta == 0.0
+    assert item.completed_part_indices == {1}
+    assert item.uploaded_bytes == 500
+
+    # Scheduler reactivation from SCHEDULED clears part progress too
+    item.status = UploadStatus.SCHEDULED
+    item.scheduled_at = 0.001
+    item.part_progress = 44.0
+    item.part_uploaded_bytes = 300
+    item.part_total_bytes = 700
+    item.speed = 500.0
+    item.eta = 5.0
+    qm._is_running = True
+    qm._queued_task_ids.discard(item.id)
+    sched_task = asyncio.create_task(qm._scheduler_loop())
+    try:
+        for _ in range(30):
+            if item.status == UploadStatus.QUEUED:
+                break
+            await asyncio.sleep(0.05)
+    finally:
+        qm._is_running = False
+        sched_task.cancel()
+        await asyncio.gather(sched_task, return_exceptions=True)
+
+    assert item.status == UploadStatus.QUEUED
+    assert item.part_progress == 0.0
+    assert item.part_uploaded_bytes == 0
+    assert item.part_total_bytes == 0
+    assert item.speed == 0.0
+    assert item.eta == 0.0
+
+
+def test_batch_controls_broadcast_snapshot_and_chunk_status_reason(authorized_upload_client, tmp_path, monkeypatch):
+    from app.routes.upload import queue_manager as global_qm
+
+    snapshots = []
+    emitted = []
+
+    async def _fake_snapshot(user_id=None):
+        snapshots.append(user_id)
+
+    async def _fake_emit(event, payload, **kwargs):
+        emitted.append((event, payload))
+
+    monkeypatch.setattr("app.socket_handlers.broadcast_queue_snapshot", _fake_snapshot)
+    monkeypatch.setattr("app.socket_handlers.sio.emit", _fake_emit)
+    monkeypatch.setattr("app.routes.upload.TEMP_UPLOAD_DIR", tmp_path)
+    monkeypatch.setattr("app.services.app_settings_store.set_setting", lambda k, v: None)
+
+    prev_conc = global_qm.max_concurrent
+    f = tmp_path / "batch.bin"
+    f.write_bytes(b"data")
+    t = UploadItem("batch-1", f, "batch.bin", "me", is_temp_file=False)
+    global_qm.tasks["batch-1"] = t
+    try:
+        assert authorized_upload_client.post("/api/upload/batch/pause").status_code == 200
+        assert authorized_upload_client.post("/api/upload/batch/resume").status_code == 200
+        assert authorized_upload_client.post("/api/upload/batch/cancel").status_code == 200
+        assert len(snapshots) == 3
+
+        status_res = authorized_upload_client.get(
+            "/api/upload/chunk/status",
+            params={"upload_id": "missing-id", "filename": "gone.mkv"},
+        )
+        assert status_res.status_code == 200
+        assert status_res.json()["exists"] is False
+        assert status_res.json()["reason"] == "not_found"
+
+        # Verify set_concurrency broadcasts settings:concurrency
+        from app.main import app
+        from app.auth import verify_admin_auth
+        app.dependency_overrides[verify_admin_auth] = lambda: True
+        try:
+            conc_res = authorized_upload_client.post("/api/settings/concurrency", json={"max_concurrent": 3})
+            assert conc_res.status_code == 200
+            assert conc_res.json()["max_concurrent"] == 3
+            assert ("settings:concurrency", {"max_concurrent": 3}) in emitted
+        finally:
+            app.dependency_overrides.pop(verify_admin_auth, None)
+    finally:
+        global_qm.tasks.pop("batch-1", None)
+        global_qm.set_max_concurrent(prev_conc, persist=False)
+
+
+def test_cleanup_stale_temp_files_subdirs_protection_and_update_dirs(tmp_path, monkeypatch):
+    import os
+    import time
+    import app.main as main_mod
+    from app.routes.upload import queue_manager as global_qm
+
+    monkeypatch.setattr(main_mod, "TEMP_UPLOAD_DIR", tmp_path)
+    now = time.time()
+    old_ts = now - 90000   # 25h old
+    mid_ts = now - 10800   # 3h old (must survive under 24h TTL)
+    new_ts = now - 3600    # 1h old
+
+    stale_top = tmp_path / "orphan_old.bin"
+    stale_top.write_bytes(b"old")
+    os.utime(stale_top, (old_ts, old_ts))
+
+    recent_top = tmp_path / "paused_3h.bin"
+    recent_top.write_bytes(b"keep")
+    os.utime(recent_top, (mid_ts, mid_ts))
+
+    tenant_dir = tmp_path / "u_tenant1"
+    tenant_dir.mkdir()
+    stale_tenant = tenant_dir / "dead_chunk.bin"
+    stale_tenant.write_bytes(b"dead")
+    os.utime(stale_tenant, (old_ts, old_ts))
+
+    active_file = tenant_dir / "task-keep_video.mkv"
+    active_file.write_bytes(b"active")
+    os.utime(active_file, (old_ts, old_ts))
+    active_meta = tenant_dir / "task-keep_video.mkv.chunks.json"
+    active_meta.write_text('{"chunks":{"0":6}}', encoding="utf-8")
+    os.utime(active_meta, (old_ts, old_ts))
+
+    old_upd_dir = tmp_path / "tpotg_update_dead"
+    old_upd_dir.mkdir()
+    (old_upd_dir / "pkg.tar.gz").write_bytes(b"pkg")
+    os.utime(old_upd_dir, (old_ts, old_ts))
+
+    new_upd_dir = tmp_path / "tpotg_update_live"
+    new_upd_dir.mkdir()
+    (new_upd_dir / "pkg.tar.gz").write_bytes(b"pkg")
+    os.utime(new_upd_dir, (new_ts, new_ts))
+
+    item = UploadItem("task-keep", active_file, "video.mkv", "me", is_temp_file=True)
+    item.status = UploadStatus.PAUSED
+    global_qm.tasks["task-keep"] = item
+    try:
+        main_mod.cleanup_stale_temp_files()
+        assert not stale_top.exists()
+        assert recent_top.exists()
+        assert not stale_tenant.exists()
+        assert active_file.exists()
+        assert active_meta.exists()
+        assert not old_upd_dir.exists()
+        assert new_upd_dir.exists()
+    finally:
+        global_qm.tasks.pop("task-keep", None)

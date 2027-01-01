@@ -336,3 +336,124 @@ async def test_file_reference_expired_resets_rust_budget_and_retries_with_fresh_
     assert seen_refs[0] == b"stale-ref"
     assert len(seen_refs) >= 2
     assert all(ref == b"fresh-ref" for ref in seen_refs[1:])
+
+
+@pytest.mark.asyncio
+async def test_stream_engine_rotates_immediately_on_none_and_tracks_accounts_serving():
+    engine = StreamEngine()
+
+    c1 = SimpleNamespace(session=SimpleNamespace(dc_id=2), _turbo_slot=1)
+    c2 = SimpleNamespace(session=SimpleNamespace(dc_id=2), _turbo_slot=2)
+
+    msg = SimpleNamespace(media="fake")
+    loc = SimpleNamespace(id=777, access_hash=888, file_reference=b"ref-ok")
+    info = SimpleNamespace(location=loc, dc_id=2)
+
+    called_accounts = []
+
+    class _FakeRustBridge:
+        python_fallback_chunks = 0
+
+        async def wait_until_ready(self, timeout_s=5.0, cancel_event=None):
+            return True
+
+        async def is_healthy(self):
+            return True
+
+        def _is_account_circuit_open(self, tenant_id, account_idx):
+            return False
+
+        def is_account_dc_healthy(self, tenant_id, account_idx, dc_id):
+            return True
+
+        def is_dc_authed(self, tenant_id, account_idx, dc_id):
+            return True
+
+        async def stream_chunk(self, *, account_idx=None, limit=0, **kwargs):
+            called_accounts.append(account_idx)
+            if account_idx == 0:
+                return None  # simulate timeout/failure on account 0
+            return b"B" * limit
+
+        def get_telemetry(self):
+            return {"chunks_served": len(called_accounts), "bytes_delivered_mb": 0.5, "python_fallback_chunks": 0, "avg_latency_ms": 100.0}
+
+    fake_rb = _FakeRustBridge()
+    req_id = "req_rotate_test"
+
+    with (
+        patch("app.telegram_client.TelegramClientManager.get_relay_channel_id", return_value=None),
+        patch("app.telegram_client.TelegramClientManager.get_active_streaming_clients", new=AsyncMock(return_value=[c1, c2])),
+        patch("app.services.stream_engine.utils._get_file_info", return_value=info),
+        patch("app.services.stream_engine.stream_buffer.get_slice", return_value=None),
+        patch("app.services.stream_engine.stream_buffer.push"),
+        patch("app.services.stream_engine.stream_buffer.is_chunk_retained", return_value=False),
+        patch("app.services.stream_engine.stream_cache_service.get_slice", return_value=None),
+        patch("app.services.stream_engine.stream_cache_service.put_slice_async"),
+        patch("app.services.stream_engine.rate_governor.is_client_cooling_down", return_value=False),
+        patch("app.services.stream_engine.rate_governor.acquire_chunk_slot", new=AsyncMock()),
+        patch("app.services.rust_bridge.rust_bridge", fake_rb),
+    ):
+        chunks = []
+        async for ch in engine.stream_media(
+            client=c1,
+            chat_id=12345,
+            message_id=42,
+            start=0,
+            length=512 * 1024,
+            file_size=512 * 1024,
+            is_media_player=True,
+            clean_name="rotate_test.mkv",
+            message=msg,
+            get_fresh_message_fn=AsyncMock(return_value=msg),
+            request_id=req_id,
+        ):
+            chunks.append(ch)
+            # Active account count reflects both synchronized accounts
+            assert engine.get_accounts_serving(12345, 42, request_id=req_id) >= 1
+
+    assert len(b"".join(chunks)) == 512 * 1024
+    # Must rotate immediately from account 0 to account 1 without retrying account 0 first
+    assert called_accounts[:2] == [0, 1]
+    assert engine.get_accounts_serving(12345, 42) == 2
+
+
+def test_playback_diagnostics_exposes_active_slots_and_excluded_reasons():
+    from app.services.playback_diagnostics import PlaybackDiagnosticsRecorder
+
+    pd = PlaybackDiagnosticsRecorder()
+    pd.record(
+        12345,
+        99,
+        "first_response_byte",
+        accounts_serving=1,
+        active_account_slots=[0],
+        excluded_reasons={"1": "chat_inaccessible", "2": "dc_auth_backoff"},
+    )
+    summary = pd.get_last_playback_summary()
+    assert summary is not None
+    assert summary["accounts_serving"] == 1
+    assert summary["active_account_slots"] == [0]
+    assert summary["excluded_reasons"] == {"1": "chat_inaccessible", "2": "dc_auth_backoff"}
+
+
+@pytest.mark.asyncio
+async def test_on_network_restored_bumps_generation_and_cancels_pre_drop_tasks():
+    engine = StreamEngine()
+    gen_before = engine.network_generation
+
+    async def _hang():
+        await asyncio.sleep(60)
+
+    import time as _time
+    stale_task = asyncio.create_task(_hang())
+    stale_task._created_at = _time.monotonic()  # brand new (< 10s), still must cancel on gen bump
+    stale_task._network_generation = gen_before
+    engine._active_stream_wire_tasks[("12345", 77)] = {stale_task}
+
+    await engine.on_network_restored()
+    await asyncio.sleep(0)
+
+    assert engine.network_generation == gen_before + 1
+    assert stale_task.cancelled()
+

@@ -156,6 +156,8 @@ object TelemetryClient {
         val appContext = context.applicationContext
         if (!isEnabled(appContext)) return
 
+        logInfo("event", trimmedEvent)
+
         scope.launch {
             runCatching {
                 val installId = getOrCreateInstallId(appContext)
@@ -168,6 +170,10 @@ object TelemetryClient {
                     meta = meta,
                 )
                 postJson(TELEMETRY_ENDPOINT, payload.toString())
+            }.onFailure { err ->
+                runCatching {
+                    android.util.Log.w("TelemetryClient", "event upload failed ($trimmedEvent): ${err.message}")
+                }
             }
         }
     }
@@ -516,7 +522,12 @@ object TelemetryClient {
             }
 
             // touch responseCode to flush the request even though we ignore the body
-            connection.responseCode
+            val code = connection.responseCode
+            if (code !in 200..299) {
+                runCatching {
+                    android.util.Log.w("TelemetryClient", "POST $endpoint returned HTTP $code")
+                }
+            }
         } finally {
             connection?.disconnect()
         }

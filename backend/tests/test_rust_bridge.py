@@ -390,3 +390,71 @@ async def test_rust_bridge_limit_invalid_does_not_trip_dc_circuit():
         assert bridge._is_dc_circuit_open(None, 0, 1) is False
 
 
+@pytest.mark.asyncio
+async def test_ensure_dc_authed_auth_bytes_invalid_trips_dc_cooldown():
+    bridge = RustBridge()
+    mock_resp = MagicMock()
+    mock_resp.status_code = 502
+    mock_resp.text = "ImportAuthorization error: AUTH_BYTES_INVALID"
+
+    with patch.object(bridge._get_client(), "post", new=AsyncMock(return_value=mock_resp)) as mock_post:
+        assert bridge.is_account_dc_healthy(None, 1, 2) is True
+        ok = await bridge.ensure_dc_authed(dc_id=2, account_idx=1, tenant_id=None, timeout=5.0)
+        assert ok is False
+        assert mock_post.call_count == 1
+        assert bridge.is_account_dc_healthy(None, 1, 2) is False
+        # Healthy sibling account & sibling DC stay healthy
+        assert bridge.is_account_dc_healthy(None, 0, 2) is True
+        assert bridge.is_account_dc_healthy(None, 1, 4) is True
+
+        # Subsequent call during cooldown skips HTTP round-trip
+        ok2 = await bridge.ensure_dc_authed(dc_id=2, account_idx=1, tenant_id=None, timeout=5.0)
+        assert ok2 is False
+        assert mock_post.call_count == 1
+
+
+def test_default_prewarm_dcs_includes_2_and_4(monkeypatch):
+    monkeypatch.delenv("TPOTG_PREWARM_DCS", raising=False)
+    bridge = RustBridge()
+    dcs = bridge._get_prewarm_dcs()
+    assert 2 in dcs
+    assert 4 in dcs
+
+
+def test_prewarm_healthy_accounts_skips_flood_wait_accounts(monkeypatch):
+    monkeypatch.delenv("TG_TEST_MODE", raising=False)
+    bridge = RustBridge()
+    bridge._trip_account_circuit(None, 1, 30.0)
+    calls = []
+
+    def _fake_schedule(account_idx=0, tenant_id=None, dcs=None):
+        calls.append((account_idx, dcs))
+
+    with patch.object(bridge, "_schedule_dc_prewarm", side_effect=_fake_schedule):
+        scheduled = bridge.prewarm_healthy_accounts(account_indices=(0, 1, 2), dcs=(2, 4))
+
+    assert scheduled == [0, 2]
+    assert calls == [(0, (2, 4)), (2, (2, 4))]
+
+
+@pytest.mark.asyncio
+async def test_network_monitor_carrier_down_log_debounced():
+    from app.services.network_monitor import NetworkMonitor
+
+    nm = NetworkMonitor()
+    with (
+        patch("app.services.network_monitor.queue_manager.pause_all_tasks"),
+        patch("app.services.network_monitor.sender_pool.disconnect_all", new=AsyncMock()),
+        patch("app.services.connection_recovery.connection_recovery_manager.notify_network_changed", new=AsyncMock()),
+        patch("app.services.rust_bridge.rust_bridge.invalidate_dc_auth"),
+        patch("app.services.rust_bridge.rust_bridge.trip_circuit"),
+        patch("app.socket_handlers.sio.emit", new=AsyncMock()),
+        patch("app.services.network_monitor.logger.warning") as mock_warn,
+    ):
+        await nm._handle_state_transition(False)
+        await nm._handle_state_transition(False)
+
+    assert mock_warn.call_count == 1
+
+
+

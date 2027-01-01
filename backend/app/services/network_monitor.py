@@ -41,6 +41,8 @@ class NetworkMonitor:
         self._last_checked_at: Optional[float] = None
         self._last_reason: str = "init"
         self._recovery_lock: Optional[asyncio.Lock] = None
+        self._last_carrier_down_log_mono: float = 0.0
+        self._carrier_down_log_debounce_s: float = 5.0
 
     def _get_recovery_lock(self) -> asyncio.Lock:
         if self._recovery_lock is None:
@@ -281,7 +283,14 @@ class NetworkMonitor:
             from app.services.rust_bridge import rust_bridge
             from app.task_utils import spawn_background_task
             rust_bridge.on_network_reconnected()
-            spawn_background_task(rust_bridge.ensure_sessions_registered(), name="netmon_rust_reg", task_logger=logger)
+
+            async def _reg_and_prewarm():
+                await rust_bridge.ensure_sessions_registered()
+                prewarm_fn = getattr(rust_bridge, "prewarm_healthy_accounts", None)
+                if callable(prewarm_fn):
+                    prewarm_fn(dcs=(2, 4))
+
+            spawn_background_task(_reg_and_prewarm(), name="netmon_rust_reg", task_logger=logger)
         except Exception:
             pass
 
@@ -324,10 +333,14 @@ class NetworkMonitor:
         from app.socket_handlers import sio
 
         if not new_online:
-            logger.warning(
-                "NetworkMonitor: Network interface disconnected / carrier down. "
-                "Freezing in-flight transfers and purging stale MTProto sockets."
-            )
+            if (now_mono - self._last_carrier_down_log_mono) >= self._carrier_down_log_debounce_s:
+                self._last_carrier_down_log_mono = now_mono
+                logger.warning(
+                    "NetworkMonitor: Network interface disconnected / carrier down. "
+                    "Freezing in-flight transfers and purging stale MTProto sockets."
+                )
+            else:
+                logger.debug("NetworkMonitor: Debounced duplicate carrier-down purge log.")
             queue_manager.pause_all_tasks()
             try:
                 await sender_pool.disconnect_all()

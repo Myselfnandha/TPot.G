@@ -218,14 +218,26 @@ impl AntiBanPacer {
             .await;
     }
 
-    pub async fn is_account_cooling_scoped(&self, tenant_id: &str, account_idx: usize) -> bool {
+    pub async fn cooldown_remaining_secs_scoped(
+        &self,
+        tenant_id: &str,
+        account_idx: usize,
+    ) -> Option<u64> {
         let map = self.account_cooldowns.read().await;
         let key = (tenant_id.to_string(), account_idx);
-        if let Some(&until) = map.get(&key) {
-            Instant::now() < until
+        let until = *map.get(&key)?;
+        let now = Instant::now();
+        if now < until {
+            Some(until.duration_since(now).as_secs().max(1))
         } else {
-            false
+            None
         }
+    }
+
+    pub async fn is_account_cooling_scoped(&self, tenant_id: &str, account_idx: usize) -> bool {
+        self.cooldown_remaining_secs_scoped(tenant_id, account_idx)
+            .await
+            .is_some()
     }
 
     #[allow(dead_code)]

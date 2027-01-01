@@ -544,6 +544,7 @@ pub struct StreamEngine {
     prefetch_target: std::sync::Mutex<Option<(i64, i32, i64)>>,
     slot_rr: AtomicUsize,
     dc_rtt: std::sync::Mutex<HashMap<i32, DcRttState>>,
+    slot_dc_rtt: std::sync::Mutex<HashMap<(usize, i32), DcRttState>>,
     pub adaptive_scheduler: Arc<AdaptiveScheduler>,
 }
 
@@ -609,6 +610,50 @@ const BULK_MAX_COOLDOWN_SLEEP: std::time::Duration = std::time::Duration::from_s
 const EXPRESS_PAGE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(18);
 const BULK_PAGE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(28);
 const MTPROTO_RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+const PER_SLOT_DC_AUTH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(6);
+const MULTI_ACCOUNT_EXPRESS_ATTEMPT_CAP: std::time::Duration = std::time::Duration::from_secs(8);
+const AUTH_BYTES_INVALID_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(150);
+const AUTH_BYTES_INVALID_MAX_BACKOFF_SECS: u64 = 10;
+
+fn compute_dc_auth_failure_backoff(err: &str, prev_failures: u32) -> std::time::Duration {
+    if let Some(fw_secs) = extract_flood_wait_secs(err) {
+        std::time::Duration::from_secs(fw_secs.max(1))
+    } else {
+        let next_f = prev_failures.saturating_add(1);
+        let max_secs = if err.contains("AUTH_BYTES_INVALID") {
+            AUTH_BYTES_INVALID_MAX_BACKOFF_SECS
+        } else {
+            30
+        };
+        let secs = (1u64 << next_f.saturating_sub(1).min(5)).min(max_secs);
+        std::time::Duration::from_secs(secs)
+    }
+}
+
+fn compute_express_hedge_delay(slot_rtt: Option<DcRttState>) -> std::time::Duration {
+    const MIN_MS: f64 = 1_200.0;
+    const MAX_MS: f64 = 5_000.0;
+    const MULT: f64 = 1.8;
+    let ms = match slot_rtt {
+        Some(s) if s.completed >= 2 && s.ewma_rtt_ms > 0.0 => {
+            (s.ewma_rtt_ms * MULT).clamp(MIN_MS, MAX_MS)
+        }
+        _ => MIN_MS,
+    };
+    std::time::Duration::from_millis(ms.round() as u64)
+}
+
+fn cap_express_attempt_timeout(
+    per_rpc_timeout: std::time::Duration,
+    is_express: bool,
+    candidate_count: usize,
+) -> std::time::Duration {
+    if is_express && candidate_count > 1 {
+        per_rpc_timeout.min(MULTI_ACCOUNT_EXPRESS_ATTEMPT_CAP)
+    } else {
+        per_rpc_timeout
+    }
+}
 
 async fn wait_for_prefetch_gen_change(rx: &mut watch::Receiver<u64>, expected_gen: u64) {
     while *rx.borrow_and_update() == expected_gen {
@@ -862,6 +907,7 @@ impl StreamEngine {
             prefetch_target: std::sync::Mutex::new(None),
             slot_rr: AtomicUsize::new(0),
             dc_rtt: std::sync::Mutex::new(HashMap::new()),
+            slot_dc_rtt: std::sync::Mutex::new(HashMap::new()),
             adaptive_scheduler: Arc::new(AdaptiveScheduler::new(
                 AdaptiveSchedulerConfig::baseline(max_bulk_connections, per_account_limit),
             )),
@@ -885,14 +931,40 @@ impl StreamEngine {
         self.adaptive_scheduler.snapshot(in_flight)
     }
 
-    fn adaptive_bulk_rpc_timeout(&self, dc_id: i32) -> std::time::Duration {
-        let state = self.dc_rtt.lock().ok().and_then(|m| m.get(&dc_id).copied());
+    fn adaptive_bulk_rpc_timeout_for_slot(&self, slot: usize, dc_id: i32) -> std::time::Duration {
+        let state = self
+            .slot_dc_rtt
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&(slot, dc_id)).copied())
+            .filter(|s| s.completed >= 2)
+            .or_else(|| self.dc_rtt.lock().ok().and_then(|m| m.get(&dc_id).copied()));
         std::time::Duration::from_secs(compute_adaptive_bulk_timeout_secs(state))
     }
 
-    fn adaptive_express_rpc_timeout(&self, dc_id: i32) -> std::time::Duration {
-        let state = self.dc_rtt.lock().ok().and_then(|m| m.get(&dc_id).copied());
+    fn adaptive_express_rpc_timeout_for_slot(&self, slot: usize, dc_id: i32) -> std::time::Duration {
+        let state = self
+            .slot_dc_rtt
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&(slot, dc_id)).copied())
+            .filter(|s| s.completed >= 2)
+            .or_else(|| self.dc_rtt.lock().ok().and_then(|m| m.get(&dc_id).copied()));
         std::time::Duration::from_secs(compute_adaptive_express_timeout_secs(state))
+    }
+
+    fn slot_dc_rtt_state(&self, slot: usize, dc_id: i32) -> Option<DcRttState> {
+        self.slot_dc_rtt
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&(slot, dc_id)).copied())
+    }
+
+    fn record_slot_dc_rtt(&self, slot: usize, dc_id: i32, elapsed_ms: u64) {
+        if let Ok(mut map) = self.slot_dc_rtt.lock() {
+            map.entry((slot, dc_id)).or_default().record_rtt(elapsed_ms);
+        }
+        self.record_dc_rtt(dc_id, elapsed_ms);
     }
 
     fn record_dc_rtt(&self, dc_id: i32, elapsed_ms: u64) {
@@ -1055,6 +1127,70 @@ impl StreamEngine {
         self.authed_dc_gen(slot, dc_id).await.is_some()
     }
 
+    pub async fn is_dc_auth_in_backoff(&self, slot: usize, dc_id: i32) -> bool {
+        let map = self.dc_auth_states.read().await;
+        matches!(
+            map.get(&(slot, dc_id)),
+            Some(DcAuthState::Failed { backoff_until, .. })
+                if std::time::Instant::now() < *backoff_until
+        )
+    }
+
+    async fn order_candidate_slots(
+        &self,
+        candidates: Vec<usize>,
+        dc_id: i32,
+        rr_idx: usize,
+    ) -> Vec<usize> {
+        let mut healthy = Vec::with_capacity(candidates.len());
+        let mut auth_backoff = Vec::new();
+        let mut cooling = Vec::new();
+        for i in 0..candidates.len() {
+            let s = candidates[(rr_idx + i) % candidates.len()];
+            let is_cooling = self.pacer.is_cooling(s).await;
+            let in_auth_backoff = self.is_dc_auth_in_backoff(s, dc_id).await;
+            if is_cooling {
+                cooling.push(s);
+            } else if in_auth_backoff {
+                auth_backoff.push(s);
+            } else {
+                healthy.push(s);
+            }
+        }
+        // Within healthy slots, only demote clearly degraded slots (>2.5x fastest seen & >2.5s)
+        // so normal accounts keep round-robin load balance while slow accounts stop going first.
+        if healthy.len() > 1 {
+            let min_seen_ewma = healthy
+                .iter()
+                .filter_map(|&s| {
+                    self.slot_dc_rtt_state(s, dc_id)
+                        .filter(|st| st.completed >= 2 && st.ewma_rtt_ms > 0.0)
+                        .map(|st| st.ewma_rtt_ms)
+                })
+                .fold(f64::INFINITY, f64::min);
+            if min_seen_ewma.is_finite() {
+                let slow_threshold = (min_seen_ewma * 2.5).max(2_500.0);
+                let mut fast = Vec::with_capacity(healthy.len());
+                let mut slow = Vec::new();
+                for s in healthy {
+                    let is_slow = self
+                        .slot_dc_rtt_state(s, dc_id)
+                        .is_some_and(|st| st.completed >= 2 && st.ewma_rtt_ms > slow_threshold);
+                    if is_slow {
+                        slow.push(s);
+                    } else {
+                        fast.push(s);
+                    }
+                }
+                fast.extend(slow);
+                healthy = fast;
+            }
+        }
+        healthy.extend(auth_backoff);
+        healthy.extend(cooling);
+        healthy
+    }
+
     pub async fn cleanup_account_semaphores(&self, slot: Option<usize>) {
         let mut bulk = self.account_semaphores.write().await;
         let mut exp = self.express_semaphores.write().await;
@@ -1116,6 +1252,7 @@ impl StreamEngine {
 
     async fn copy_auth_to_dc_inner(
         client: &Client,
+        pool_handle: Option<&grammers_mtsender::SenderPoolHandle>,
         dc_id: i32,
         slot: usize,
         pacer: &AntiBanPacer,
@@ -1169,7 +1306,10 @@ impl StreamEngine {
                                 return Err(format!("FLOOD_WAIT_{secs}: {err_str}"));
                             }
                             if err_str.contains("AUTH_BYTES_INVALID") && attempt == 0 {
-                                tokio::time::sleep(std::time::Duration::from_millis(75)).await;
+                                if let Some(h) = pool_handle {
+                                    h.disconnect_from_dc(dc_id);
+                                }
+                                tokio::time::sleep(AUTH_BYTES_INVALID_RETRY_DELAY).await;
                                 continue;
                             }
                             return Err(format!("ImportAuthorization error: {err_str}"));
@@ -1189,13 +1329,26 @@ impl StreamEngine {
         dc_id: i32,
         home_dc: i32,
     ) -> Result<(), String> {
+        self.ensure_dc_authed_with_handle(client, None, slot, dc_id, home_dc)
+            .await
+    }
+
+    async fn ensure_dc_authed_with_handle(
+        &self,
+        client: &Client,
+        pool_handle: Option<&grammers_mtsender::SenderPoolHandle>,
+        slot: usize,
+        dc_id: i32,
+        home_dc: i32,
+    ) -> Result<(), String> {
         if dc_id == home_dc {
             return Ok(());
         }
         let c = client.clone();
+        let h = pool_handle.cloned();
         let pacer = Arc::clone(&self.pacer);
         self.ensure_dc_authed_with(slot, dc_id, move || async move {
-            Self::copy_auth_to_dc_inner(&c, dc_id, slot, &pacer).await
+            Self::copy_auth_to_dc_inner(&c, h.as_ref(), dc_id, slot, &pacer).await
         })
         .await
     }
@@ -1280,13 +1433,7 @@ impl StreamEngine {
                         st.insert(key, DcAuthState::Authed { gen });
                     }
                     Err(err) => {
-                        let backoff = if let Some(fw_secs) = extract_flood_wait_secs(err) {
-                            std::time::Duration::from_secs(fw_secs.max(1))
-                        } else {
-                            let next_f = prev_failures.saturating_add(1);
-                            let secs = (1u64 << next_f.saturating_sub(1).min(5)).min(30);
-                            std::time::Duration::from_secs(secs)
-                        };
+                        let backoff = compute_dc_auth_failure_backoff(err, prev_failures);
                         let next_failures = prev_failures.saturating_add(1);
                         let mut st = states_ref.write().await;
                         st.insert(
@@ -1531,8 +1678,14 @@ impl StreamEngine {
             let disk = Arc::clone(&self.disk_cache);
             let dc_id = meta.dc_id;
             let doc_id = meta.doc_id;
+            let pin_on_disk = is_head_or_tail_page(meta, page_offset);
             tokio::spawn(async move {
-                disk.put_chunk_async(dc_id, doc_id, page_offset, data).await;
+                if pin_on_disk {
+                    disk.put_chunk_pinned_async(dc_id, doc_id, page_offset, data)
+                        .await;
+                } else {
+                    disk.put_chunk_async(dc_id, doc_id, page_offset, data).await;
+                }
             });
         }
         result
@@ -1712,15 +1865,20 @@ impl StreamEngine {
 
             // Check RAM cache then disk cache for bytes covering `cur`.
             let mut page_slice: Option<Bytes> = self.ram_cache.get(&key);
-            if page_slice.is_none() {
-                if let Some(disk) = self
-                    .disk_cache
-                    .get_chunk_async(meta.dc_id, meta.doc_id, page_offset)
-                    .await
-                {
+            if page_slice.is_some() {
+                self.telemetry.record_ram_hit();
+            } else if let Some(disk) = self
+                .disk_cache
+                .get_chunk_async(meta.dc_id, meta.doc_id, page_offset)
+                .await
+            {
+                self.telemetry.record_disk_hit();
+                if is_head_or_tail_page(meta, page_offset) {
+                    self.ram_cache.insert_pinned(key, disk.clone());
+                } else {
                     self.ram_cache.insert(key, disk.clone());
-                    page_slice = Some(disk);
                 }
+                page_slice = Some(disk);
             }
 
             if let Some(full) = page_slice {
@@ -1802,18 +1960,9 @@ impl StreamEngine {
         }
 
         let rr_idx = self.slot_rr.fetch_add(1, Ordering::Relaxed);
-        let mut ordered = Vec::with_capacity(candidates.len());
-        for i in 0..candidates.len() {
-            let s = candidates[(rr_idx + i) % candidates.len()];
-            if !self.pacer.is_cooling(s).await {
-                ordered.push(s);
-            }
-        }
-        for s in candidates {
-            if !ordered.contains(&s) {
-                ordered.push(s);
-            }
-        }
+        let ordered = self
+            .order_candidate_slots(candidates, meta.dc_id, rr_idx)
+            .await;
 
         let mut current_meta = meta.clone();
         let mut last_err = String::from("No accounts succeeded");
@@ -1824,11 +1973,7 @@ impl StreamEngine {
             } else {
                 BULK_PAGE_DEADLINE
             };
-        let per_rpc_timeout = if is_express {
-            self.adaptive_express_rpc_timeout(current_meta.dc_id)
-        } else {
-            self.adaptive_bulk_rpc_timeout(current_meta.dc_id)
-        };
+        let mut hedge_used = false;
 
         for attempt in 0..total_attempts {
             let Some(rem) = page_deadline.checked_duration_since(tokio::time::Instant::now())
@@ -1969,9 +2114,16 @@ impl StreamEngine {
             else {
                 break;
             };
+            let auth_timeout = rem.min(PER_SLOT_DC_AUTH_TIMEOUT);
             match tokio::time::timeout(
-                rem,
-                self.ensure_dc_authed(&client, slot, current_meta.dc_id, home_dc),
+                auth_timeout,
+                self.ensure_dc_authed_with_handle(
+                    &client,
+                    Some(&pool_handle),
+                    slot,
+                    current_meta.dc_id,
+                    home_dc,
+                ),
             )
             .await
             {
@@ -1999,6 +2151,9 @@ impl StreamEngine {
                 }
                 Err(_) => {
                     last_err = format!("DC {} auth timed out on slot {slot}", current_meta.dc_id);
+                    if attempt + 1 < total_attempts {
+                        continue;
+                    }
                     break;
                 }
             }
@@ -2021,19 +2176,137 @@ impl StreamEngine {
                     stop_all_attempts = true;
                     break;
                 }
+                let base_rpc_timeout = if is_express {
+                    self.adaptive_express_rpc_timeout_for_slot(slot, current_meta.dc_id)
+                } else {
+                    self.adaptive_bulk_rpc_timeout_for_slot(slot, current_meta.dc_id)
+                };
+                let per_rpc_timeout =
+                    cap_express_attempt_timeout(base_rpc_timeout, is_express, ordered.len());
                 let rpc_timeout = per_rpc_timeout.min(rem);
                 let queue_wait_ms = queue_start.elapsed().as_millis() as u64;
                 let wire_start = std::time::Instant::now();
-                let res = tokio::time::timeout(
-                    rpc_timeout,
-                    client.invoke_in_dc(current_meta.dc_id, &req),
-                )
-                .await;
+
+                // Controlled express-lane hedging: if attempt 0 on a healthy slot takes longer
+                // than max(1.2s, slot_ewma_rtt * 1.8), race ONE backup healthy slot and cancel
+                // the slower loser on first success.
+                let hedge_delay =
+                    compute_express_hedge_delay(self.slot_dc_rtt_state(slot, current_meta.dc_id));
+                let hedge_candidate = if is_express
+                    && attempt == 0
+                    && !hedge_used
+                    && ordered.len() > 1
+                    && hedge_delay < rpc_timeout
+                    && rem > hedge_delay + std::time::Duration::from_millis(500)
+                {
+                    let mut found = None;
+                    for &cand in &ordered[1..] {
+                        if cand == slot
+                            || self.pacer.is_cooling(cand).await
+                            || self.is_dc_auth_in_backoff(cand, current_meta.dc_id).await
+                        {
+                            continue;
+                        }
+                        if let Some(entry) = pool.get_slot(cand).await {
+                            if entry.is_lane_alive(true, None) {
+                                found = Some((cand, entry));
+                                break;
+                            }
+                        }
+                    }
+                    found
+                } else {
+                    None
+                };
+
+                let res = if let Some((backup_slot, backup_entry)) = hedge_candidate {
+                    hedge_used = true;
+                    let (backup_client, backup_handle) = backup_entry.express_client_and_handle();
+                    let backup_home_dc = backup_entry
+                        .session
+                        .home_dc_id()
+                        .unwrap_or(current_meta.dc_id);
+                    let backup_dc_id = current_meta.dc_id;
+                    let backup_req = req.clone();
+                    let primary_fut = client.invoke_in_dc(current_meta.dc_id, &req);
+                    let hedge_fut = async {
+                        tokio::time::sleep(hedge_delay).await;
+                        let auth_rem =
+                            page_deadline.checked_duration_since(tokio::time::Instant::now())?;
+                        let auth_res = tokio::time::timeout(
+                            auth_rem.min(std::time::Duration::from_secs(3)),
+                            self.ensure_dc_authed_with_handle(
+                                &backup_client,
+                                Some(&backup_handle),
+                                backup_slot,
+                                backup_dc_id,
+                                backup_home_dc,
+                            ),
+                        )
+                        .await;
+                        if !matches!(auth_res, Ok(Ok(()))) {
+                            return None;
+                        }
+                        let invoke_rem =
+                            page_deadline.checked_duration_since(tokio::time::Instant::now())?;
+                        let invoke_res = tokio::time::timeout(
+                            invoke_rem.min(rpc_timeout),
+                            backup_client.invoke_in_dc(backup_dc_id, &backup_req),
+                        )
+                        .await;
+                        match invoke_res {
+                            Ok(Ok(tl::enums::upload::File::File(f))) => Some((backup_slot, f)),
+                            _ => None,
+                        }
+                    };
+                    let raced = tokio::time::timeout(rpc_timeout, async {
+                        tokio::pin!(primary_fut);
+                        tokio::pin!(hedge_fut);
+                        tokio::select! {
+                            p = &mut primary_fut => Err(p),
+                            h = &mut hedge_fut => {
+                                if let Some((win_slot, f)) = h {
+                                    Ok((win_slot, f))
+                                } else {
+                                    Err(primary_fut.await)
+                                }
+                            }
+                        }
+                    })
+                    .await;
+                    match raced {
+                        Ok(Ok((win_slot, f))) => {
+                            let lat_ms = wire_start.elapsed().as_millis() as u64;
+                            self.record_slot_dc_rtt(win_slot, current_meta.dc_id, lat_ms);
+                            self.telemetry.record_chunk_success_for_slot(
+                                Some(win_slot),
+                                current_meta.dc_id,
+                                f.bytes.len(),
+                                lat_ms,
+                                Some(queue_wait_ms),
+                            );
+                            self.pacer.report_success(win_slot, f.bytes.len()).await;
+                            if current_meta.dc_id != meta.dc_id {
+                                self.put_media_meta(current_meta.clone()).await;
+                            }
+                            return Ok(Bytes::from(f.bytes));
+                        }
+                        Ok(Err(p)) => Ok(p),
+                        Err(_) => Err(()),
+                    }
+                } else {
+                    tokio::time::timeout(
+                        rpc_timeout,
+                        client.invoke_in_dc(current_meta.dc_id, &req),
+                    )
+                    .await
+                    .map_err(|_| ())
+                };
 
                 match res {
                     Ok(Ok(tl::enums::upload::File::File(f))) => {
                         let lat_ms = wire_start.elapsed().as_millis() as u64;
-                        self.record_dc_rtt(current_meta.dc_id, lat_ms);
+                        self.record_slot_dc_rtt(slot, current_meta.dc_id, lat_ms);
                         self.telemetry.record_chunk_success_for_slot(
                             Some(slot),
                             current_meta.dc_id,
@@ -4028,5 +4301,159 @@ mod tests {
 
         // Zero orphaned in-flight entries remain.
         assert!(engine.in_flight.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_order_candidate_slots_deprioritizes_auth_backoff_and_cooling() {
+        let engine = test_engine(4, 4);
+        // Put slot 0 in DC 2 auth backoff and slot 1 in pacer flood cooldown.
+        let _ = engine
+            .ensure_dc_authed_with(0, 2, || async {
+                Err("ImportAuthorization error: AUTH_BYTES_INVALID".to_string())
+            })
+            .await;
+        assert!(engine.is_dc_auth_in_backoff(0, 2).await);
+        assert!(!engine.is_dc_auth_in_backoff(2, 2).await);
+        engine.pacer.report_flood_wait(1, 30).await;
+
+        let ordered = engine.order_candidate_slots(vec![0, 1, 2], 2, 0).await;
+        assert_eq!(ordered, vec![2, 0, 1]);
+    }
+
+    #[test]
+    fn test_auth_bytes_invalid_backoff_capped_at_10s() {
+        assert_eq!(AUTH_BYTES_INVALID_RETRY_DELAY, std::time::Duration::from_millis(150));
+        let err = "ImportAuthorization error: AUTH_BYTES_INVALID";
+        assert_eq!(compute_dc_auth_failure_backoff(err, 0).as_secs(), 1);
+        assert_eq!(compute_dc_auth_failure_backoff(err, 3).as_secs(), 8);
+        assert_eq!(compute_dc_auth_failure_backoff(err, 4).as_secs(), 10);
+        assert_eq!(compute_dc_auth_failure_backoff(err, 10).as_secs(), 10);
+        let other = "ImportAuthorization error: NETWORK_ERROR";
+        assert_eq!(compute_dc_auth_failure_backoff(other, 10).as_secs(), 30);
+    }
+
+    #[test]
+    fn test_multi_account_express_attempt_cap() {
+        let t12 = std::time::Duration::from_secs(12);
+        let t8 = std::time::Duration::from_secs(8);
+        let t6 = std::time::Duration::from_secs(6);
+        assert_eq!(cap_express_attempt_timeout(t12, true, 3), t8);
+        assert_eq!(cap_express_attempt_timeout(t12, true, 2), t8);
+        assert_eq!(cap_express_attempt_timeout(t6, true, 3), t6);
+        assert_eq!(cap_express_attempt_timeout(t12, true, 1), t12);
+        assert_eq!(cap_express_attempt_timeout(t12, false, 3), t12);
+    }
+
+    #[test]
+    fn test_compute_express_hedge_delay_bounds() {
+        assert_eq!(
+            compute_express_hedge_delay(None),
+            std::time::Duration::from_millis(1_200)
+        );
+        let mut fast = DcRttState::default();
+        fast.record_rtt(400);
+        fast.record_rtt(400);
+        assert_eq!(
+            compute_express_hedge_delay(Some(fast)),
+            std::time::Duration::from_millis(1_200)
+        );
+        let mut medium = DcRttState::default();
+        medium.record_rtt(1_500);
+        medium.record_rtt(1_500);
+        assert_eq!(
+            compute_express_hedge_delay(Some(medium)),
+            std::time::Duration::from_millis(2_700)
+        );
+        let mut slow = DcRttState::default();
+        slow.record_rtt(10_000);
+        slow.record_rtt(10_000);
+        assert_eq!(
+            compute_express_hedge_delay(Some(slow)),
+            std::time::Duration::from_millis(5_000)
+        );
+    }
+
+    #[tokio::test]
+    async fn test_slot_dc_rtt_isolation_and_slow_slot_demotion() {
+        let engine = test_engine(4, 4);
+        // Slot 0 is degraded (5000ms), slots 1 & 2 are healthy (500ms).
+        for _ in 0..3 {
+            engine.record_slot_dc_rtt(0, 2, 5_000);
+            engine.record_slot_dc_rtt(1, 2, 500);
+            engine.record_slot_dc_rtt(2, 2, 500);
+        }
+        // Per-slot timeout keeps healthy slot 1 at base 10s while slow slot 0 gets inflated timeout.
+        assert_eq!(
+            engine.adaptive_express_rpc_timeout_for_slot(1, 2),
+            std::time::Duration::from_secs(10)
+        );
+        assert_eq!(
+            engine.adaptive_express_rpc_timeout_for_slot(0, 2),
+            std::time::Duration::from_secs(15)
+        );
+        // Ordering starting at slow slot 0 demotes it behind healthy slots 1 & 2.
+        let ordered = engine.order_candidate_slots(vec![0, 1, 2], 2, 0).await;
+        assert_eq!(ordered, vec![1, 2, 0]);
+    }
+
+    #[tokio::test]
+    async fn test_disk_cache_hit_after_ram_eviction_and_pinned_head_tail() {
+        let dir = std::env::temp_dir().join(format!(
+            "tg_core_disk_hit_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let ram = Arc::new(RamRingCache::new(512 * 1024));
+        let disk = Arc::new(DiskLruCache::new(&dir, 1).expect("init disk"));
+        let pacer = Arc::new(AntiBanPacer::new(10.0, 20.0, 16.0));
+        let engine = Arc::new(StreamEngine::with_limits(ram, Arc::clone(&disk), pacer, 4, 4));
+
+        let meta = MediaStreamMeta {
+            chat_id: 1,
+            message_id: 1,
+            dc_id: 2,
+            doc_id: 42_042,
+            access_hash: 1,
+            file_reference: vec![],
+            size_bytes: 4 * CHUNK_PAGE_SIZE as u64,
+            mime_type: "video/x-matroska".to_string(),
+            filename: "movie.mkv".to_string(),
+            is_photo: false,
+            photo_thumb_size: String::new(),
+        };
+        let head_payload = Bytes::from(vec![0x11u8; 256 * 1024]);
+        let seq_a = Bytes::from(vec![0x22u8; 400 * 1024]);
+        let seq_b = Bytes::from(vec![0x33u8; 400 * 1024]);
+        let seq_c = Bytes::from(vec![0x44u8; 400 * 1024]);
+
+        // Pin head page on disk, then stream > 1 MB to force evictions.
+        disk.put_chunk_pinned_async(meta.dc_id, meta.doc_id, 0, head_payload.clone())
+            .await;
+        disk.put_chunk_async(meta.dc_id, meta.doc_id, CHUNK_PAGE_SIZE as i64, seq_a)
+            .await;
+        disk.put_chunk_async(meta.dc_id, meta.doc_id, 2 * CHUNK_PAGE_SIZE as i64, seq_b)
+            .await;
+        disk.put_chunk_async(meta.dc_id, meta.doc_id, 3 * CHUNK_PAGE_SIZE as i64, seq_c)
+            .await;
+
+        let stats = disk.stats();
+        assert!(stats.evictions > 0, "expected disk evictions to be tracked");
+        assert_eq!(stats.write_failures, 0);
+
+        // Clear RAM cache so fetch_page_with must serve head page from DiskLruCache.
+        engine.ram_cache.clear();
+        let served = engine
+            .fetch_page_with(&meta, 0, || async {
+                Err("network must not be called when page is pinned on disk".to_string())
+            })
+            .await
+            .expect("pinned head page must hit disk after RAM eviction");
+        assert_eq!(served, head_payload);
+        assert_eq!(engine.telemetry.snapshot().disk_cache_hits, 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

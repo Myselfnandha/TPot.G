@@ -283,18 +283,25 @@ async fn register_session_handler(
         }
     }
 
-    let (bulk_client, bulk_handle, bulk_abort, express_client, express_handle, express_abort) =
-        session::create_dual_lane_clients_with_runner_scoped(
-            &payload.session_string,
-            payload.api_id,
-            acc_idx,
-            &tenant_id,
-        )
-        .await
-        .map_err(|e| {
-            tracing::error!("register_session_handler: failed to create dual-lane clients: {e}");
-            (StatusCode::BAD_REQUEST, e)
-        })?;
+    let (
+        bulk_client,
+        bulk_handle,
+        bulk_abort,
+        express_client,
+        express_handle,
+        express_abort,
+        shared_session,
+    ) = session::create_dual_lane_clients_with_runner_scoped(
+        &payload.session_string,
+        payload.api_id,
+        acc_idx,
+        &tenant_id,
+    )
+    .await
+    .map_err(|e| {
+        tracing::error!("register_session_handler: failed to create dual-lane clients: {e}");
+        (StatusCode::BAD_REQUEST, e)
+    })?;
 
     let mut runner_guard = AbortOnDrop(Some(bulk_abort.clone()), Some(express_abort.clone()));
     let total = state
@@ -308,6 +315,8 @@ async fn register_session_handler(
             express_client,
             express_handle,
             express_abort,
+            shared_session,
+            payload.api_id,
         )
         .await;
     runner_guard.0 = None;
@@ -525,19 +534,26 @@ async fn fetch_chunk_handler(
     };
 
     // If a concurrent re-registration replaced the SenderPoolRunner while in flight,
-    // retry once on the new live runner rather than returning a dropped-runner error.
+    // or if the lane runner died, respawn/retry once on the fresh live runner.
     if let Err(ref e) = res {
-        if is_runner_dropped_error(e)
-            && state
+        if is_runner_dropped_error(e) {
+            let fresh = if !state
                 .pool
                 .is_runner_alive(&tenant_id, selected_idx, is_express)
                 .await
-        {
-            if let Some((fresh_client, fresh_handle)) = state
-                .pool
-                .get_scoped_lane_client_and_handle(&tenant_id, selected_idx, is_express)
-                .await
             {
+                state
+                    .pool
+                    .respawn_dead_lane_scoped(&tenant_id, selected_idx, is_express)
+                    .await
+                    .map(|(c, h)| (c, Some(h)))
+            } else {
+                state
+                    .pool
+                    .get_scoped_lane_client_and_handle(&tenant_id, selected_idx, is_express)
+                    .await
+            };
+            if let Some((fresh_client, fresh_handle)) = fresh {
                 res = state
                     .stream_engine
                     .fetch_chunk_with_handle(

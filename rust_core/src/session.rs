@@ -298,6 +298,7 @@ pub async fn create_dual_lane_clients_with_runner_scoped(
         Client,
         SenderPoolHandle,
         AbortHandle,
+        Arc<SqliteSession>,
     ),
     String,
 > {
@@ -307,7 +308,7 @@ pub async fn create_dual_lane_clients_with_runner_scoped(
     let bulk_thin = bulk_handle.thin.clone();
     let bulk_join = tokio::spawn(bulk_pool.runner.run());
 
-    let express_pool = SenderPool::new(session, api_id);
+    let express_pool = SenderPool::new(Arc::clone(&session), api_id);
     let express_handle = express_pool.handle;
     let express_thin = express_handle.thin.clone();
     let express_join = tokio::spawn(express_pool.runner.run());
@@ -319,6 +320,7 @@ pub async fn create_dual_lane_clients_with_runner_scoped(
         Client::new(express_handle),
         express_thin,
         express_join.abort_handle(),
+        session,
     ))
 }
 
@@ -329,6 +331,8 @@ struct ScopedClientEntry {
     express_client: Option<Client>,
     express_pool_handle: Option<SenderPoolHandle>,
     express_runner_abort: Option<AbortHandle>,
+    session: Option<Arc<SqliteSession>>,
+    api_id: Option<i32>,
 }
 
 const RUNNER_REPLACE_GRACE_MS: u64 = 2000;
@@ -385,6 +389,8 @@ impl MultiAccountSessionPool {
                 express_client: None,
                 express_pool_handle: None,
                 express_runner_abort: None,
+                session: None,
+                api_id: None,
             },
         ) {
             if let Some(abort_h) = old.runner_abort {
@@ -408,6 +414,8 @@ impl MultiAccountSessionPool {
         express_client: Client,
         express_handle: SenderPoolHandle,
         express_abort: AbortHandle,
+        session: Arc<SqliteSession>,
+        api_id: i32,
     ) -> usize {
         let mut map = self.clients.write().await;
         let t = sanitize_tenant_component(tenant_id);
@@ -420,6 +428,8 @@ impl MultiAccountSessionPool {
                 express_client: Some(express_client),
                 express_pool_handle: Some(express_handle),
                 express_runner_abort: Some(express_abort),
+                session: Some(session),
+                api_id: Some(api_id),
             },
         ) {
             if let Some(abort_h) = old.runner_abort {
@@ -470,6 +480,8 @@ impl MultiAccountSessionPool {
                 express_client: None,
                 express_pool_handle: None,
                 express_runner_abort: None,
+                session: None,
+                api_id: None,
             },
         );
         map.keys().filter(|(k, _)| k == &t).count()
@@ -487,6 +499,8 @@ impl MultiAccountSessionPool {
                 express_client: None,
                 express_pool_handle: None,
                 express_runner_abort: None,
+                session: None,
+                api_id: None,
             },
         ) {
             if let Some(abort_h) = old.runner_abort {
@@ -552,6 +566,48 @@ impl MultiAccountSessionPool {
             Some(abort_h) => !abort_h.is_finished(),
             None => true,
         }
+    }
+
+    pub async fn respawn_dead_lane_scoped(
+        &self,
+        tenant_id: &str,
+        index: usize,
+        is_express: bool,
+    ) -> Option<(Client, SenderPoolHandle)> {
+        let mut map = self.clients.write().await;
+        let t = sanitize_tenant_component(tenant_id);
+        let entry = map.get_mut(&(t, index))?;
+        let is_dead = if is_express && entry.express_client.is_some() {
+            entry
+                .express_runner_abort
+                .as_ref()
+                .is_some_and(|a| a.is_finished())
+        } else {
+            entry.runner_abort.as_ref().is_some_and(|a| a.is_finished())
+        };
+        if !is_dead {
+            return None;
+        }
+        let session = Arc::clone(entry.session.as_ref()?);
+        let api_id = entry.api_id?;
+        let pool = SenderPool::new(session, api_id);
+        let handle = pool.handle;
+        let thin = handle.thin.clone();
+        let join = tokio::spawn(pool.runner.run());
+        let client = Client::new(handle);
+        if is_express && entry.express_client.is_some() {
+            entry.express_client = Some(client.clone());
+            entry.express_pool_handle = Some(thin.clone());
+            entry.express_runner_abort = Some(join.abort_handle());
+        } else {
+            entry.client = client.clone();
+            entry.pool_handle = Some(thin.clone());
+            entry.runner_abort = Some(join.abort_handle());
+        }
+        tracing::info!(
+            "Respawned dead SenderPoolRunner (tenant={tenant_id}, account={index}, express={is_express})"
+        );
+        Some((client, thin))
     }
 
     pub async fn disconnect_dc_scoped(

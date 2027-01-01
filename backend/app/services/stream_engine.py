@@ -206,18 +206,66 @@ class StreamEngine:
         self._EWMA_EVICT_AGE = 300.0
         self._seek_state_lock: asyncio.Lock = asyncio.Lock()
         self._file_dc_cache: Dict[Tuple[Any, ...], Tuple[int, float]] = {}
+        self._stream_serving_accounts: Dict[str, Set[int]] = {}
+        self._stream_active_account_counts: Dict[Tuple[Any, ...], int] = {}
+        self._stream_account_status: Dict[Tuple[Any, ...], Dict[str, Any]] = {}
+        self._network_generation: int = 0
+
+    @property
+    def network_generation(self) -> int:
+        return self._network_generation
+
+    def get_account_status(
+        self,
+        chat_id: Union[str, int],
+        message_id: int,
+        tenant_id: Optional[str] = None,
+        request_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Return accounts_serving, active_account_slots, and excluded_reasons for diagnostics."""
+        norm_cid = str(chat_id).lstrip("-").replace("100", "", 1)
+        orig_mid = int(message_id)
+        t_uid = None if str(tenant_id or "default") in ("default", "None", "") else str(tenant_id)
+        media_key = (norm_cid, orig_mid) if t_uid is None else (t_uid, norm_cid, orig_mid)
+        st = self._stream_account_status.get(media_key) or {}
+        return {
+            "accounts_serving": self.get_accounts_serving(chat_id, message_id, tenant_id=tenant_id, request_id=request_id),
+            "active_account_slots": list(st.get("active_account_slots") or []),
+            "excluded_reasons": dict(st.get("excluded_reasons") or {}),
+        }
+
+    def get_accounts_serving(
+        self,
+        chat_id: Union[str, int],
+        message_id: int,
+        tenant_id: Optional[str] = None,
+        request_id: Optional[str] = None,
+    ) -> int:
+        """Return the real count of distinct accounts serving (or active for) a stream."""
+        if request_id:
+            served = self._stream_serving_accounts.get(request_id)
+            if served:
+                return len(served)
+        norm_cid = str(chat_id).lstrip("-").replace("100", "", 1)
+        orig_mid = int(message_id)
+        t_uid = None if str(tenant_id or "default") in ("default", "None", "") else str(tenant_id)
+        media_key = (norm_cid, orig_mid) if t_uid is None else (t_uid, norm_cid, orig_mid)
+        return max(1, int(self._stream_active_account_counts.get(media_key, 1) or 1))
 
     async def on_network_restored(self) -> None:
-        """Cancel stalled wire tasks and clear stale file-ref/DC caches after reconnect."""
-        logger.info("StreamEngine: network restored; resetting stalled chunks")
+        """Cancel stale pre-drop wire tasks and clear stale file-ref/DC caches after reconnect."""
+        self._network_generation += 1
+        cur_net_gen = self._network_generation
+        logger.info(f"StreamEngine: network restored (gen={cur_net_gen}); cancelling stale pre-drop chunks")
         now = time.monotonic()
         cancelled = 0
         for _key, tasks in list(self._active_stream_wire_tasks.items()):
             for t in list(tasks):
                 if t.done():
                     continue
+                task_net_gen = getattr(t, "_network_generation", None)
                 created = getattr(t, "_created_at", 0.0)
-                if created and (now - created) > 10.0:
+                if (task_net_gen is not None and task_net_gen < cur_net_gen) or (created and (now - created) > 10.0):
                     t.cancel()
                     cancelled += 1
         self._worker_loc_cache.clear()
@@ -225,7 +273,7 @@ class StreamEngine:
         async with self._seek_state_lock:
             self._rust_media_epochs = {k: v + 1 for k, v in self._rust_media_epochs.items()}
         if cancelled:
-            logger.info(f"StreamEngine: cancelled {cancelled} stalled wire tasks on network restore")
+            logger.info(f"StreamEngine: cancelled {cancelled} stale wire tasks on network restore (gen={cur_net_gen})")
 
     def get_active_streams(self) -> List[Dict[str, Any]]:
         """Return deduplicated list of currently active streams from in-memory tracking maps."""
@@ -711,6 +759,34 @@ class StreamEngine:
             active_clients = [client] if client else (active_clients or [client])
 
         worker_file_locs = {id(client): file_loc}
+        serving_accounts: Set[int] = set()
+        self._stream_serving_accounts[request_id] = serving_accounts
+        excluded_reasons: Dict[str, str] = {}
+        logged_exclusions: Set[Tuple[int, str]] = set()
+
+        def _slot_of(c: Any, fallback: int = 0) -> int:
+            slot = getattr(c, "_turbo_slot", None)
+            if isinstance(slot, int) and slot >= 1:
+                return slot - 1
+            return fallback
+
+        def _sync_account_status() -> None:
+            slots = sorted({_slot_of(c, i) for i, c in enumerate(active_clients)})
+            self._stream_active_account_counts[media_key] = max(1, len(active_clients))
+            self._stream_account_status[media_key] = {
+                "active_account_slots": slots,
+                "excluded_reasons": dict(excluded_reasons),
+            }
+
+        def _record_exclusion(c: Any, reason: str, fallback: int = 1) -> None:
+            slot_idx = _slot_of(c, fallback)
+            excluded_reasons[str(slot_idx)] = reason
+            _sync_account_status()
+            log_key = (slot_idx, reason)
+            if log_key not in logged_exclusions:
+                logged_exclusions.add(log_key)
+                logger.info(f"STREAM [{clean_name}] Secondary account slot {slot_idx} excluded: {reason}")
+
         from app.services.peer_identity import get_cached_account_id
         acct_id = get_cached_account_id(client)
         is_saved_messages = str(chat_id).lower() == "me" or (
@@ -735,6 +811,8 @@ class StreamEngine:
                     if cached_loc is not False:
                         worker_file_locs[id(sec_client)] = cached_loc
                         valid_active_clients.append(sec_client)
+                    else:
+                        _record_exclusion(sec_client, "chat_inaccessible", active_clients.index(sec_client) if sec_client in active_clients else 1)
                 else:
                     uncached_sec_clients.append((sec_client, wcache_key))
 
@@ -749,12 +827,17 @@ class StreamEngine:
                             worker_file_locs[id(sec_c)] = sec_loc
                             if sec_c not in active_clients:
                                 active_clients.append(sec_c)
+                            excluded_reasons.pop(str(_slot_of(sec_c, 1)), None)
+                            _sync_account_status()
                             logger.info(f"STREAM [{clean_name}] Secondary account synchronized for pooled streaming on DC {dc_id}.")
                             return sec_c
                 except Exception as sec_e:
                     err_cls = type(sec_e).__name__
                     if err_cls in ("ChannelPrivateError", "ChatAdminRequiredError", "ChatForbiddenError", "UserNotParticipantError"):
                         self._worker_loc_cache[wk_key] = (False, time.monotonic() + 900.0)
+                        _record_exclusion(sec_c, "chat_inaccessible", 1)
+                    else:
+                        _record_exclusion(sec_c, "not_synced", 1)
                     logger.info(
                         f"STREAM [{clean_name}] Secondary account cannot access channel {chat_id} ({err_cls}); "
                         f"streaming via primary account only."
@@ -764,6 +847,8 @@ class StreamEngine:
             active_clients = valid_active_clients
             if uncached_sec_clients:
                 if is_media_player and (is_seek_stream or prefix_delivered):
+                    for sc, _ in uncached_sec_clients:
+                        _record_exclusion(sc, "not_synced", 1)
                     async def _bg_sync_secondaries():
                         await asyncio.gather(*(_resolve_one_secondary(sc, wk) for sc, wk in uncached_sec_clients), return_exceptions=True)
                     from app.task_utils import spawn_background_task
@@ -778,6 +863,7 @@ class StreamEngine:
         elif is_saved_messages:
             active_clients = [client]
 
+        _sync_account_status()
         logger.info(
             f"STREAM [{clean_name}] Starting range: offset={effective_start:,}, "
             f"length={remaining_length:,}B ({remaining_length / (1024*1024):.2f}MB), "
@@ -796,6 +882,7 @@ class StreamEngine:
                 return
             remaining = [c for c in active_clients if c is not bad_client]
             active_clients = remaining if remaining else [client]
+            self._stream_active_account_counts[media_key] = max(1, len(active_clients))
 
         async def _download_chunk_from_mtproto(
             target_offset: int,
@@ -806,6 +893,7 @@ class StreamEngine:
             task_obj: Optional[ChunkTask] = None
         ) -> bytes:
             nonlocal file_loc, message, active_clients
+            chunk_net_gen = self._network_generation
             if (stop_event.is_set() or gen_stop_event.is_set()) and not is_head_chunk:
                 is_cand = self.seek_episode_manager.is_candidate_window(norm_cid, message_id, target_offset, target_size, tenant_id=str(tenant_id or "default"))
                 is_retained = stream_buffer.is_chunk_retained(norm_cid, message_id, target_offset, tenant_id=t_uid)
@@ -929,6 +1017,8 @@ class StreamEngine:
                     cand_idx = _client_account_idx(cand_client, cand_pos) if id(cand_client) in worker_file_locs else 0
 
                     for rust_attempt in range(2):
+                        if self._network_generation != chunk_net_gen:
+                            raise asyncio.CancelledError("Stale chunk from pre-reconnect network generation")
                         remaining_budget = rust_budget_deadline - time.monotonic()
                         if remaining_budget <= 0.5:
                             last_rust_err = f"total Rust budget exhausted ({rust_total_budget:.0f}s)"
@@ -941,7 +1031,12 @@ class StreamEngine:
                             if rust_bridge._is_account_circuit_open(t_uid, cand_idx):
                                 last_rust_err = f"account {cand_idx} circuit open"
                                 break
-                            if dc_id and callable(getattr(rust_bridge, "_is_dc_circuit_open", None)) and rust_bridge._is_dc_circuit_open(t_uid, cand_idx, int(dc_id)):
+                            _is_dc_healthy = getattr(rust_bridge, "is_account_dc_healthy", None)
+                            if dc_id and callable(_is_dc_healthy):
+                                if not _is_dc_healthy(t_uid, cand_idx, int(dc_id)):
+                                    last_rust_err = f"DC {dc_id} circuit open on account {cand_idx}"
+                                    break
+                            elif dc_id and callable(getattr(rust_bridge, "_is_dc_circuit_open", None)) and rust_bridge._is_dc_circuit_open(t_uid, cand_idx, int(dc_id)):
                                 last_rust_err = f"DC {dc_id} circuit open on account {cand_idx}"
                                 break
                             if dc_id and not rust_bridge.is_dc_authed(t_uid, cand_idx, dc_id):
@@ -957,6 +1052,8 @@ class StreamEngine:
                                     task_obj.metrics.t_dc_auth_ms += t_auth_ms
                                 if not auth_ok:
                                     last_rust_err = f"DC {dc_id} auth failed on account {cand_idx}"
+                                    if cand_client is not client:
+                                        _record_exclusion(cand_client, "dc_auth_backoff", cand_idx)
                                     break
                                 rust_budget_deadline = time.monotonic() + rust_total_budget
                                 remaining_budget = rust_budget_deadline - time.monotonic()
@@ -994,9 +1091,12 @@ class StreamEngine:
                                         task_obj.metrics.source = "Rust"
                                         task_obj.metrics.t_rust_wire_ms = t_wire_ms
                                         task_obj.metrics.t_wire_ms = t_wire_ms
+                                serving_accounts.add(int(cand_idx))
                                 _push_chunk_to_caches(rust_data)
                                 return rust_data
                             last_rust_err = f"empty/None on account {cand_idx}"
+                            if len(rust_candidates) > 1 and rust_attempt == 0:
+                                break
                             if rust_attempt == 0:
                                 await asyncio.sleep(0.2)
                                 continue
@@ -1091,6 +1191,12 @@ class StreamEngine:
                             task_obj.metrics.t_lease_wait_ms = t_lease_ms
                             task_obj.metrics.t_py_wire_ms = t_wire_ms
                             task_obj.metrics.t_wire_ms = t_wire_ms
+
+                    _w_slot = getattr(worker_client, "_turbo_slot", None)
+                    _w_idx = (_w_slot - 1) if (isinstance(_w_slot, int) and _w_slot >= 1) else (
+                        active_clients.index(worker_client) if worker_client in active_clients else 0
+                    )
+                    serving_accounts.add(int(_w_idx))
 
                     # EWMA update for Telethon-served chunks
                     prev_ema = self._worker_latency_ewma.get(id(worker_client), t_wire_ms)
@@ -1419,6 +1525,7 @@ class StreamEngine:
                 wt._chunk_idx = c_idx
                 wt._chunk_offset = c_offset
                 wt._created_at = time.monotonic()
+                wt._network_generation = self._network_generation
                 task_obj.wire_task = wt
                 stream_wire_tasks.add(wt)
                 if media_key in self._active_stream_wire_tasks:
@@ -1589,9 +1696,25 @@ class StreamEngine:
                             break
 
                         runway = queue.qsize() + len(buffered)
-                        healthy_now = [c for c in active_clients if not rate_governor.is_client_cooling_down(c)]
+                        from app.services.rust_bridge import rust_bridge as _rb_sched
+
+                        def _is_client_rust_healthy(c) -> bool:
+                            if rate_governor.is_client_cooling_down(c):
+                                if c is not client:
+                                    _record_exclusion(c, "cooling", 1)
+                                return False
+                            if dc_id is not None:
+                                _acc_idx = _slot_of(c, active_clients.index(c) if c in active_clients else 0)
+                                _health_fn = getattr(_rb_sched, "is_account_dc_healthy", None)
+                                if callable(_health_fn) and not _health_fn(t_uid, _acc_idx, int(dc_id)):
+                                    if c is not client:
+                                        _record_exclusion(c, "dc_auth_backoff", _acc_idx)
+                                    return False
+                            return True
+
+                        healthy_now = [c for c in active_clients if _is_client_rust_healthy(c)]
                         if not healthy_now:
-                            healthy_now = active_clients
+                            healthy_now = [c for c in active_clients if not rate_governor.is_client_cooling_down(c)] or active_clients
                         healthy_cnt = max(1, len(healthy_now))
                         dyn_max_in_flight = min(24, max(max_in_flight if not is_media_player else 6, 6 * healthy_cnt))
 
@@ -1655,9 +1778,9 @@ class StreamEngine:
                             and not gen_stop_event.is_set()
                             and self.get_seek_generation(norm_cid, orig_mid, tenant_id=tenant_id, account_id=account_id, session_id=session_id) <= seek_generation
                         ):
-                            healthy_clients = [c for c in active_clients if not rate_governor.is_client_cooling_down(c)]
+                            healthy_clients = [c for c in active_clients if _is_client_rust_healthy(c)]
                             if not healthy_clients:
-                                healthy_clients = active_clients
+                                healthy_clients = [c for c in active_clients if not rate_governor.is_client_cooling_down(c)] or active_clients
 
                             if next_to_fetch == next_to_deliver:
                                 assigned_client = min(
@@ -1696,14 +1819,21 @@ class StreamEngine:
                             next_to_fetch += 1
 
                         if in_flight:
+                            alt_head_clients = [c for c in healthy_now if id(c) != head_primary_cid]
                             if (
                                 is_media_player
                                 and next_to_deliver == 0
                                 and not head_hedged
                                 and 0 not in buffered
+                                and alt_head_clients
                                 and any(idx == 0 for idx in in_flight.values())
                             ):
-                                hedge_wait_s = 0.35
+                                _ewma_head = (
+                                    (sum(ewma_vals) / len(ewma_vals))
+                                    if (is_media_player and ewma_vals)
+                                    else 0.8
+                                )
+                                hedge_wait_s = max(0.8, min(1.5, _ewma_head * 1.2))
                             else:
                                 hedge_wait_s = None
                             done, _ = await asyncio.wait(
@@ -1823,8 +1953,13 @@ class StreamEngine:
                                     logger.warning(f"STREAM [{clean_name}] Chunk {c_idx} failed (attempt {chunk_retries[c_idx]}/6): {type(e).__name__} ({e or 'timeout'}). Retrying...")
                                     if not stop_event.is_set():
                                         await asyncio.sleep(0.1)
-                                        healthy_clients = [c for c in active_clients if not rate_governor.is_client_cooling_down(c)]
-                                        retry_client = min(healthy_clients, key=lambda c: client_active_chunks[id(c)]) if healthy_clients else client
+                                        failed_cid = client_info[0] if client_info else None
+                                        healthy_clients = [c for c in active_clients if _is_client_rust_healthy(c)]
+                                        if not healthy_clients:
+                                            healthy_clients = [c for c in active_clients if not rate_governor.is_client_cooling_down(c)] or active_clients
+                                        alt_retry = [c for c in healthy_clients if id(c) != failed_cid]
+                                        retry_pool = alt_retry if alt_retry else healthy_clients
+                                        retry_client = min(retry_pool, key=lambda c: client_active_chunks[id(c)]) if retry_pool else client
                                         client_active_chunks[id(retry_client)] += 1
                                         t = asyncio.create_task(fetch_one_chunk(c_idx, retry_client, is_emergency=True))
                                         in_flight[t] = c_idx
@@ -1967,6 +2102,7 @@ class StreamEngine:
             raise
         finally:
             episode.active_subscribers.discard(request_id)
+            self._stream_serving_accounts.pop(request_id, None)
             stop_event.set()
             if media_key in self._active_stop_events:
                 self._active_stop_events[media_key].discard(stop_event)

@@ -151,6 +151,7 @@ async def get_chunk_upload_status(
         await asyncio.to_thread(meta_path.unlink, True)
         return {
             "exists": False,
+            "reason": "not_found",
             "received_bytes": 0,
             "next_chunk_index": 0,
             "total_chunks_received": 0
@@ -515,6 +516,11 @@ async def get_concurrency():
 @router.post("/settings/concurrency", dependencies=[Depends(verify_admin_auth)])
 async def set_concurrency(payload: ConcurrencyPayload):
     updated = queue_manager.set_max_concurrent(payload.max_concurrent)
+    try:
+        from app.socket_handlers import sio
+        await sio.emit("settings:concurrency", {"max_concurrent": updated})
+    except Exception as e:
+        logger.debug(f"Concurrency socket emit notice: {e}")
     return {"status": "ok", "max_concurrent": updated}
 
 
@@ -640,19 +646,28 @@ async def batch_retry_failed_tasks(request: Request):
 
 @router.post("/upload/batch/pause", dependencies=[Depends(verify_auth)])
 async def batch_pause_tasks(request: Request):
-    count = queue_manager.pause_all_tasks(user_id=_caller_user_id(request))
+    uid = _caller_user_id(request)
+    count = queue_manager.pause_all_tasks(user_id=uid)
+    from app.socket_handlers import broadcast_queue_snapshot
+    await broadcast_queue_snapshot(user_id=uid)
     return {"status": "success", "count": count, "action": "paused_all"}
 
 
 @router.post("/upload/batch/resume", dependencies=[Depends(verify_auth)])
 async def batch_resume_tasks(request: Request):
-    count = queue_manager.resume_all_tasks(user_id=_caller_user_id(request))
+    uid = _caller_user_id(request)
+    count = queue_manager.resume_all_tasks(user_id=uid)
+    from app.socket_handlers import broadcast_queue_snapshot
+    await broadcast_queue_snapshot(user_id=uid)
     return {"status": "success", "count": count, "action": "resumed_all"}
 
 
 @router.post("/upload/batch/cancel", dependencies=[Depends(verify_auth)])
 async def batch_cancel_tasks(request: Request):
-    count = queue_manager.cancel_all_tasks(user_id=_caller_user_id(request))
+    uid = _caller_user_id(request)
+    count = queue_manager.cancel_all_tasks(user_id=uid)
+    from app.socket_handlers import broadcast_queue_snapshot
+    await broadcast_queue_snapshot(user_id=uid)
     return {"status": "success", "count": count, "action": "cancelled_all"}
 
 

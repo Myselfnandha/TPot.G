@@ -8,11 +8,18 @@ const apiMock = vi.hoisted(() => ({
   getTasks: vi.fn(),
 }));
 
+const socketState = vi.hoisted(() => ({
+  queueSnapshotCb: null as ((tasks: any[]) => void) | null,
+}));
+
 const socketMock = vi.hoisted(() => ({
   init: vi.fn(),
   onConnectionChange: vi.fn(() => vi.fn()),
   onFloodWait: vi.fn(() => vi.fn()),
-  onQueueSnapshot: vi.fn(() => vi.fn()),
+  onQueueSnapshot: vi.fn((cb: (tasks: any[]) => void) => {
+    socketState.queueSnapshotCb = cb;
+    return vi.fn();
+  }),
   onUploadProgress: vi.fn(() => vi.fn()),
   onSeriesEpisode: vi.fn(() => vi.fn()),
   refreshConnection: vi.fn(),
@@ -86,6 +93,7 @@ function TestConsumer() {
 describe('AppContext', () => {
   beforeEach(() => {
     localStorage.clear();
+    socketState.queueSnapshotCb = null;
     apiMock.getAuthStatus.mockReset();
     apiMock.getDeviceAuthStatus.mockReset();
     apiMock.getTasks.mockReset();
@@ -217,6 +225,113 @@ describe('AppContext', () => {
 
     await waitFor(() => {
       expect(apiMock.getAuthStatus).toHaveBeenCalled();
+    });
+  });
+
+  it('treats empty queue:snapshot [] as authoritative and expires stale queued and paused server tasks', async () => {
+    localStorage.setItem(
+      'tg_upload_queue',
+      JSON.stringify([
+        {
+          id: 'srv-queued',
+          filename: 'q.zip',
+          fileSize: 5000,
+          chatId: 'me',
+          chatName: 'Saved Messages',
+          status: 'queued',
+          progress: 0,
+          partProgress: 50,
+          uploadedBytes: 0,
+          speed: 0,
+          eta: 0,
+          currentPart: 1,
+          totalParts: 2,
+          transferredToServer: true,
+        },
+        {
+          id: 'srv-paused',
+          filename: 'p.zip',
+          fileSize: 5000,
+          chatId: 'me',
+          chatName: 'Saved Messages',
+          status: 'paused',
+          progress: 10,
+          partProgress: 20,
+          uploadedBytes: 500,
+          speed: 0,
+          eta: 0,
+          currentPart: 1,
+          totalParts: 2,
+          transferredToServer: true,
+        },
+      ]),
+    );
+
+    render(
+      <AppProvider>
+        <TestConsumer />
+      </AppProvider>,
+    );
+
+    expect(socketState.queueSnapshotCb).toBeTypeOf('function');
+    act(() => {
+      socketState.queueSnapshotCb?.([]);
+    });
+
+    const queue = JSON.parse(screen.getByTestId('queue').textContent || '[]');
+    const qItem = queue.find((t: any) => t.id === 'srv-queued');
+    const pItem = queue.find((t: any) => t.id === 'srv-paused');
+
+    expect(qItem.status).toBe('failed');
+    expect(qItem.partProgress).toBe(0);
+    expect(qItem.error).toMatch(/Server task lost after restart/i);
+
+    expect(pItem.status).toBe('failed');
+    expect(pItem.partProgress).toBe(0);
+    expect(pItem.error).toMatch(/Server task lost after restart/i);
+    expect(screen.getByTestId('active-count').textContent).toBe('0');
+
+    await waitFor(() => {
+      expect(apiMock.getAuthStatus).toHaveBeenCalled();
+    });
+  });
+
+  it('expires missing paused server tasks during authenticated getTasks() reconciliation', async () => {
+    apiMock.getDeviceAuthStatus.mockResolvedValue({ authenticated: true });
+    apiMock.getAuthStatus.mockResolvedValue({ authenticated: true });
+    apiMock.getTasks.mockResolvedValue([]);
+    localStorage.setItem(
+      'tg_upload_queue',
+      JSON.stringify([
+        {
+          id: 'srv-paused-missing',
+          filename: 'gone.zip',
+          fileSize: 4096,
+          chatId: 'me',
+          chatName: 'Saved Messages',
+          status: 'paused',
+          progress: 40,
+          partProgress: 40,
+          uploadedBytes: 1024,
+          speed: 0,
+          eta: 0,
+          currentPart: 1,
+          totalParts: 2,
+          transferredToServer: true,
+        },
+      ]),
+    );
+
+    render(
+      <AppProvider>
+        <TestConsumer />
+      </AppProvider>,
+    );
+
+    await waitFor(() => {
+      const queue = JSON.parse(screen.getByTestId('queue').textContent || '[]');
+      expect(queue[0]?.status).toBe('failed');
+      expect(queue[0]?.error).toMatch(/Server task lost after restart/i);
     });
   });
 });

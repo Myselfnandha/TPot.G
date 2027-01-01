@@ -1,4 +1,5 @@
 import os
+import shutil
 import sys
 import logging
 import asyncio
@@ -160,16 +161,48 @@ if not _is_running_under_pytest():
         pass
 logger = logging.getLogger("main")
 
-def cleanup_stale_temp_files():
-    """Removes leftover temporary files older than 2 hours on startup to prevent disk exhaustion."""
+def cleanup_stale_temp_files(max_age_secs: int = 86400):
+    """Removes stale temp upload files (including tenant u_* subdirs) and updater dirs older than 24h, protecting active tasks."""
     try:
+        from app.models import UploadStatus
+        from app.security_utils import sanitize_safe_id
+
         now = time.time()
-        for f in TEMP_UPLOAD_DIR.glob("*"):
-            if f.is_file() and (now - f.stat().st_mtime) > 7200:
-                try:
-                    f.unlink()
-                except Exception:
-                    pass
+        protected_prefixes = set()
+        for tid, item in list(queue_manager.tasks.items()):
+            if item.status not in (UploadStatus.COMPLETED, UploadStatus.CANCELLED, UploadStatus.FAILED):
+                tid_str = str(tid)
+                protected_prefixes.add(tid_str)
+                protected_prefixes.add(sanitize_safe_id(tid_str))
+
+        def _is_protected(filename: str) -> bool:
+            return any(
+                filename == pid or filename.startswith(f"{pid}_")
+                for pid in protected_prefixes
+            )
+
+        for entry in TEMP_UPLOAD_DIR.iterdir():
+            try:
+                if entry.is_symlink():
+                    continue
+                if entry.is_file():
+                    if _is_protected(entry.name):
+                        continue
+                    if (now - entry.stat().st_mtime) > max_age_secs:
+                        entry.unlink(missing_ok=True)
+                elif entry.is_dir() and entry.name.startswith("u_"):
+                    for sub in entry.iterdir():
+                        if sub.is_symlink() or not sub.is_file():
+                            continue
+                        if _is_protected(sub.name):
+                            continue
+                        if (now - sub.stat().st_mtime) > max_age_secs:
+                            sub.unlink(missing_ok=True)
+                elif entry.is_dir() and entry.name.startswith("tpotg_update_"):
+                    if (now - entry.stat().st_mtime) > max_age_secs:
+                        shutil.rmtree(entry, ignore_errors=True)
+            except Exception:
+                pass
     except Exception as e:
         logger.warning(f"Error during temp file cleanup: {e}")
 

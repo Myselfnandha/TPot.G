@@ -229,6 +229,10 @@ class RustBridge:
         key = self._dc_circuit_key(tenant_id, account_idx, dc_id)
         return time.monotonic() < self._dc_circuits.get(key, 0.0)
 
+    def is_account_dc_healthy(self, tenant_id: Optional[str], account_idx: Optional[int], dc_id: int) -> bool:
+        """Returns True if global, account, and per-(tenant, account, dc) circuits/cooldowns are all closed."""
+        return not self._is_dc_circuit_open(tenant_id, account_idx, dc_id)
+
     def _schedule_session_registration(self):
         if self._register_task and not self._register_task.done():
             return
@@ -723,7 +727,7 @@ class RustBridge:
     def _get_prewarm_dcs(self) -> tuple[int, ...]:
         raw = os.getenv("TPOTG_PREWARM_DCS", "").strip()
         if not raw:
-            return (4,)
+            return (2, 4)
         dcs: list[int] = []
         for part in raw.split(","):
             part = part.strip()
@@ -737,10 +741,15 @@ class RustBridge:
                 continue
         return tuple(dcs)
 
-    def _schedule_dc_prewarm(self, account_idx: int = 0, tenant_id: Optional[str] = None) -> None:
+    def _schedule_dc_prewarm(
+        self,
+        account_idx: int = 0,
+        tenant_id: Optional[str] = None,
+        dcs: Optional[tuple[int, ...]] = None,
+    ) -> None:
         if os.getenv("TG_TEST_MODE", "").strip() == "1":
             return
-        dcs = self._get_prewarm_dcs()
+        dcs = dcs if dcs is not None else self._get_prewarm_dcs()
         if not dcs:
             return
 
@@ -769,6 +778,26 @@ class RustBridge:
             task.add_done_callback(self._prewarm_tasks.discard)
         except RuntimeError:
             pass
+
+    def prewarm_healthy_accounts(
+        self,
+        account_indices: tuple[int, ...] = (0, 1, 2),
+        dcs: Optional[tuple[int, ...]] = None,
+        tenant_id: Optional[str] = None,
+    ) -> list[int]:
+        """Schedule non-blocking DC prewarm for healthy (non-cooling/non-FLOOD_WAIT) accounts."""
+        if os.getenv("TG_TEST_MODE", "").strip() == "1":
+            return []
+        target_dcs = dcs if dcs is not None else self._get_prewarm_dcs()
+        if not target_dcs:
+            return []
+        scheduled: list[int] = []
+        for acc_idx in account_indices:
+            if self._is_account_circuit_open(tenant_id, acc_idx):
+                continue
+            scheduled.append(int(acc_idx))
+            self._schedule_dc_prewarm(account_idx=int(acc_idx), tenant_id=tenant_id, dcs=target_dcs)
+        return scheduled
 
     async def ensure_sessions_registered(self) -> bool:
         if getattr(self, "_registering_sessions", False):
@@ -1073,11 +1102,14 @@ class RustBridge:
                             self._trip_account_circuit(tenant_id, account_idx, float(secs))
                         raise RustFloodWaitError(secs, account_idx=account_idx)
                     logger.warning(f"Rust ensure_dc_authed failed for DC {dc_id}: {resp.status_code} {err_text}")
+                    cooldown_s = 15.0 if "AUTH_BYTES_INVALID" in (err_text or "") else 15.0
+                    self._trip_dc_circuit(tenant_id, account_idx, int(dc_id), min(20.0, cooldown_s))
                     return False
                 except RustFloodWaitError:
                     raise
                 except Exception as e:
                     logger.debug(f"Rust ensure_dc_authed notice for DC {dc_id}: {e}")
+                    self._trip_dc_circuit(tenant_id, account_idx, int(dc_id), 15.0)
                     return False
                 finally:
                     self._dc_auth_tasks.pop(key, None)
