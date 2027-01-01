@@ -105,7 +105,7 @@ async def test_t105_queue_manager_worker_survives_client_resolution_failure(tmp_
     assert "item-1" not in qm._active_task_ids
 
 
-# keep vlc streams on the rust path instead of silently degrading to slow python fallback
+# fail closed when rust is disabled for tenant; fall back to telethon when rust is enabled but unhealthy (a800590)
 @pytest.mark.asyncio
 async def test_t101_stream_engine_vlc_does_not_fallback_to_telethon():
     from app.services.rust_bridge import rust_bridge
@@ -116,15 +116,16 @@ async def test_t101_stream_engine_vlc_does_not_fallback_to_telethon():
     client = MagicMock()
     client.session = MagicMock(dc_id=5, user_id="111")
     client.is_connected = MagicMock(return_value=True)
-    client._call = AsyncMock(side_effect=AssertionError("Telethon fallback MUST NOT be called for VLC"))
+    client._call = AsyncMock(side_effect=AssertionError("Telethon fallback MUST NOT be called when Rust is disabled"))
     fake_msg = MagicMock()
     fake_msg.id = 1
     fake_msg.document = MagicMock(id=999, access_hash=123, file_reference=b"ref", dc_id=5, size=1024 * 1024)
     fake_msg.media = MagicMock(document=fake_msg.document)
 
     before_fb = rust_bridge.python_fallback_chunks
-    with patch("app.services.rust_bridge.rust_bridge.is_healthy", AsyncMock(return_value=False)), \
-         patch("app.services.rust_bridge.rust_bridge.stream_chunk", AsyncMock(side_effect=AssertionError("Should not call stream_chunk when unhealthy"))), \
+    with patch("app.config.RUST_MULTI_TENANT_ENABLED", False), \
+         patch("app.services.rust_bridge.rust_bridge.is_healthy", AsyncMock(return_value=False)), \
+         patch("app.services.rust_bridge.rust_bridge.stream_chunk", AsyncMock(side_effect=AssertionError("Should not call stream_chunk when disabled"))), \
          patch("app.telegram_client.TelegramClientManager.get_active_streaming_clients", AsyncMock(return_value=[client])), \
          patch("app.telegram_client.TelegramClientManager.get_relay_channel_id", return_value=None):
         with pytest.raises(RuntimeError, match="Rust-only VLC playback failed"):
@@ -138,8 +139,43 @@ async def test_t101_stream_engine_vlc_does_not_fallback_to_telethon():
                 is_media_player=True,
                 clean_name="vlc_test.mp4",
                 message=fake_msg,
+                tenant_id="tenant-rust-off",
             ):
                 pass
 
     assert rust_bridge.python_fallback_chunks == before_fb
     client._call.assert_not_called()
+
+    # When Rust is enabled but unhealthy, VLC stays alive by falling back to Telethon (commit a800590).
+    stream_buffer.clear()
+    fallback_bytes = b"V" * 524288
+    client_fb = MagicMock()
+    client_fb.session = MagicMock(dc_id=5, user_id="111")
+    client_fb.is_connected = MagicMock(return_value=True)
+    client_fb._call = AsyncMock(return_value=MagicMock(bytes=fallback_bytes))
+    fake_sender = MagicMock()
+    fake_cm = AsyncMock()
+    fake_cm.__aenter__ = AsyncMock(return_value=fake_sender)
+    fake_cm.__aexit__ = AsyncMock(return_value=False)
+    with patch("app.services.rust_bridge.rust_bridge.is_healthy", AsyncMock(return_value=False)), \
+         patch("app.services.rust_bridge.rust_bridge.wait_until_ready", AsyncMock(return_value=False)), \
+         patch("app.services.stream_engine.sender_pool.borrow", return_value=fake_cm), \
+         patch("app.telegram_client.TelegramClientManager.get_active_streaming_clients", AsyncMock(return_value=[client_fb])), \
+         patch("app.telegram_client.TelegramClientManager.get_relay_channel_id", return_value=None):
+        got = b""
+        async for chunk in engine.stream_media(
+            client=client_fb,
+            chat_id="-100123",
+            message_id=1,
+            start=0,
+            length=524288,
+            file_size=1024 * 1024,
+            is_media_player=True,
+            clean_name="vlc_test_fb.mp4",
+            message=fake_msg,
+        ):
+            got += chunk
+
+    assert got == fallback_bytes
+    assert rust_bridge.python_fallback_chunks == before_fb + 1
+    assert client_fb._call.await_count >= 1

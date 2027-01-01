@@ -16,7 +16,68 @@ logger = logging.getLogger("tray_service")
 
 _tray_icon = None
 _tray_thread = None
+_tray_watch_thread = None
+_tray_watch_stop = threading.Event()
 _main_loop: Optional[asyncio.AbstractEventLoop] = None
+
+_DISPLAY_ENV_KEYS = (
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XAUTHORITY",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_SESSION_TYPE",
+    "DBUS_SESSION_BUS_ADDRESS",
+)
+
+
+def _import_systemd_display_env() -> bool:
+    """Pull missing display session vars from `systemctl --user show-environment` on Linux."""
+    if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+        return True
+    if sys.platform == "win32" or sys.platform == "darwin" or not shutil.which("systemctl"):
+        return False
+    try:
+        out = subprocess.check_output(
+            ["systemctl", "--user", "show-environment"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=2.0,
+        )
+        for line in out.splitlines():
+            if "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            if k in _DISPLAY_ENV_KEYS and v and not os.environ.get(k):
+                os.environ[k] = v
+    except Exception as exc:
+        logger.debug(f"Could not read systemd user environment for tray: {exc}")
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
+def start_tray_when_display_ready(port: int = PORT, poll_interval: float = 5.0) -> bool:
+    """Wait in a lightweight daemon thread for a GUI display, then start the system tray."""
+    global _tray_watch_thread
+    if _tray_icon is not None:
+        return True
+    if _tray_watch_thread is not None and _tray_watch_thread.is_alive():
+        return True
+    _tray_watch_stop.clear()
+
+    def _watch():
+        logger.info("System tray waiting for GUI display session...")
+        while not _tray_watch_stop.is_set():
+            if _import_systemd_display_env():
+                # Give desktop panel/StatusNotifier host a brief moment to register
+                if _tray_watch_stop.wait(2.0):
+                    return
+                if start_tray_service(port=port):
+                    return
+            if _tray_watch_stop.wait(poll_interval):
+                return
+
+    _tray_watch_thread = threading.Thread(target=_watch, name="tpotg-tray-display-watch", daemon=True)
+    _tray_watch_thread.start()
+    return True
 
 
 def set_tray_event_loop(loop: Optional[asyncio.AbstractEventLoop]) -> None:
@@ -404,8 +465,9 @@ def start_tray_service(port: int = PORT) -> bool:
 
 
 def stop_tray_service():
-    """Stops system tray icon."""
+    """Stops system tray icon and any pending display watcher."""
     global _tray_icon
+    _tray_watch_stop.set()
     if _tray_icon:
         try:
             _tray_icon.stop()

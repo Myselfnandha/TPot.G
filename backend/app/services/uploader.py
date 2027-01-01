@@ -48,6 +48,7 @@ async def send_file_to_telegram(
     custom_filename: Optional[str] = None,
     send_as: str = "auto",
     silent: bool = False,
+    topic_id: Optional[int] = None,
     progress_callback: Optional[Callable[[int, int], None]] = None,
     status_callback: Optional[Callable[[str, Optional[str]], None]] = None,
     pause_event: Optional[asyncio.Event] = None,
@@ -180,6 +181,8 @@ async def send_file_to_telegram(
                     "thumb": thumb_path if thumb_path and thumb_path.exists() else None,
                     "file_name": filename_to_use,
                 }
+                if topic_id is not None and int(topic_id) > 0:
+                    send_kwargs["reply_to"] = int(topic_id)
                 if video_attributes:
                     send_kwargs["attributes"] = video_attributes
                 message = await client.send_file(**send_kwargs)

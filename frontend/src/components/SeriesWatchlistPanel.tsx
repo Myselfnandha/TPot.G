@@ -8,6 +8,7 @@ import type {
   DiscoveryRuleStatus,
   SeriesTrackerStatus,
   TrackedEpisodeRelease,
+  TrackedEpisodeVariant,
   TrackedSeriesRule,
 } from '@/types';
 import { api, type ShowMetadataResult } from '@/services/api';
@@ -42,7 +43,6 @@ import {
   Calendar,
   Check,
   CheckCheck,
-  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Download,
@@ -190,6 +190,100 @@ function getShortQualityLabel(qualityLabel?: string | null, qualityScore?: numbe
   return raw.split(/\s+/)[0] || 'HD';
 }
 
+function getEpisodeSlotKey(showId: string, ep: TrackedEpisodeRelease): string {
+  return ep.episode_start && ep.episode_start > 0
+    ? `${showId}_S${ep.season}_E${ep.episode_start}-${ep.episode_end || ep.episode_start}`
+    : ep.id;
+}
+
+function buildEpisodeVariants(episodes: TrackedEpisodeRelease[]): TrackedEpisodeVariant[] {
+  const byMsgKey = new Map<string, TrackedEpisodeVariant>();
+  const add = (v: TrackedEpisodeVariant) => {
+    const key = `${String(v.chat_id)}_${v.message_id}`;
+    const existing = byMsgKey.get(key);
+    if (
+      !existing ||
+      (v.quality_score || 0) > (existing.quality_score || 0) ||
+      ((v.quality_score || 0) === (existing.quality_score || 0) &&
+        (v.file_size || 0) > (existing.file_size || 0))
+    ) {
+      byMsgKey.set(key, v);
+    }
+  };
+  for (const ep of episodes) {
+    if (Array.isArray(ep.variants)) {
+      for (const v of ep.variants) {
+        if (v && v.id) add(v);
+      }
+    }
+    const canonicalKey = `${String(ep.chat_id)}_${ep.message_id}`;
+    if (!byMsgKey.has(canonicalKey)) {
+      add({
+        id: ep.id,
+        detection_id: ep.id,
+        rule_id: ep.rule_id,
+        chat_id: ep.chat_id,
+        chat_title: ep.chat_title,
+        message_id: ep.message_id,
+        filename: ep.filename,
+        clean_name: ep.clean_name,
+        file_size: ep.file_size,
+        resolution: ep.resolution,
+        quality_label: ep.quality_label,
+        quality_score: ep.quality_score,
+        posted_at: ep.posted_at,
+        detected_at: ep.detected_at,
+        updated_at: ep.updated_at,
+        stream_url: ep.stream_url,
+        download_url: ep.download_url,
+      });
+    }
+  }
+  return Array.from(byMsgKey.values()).sort(
+    (a, b) =>
+      (b.quality_score || 0) - (a.quality_score || 0) ||
+      (b.resolution || 0) - (a.resolution || 0) ||
+      (b.file_size || 0) - (a.file_size || 0)
+  );
+}
+
+function findActiveVariant(
+  canonicalDet: TrackedEpisodeRelease,
+  sortedVariants: TrackedEpisodeVariant[],
+  selectedId?: string
+): TrackedEpisodeVariant {
+  return (
+    (selectedId ? sortedVariants.find((v) => v.id === selectedId) : undefined) ||
+    sortedVariants.find(
+      (v) =>
+        String(v.chat_id) === String(canonicalDet.chat_id) &&
+        v.message_id === canonicalDet.message_id
+    ) ||
+    sortedVariants[0]
+  );
+}
+
+function applyVariantToDetection(
+  canonicalDet: TrackedEpisodeRelease,
+  variant: TrackedEpisodeVariant
+): TrackedEpisodeRelease {
+  return {
+    ...canonicalDet,
+    chat_id: variant.chat_id,
+    chat_title: variant.chat_title,
+    message_id: variant.message_id,
+    filename: variant.filename,
+    clean_name: variant.clean_name,
+    file_size: variant.file_size,
+    resolution: variant.resolution,
+    quality_label: variant.quality_label,
+    quality_score: variant.quality_score,
+    posted_at: variant.posted_at,
+    stream_url: variant.stream_url,
+    download_url: variant.download_url,
+  };
+}
+
 export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
   compact = false,
   onPlayVideo,
@@ -226,11 +320,6 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
   const [defaultPlayerPref, setDefaultPlayerPref] = useState<'vlc' | 'web'>(() =>
     readStorage('tg_player_pref', 'vlc') === 'web' ? 'web' : 'vlc'
   );
-  const [autoWatchedBanner, setAutoWatchedBanner] = useState<{
-    detectionId: string;
-    seriesTitle: string;
-    episodeLabel: string;
-  } | null>(null);
   const [lastScanNotice, setLastScanNotice] = useState<{
     scannedChats?: number;
     globalHits?: number;
@@ -263,6 +352,8 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
 
   const mountedRef = useRef(true);
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const loadStateSeqRef = useRef(0);
+  const variantReqSeqRef = useRef<Record<string, number>>({});
   const metaDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const metaReqSeqRef = useRef(0);
   const discoveryStatusSeqRef = useRef<Record<string, number>>({});
@@ -431,6 +522,7 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
   }, [title, showAddForm, editingRuleId, fetchShowMetadata]);
 
   const loadState = useCallback(async () => {
+    const reqSeq = ++loadStateSeqRef.current;
     setLoading(true);
     setLoadError(null);
     try {
@@ -438,16 +530,16 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
         api.getSeriesTrackerState(120),
         api.getContinueWatching().catch(() => [] as ContinueWatchingItem[]),
       ]);
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || reqSeq !== loadStateSeqRef.current) return;
       setRules((state.rules || []) as ExtendedSeriesRule[]);
       setDetections(state.detections || []);
       setStatus(state.status || null);
       setContinueWatching(Array.isArray(cwItems) ? cwItems : []);
     } catch (e: any) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || reqSeq !== loadStateSeqRef.current) return;
       setLoadError(e?.message || 'Failed to load series tracker state.');
     } finally {
-      if (mountedRef.current) setLoading(false);
+      if (mountedRef.current && reqSeq === loadStateSeqRef.current) setLoading(false);
     }
   }, []);
 
@@ -726,13 +818,14 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
       scheduleLoadState();
     });
     const unsubUpd = socketService.onSeriesTrackerUpdate((payload: any) => {
-      if (payload && payload.reason === 'playback_completed') {
-        const detectionId = String(payload.detection_id || payload.id || '');
+      if (payload && payload.reason === 'variant_selected' && payload.detection?.id) {
+        const updated = payload.detection as TrackedEpisodeRelease;
+        setDetections((prev) =>
+          prev.map((d) => (d.id === updated.id ? { ...d, ...updated } : d))
+        );
+      } else if (payload && payload.reason === 'playback_completed') {
         const seriesTitle = String(payload.series_title || payload.title || 'Tracked Episode');
         const episodeLabel = String(payload.episode_label || '');
-        if (detectionId) {
-          setAutoWatchedBanner({ detectionId, seriesTitle, episodeLabel });
-        }
         addToast({
           type: 'success',
           title: 'Auto-Marked Watched',
@@ -962,24 +1055,6 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
       await loadState();
     } catch (err: any) {
       addToast({ type: 'error', title: 'Action Failed', message: err.message });
-    } finally {
-      if (mountedRef.current) setBusyActionId(null);
-    }
-  };
-
-  const handleUndoAutoWatched = async (detectionId: string) => {
-    setBusyActionId(`${detectionId}_unwatch`);
-    try {
-      await api.triggerSeriesDetectionAction(detectionId, 'unwatch');
-      setAutoWatchedBanner((prev) => (prev?.detectionId === detectionId ? null : prev));
-      addToast({
-        type: 'info',
-        title: 'Restored Episode',
-        message: 'Marked episode as unwatched again.',
-      });
-      await loadState();
-    } catch (err: any) {
-      addToast({ type: 'error', title: 'Undo Failed', message: err.message });
     } finally {
       if (mountedRef.current) setBusyActionId(null);
     }
@@ -1241,11 +1316,98 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
     [activeShowGroups, caughtUpShowGroups]
   );
 
+  const totalUnseen = useMemo(
+    () =>
+      allShowGroups.reduce((sum, show) => {
+        const count =
+          typeof show.rule?.unseen_count === 'number'
+            ? Math.max(0, show.rule.unseen_count)
+            : show.activeCount;
+        return sum + count;
+      }, 0),
+    [allShowGroups]
+  );
+
   const activeShow = useMemo(() => {
     if (allShowGroups.length === 0) return null;
     const targetId = selectedShowId || selectedRuleFilter;
     return (targetId ? allShowGroups.find((g) => g.id === targetId) : null) || allShowGroups[0];
   }, [allShowGroups, selectedRuleFilter, selectedShowId]);
+
+  const handleSelectVariant = useCallback(
+    async (
+      slotKey: string,
+      canonicalDet: TrackedEpisodeRelease,
+      variant: TrackedEpisodeVariant
+    ) => {
+      if (
+        String(variant.chat_id) === String(canonicalDet.chat_id) &&
+        variant.message_id === canonicalDet.message_id
+      ) {
+        setSelectedVariantBySlot((prev) => {
+          if (!(slotKey in prev)) return prev;
+          const next = { ...prev };
+          delete next[slotKey];
+          return next;
+        });
+        return;
+      }
+
+      const prevSelectedId = selectedVariantBySlot[slotKey];
+      const prevDet = canonicalDet;
+      setSelectedVariantBySlot((prev) => ({ ...prev, [slotKey]: variant.id }));
+      setDetections((prev) =>
+        prev.map((d) =>
+          d.id === canonicalDet.id ? applyVariantToDetection(d, variant) : d
+        )
+      );
+
+      const isPersistedVariant = Boolean(
+        canonicalDet.variants?.some((v) => v.id === variant.id)
+      );
+      if (!isPersistedVariant) return;
+
+      const reqSeq = (variantReqSeqRef.current[canonicalDet.id] || 0) + 1;
+      variantReqSeqRef.current[canonicalDet.id] = reqSeq;
+
+      try {
+        const res = await api.selectDetectionVariant(canonicalDet.id, variant.id);
+        if (!mountedRef.current || variantReqSeqRef.current[canonicalDet.id] !== reqSeq) {
+          return;
+        }
+        if (res?.detection) {
+          setDetections((prev) =>
+            prev.map((d) => (d.id === res.detection.id ? { ...d, ...res.detection } : d))
+          );
+        }
+        setSelectedVariantBySlot((prev) => {
+          if (prev[slotKey] !== variant.id) return prev;
+          const next = { ...prev };
+          delete next[slotKey];
+          return next;
+        });
+      } catch (err: any) {
+        if (!mountedRef.current || variantReqSeqRef.current[canonicalDet.id] !== reqSeq) {
+          return;
+        }
+        setDetections((prev) =>
+          prev.map((d) => (d.id === prevDet.id ? prevDet : d))
+        );
+        setSelectedVariantBySlot((prev) => {
+          const next = { ...prev };
+          if (prevSelectedId === undefined) delete next[slotKey];
+          else next[slotKey] = prevSelectedId;
+          return next;
+        });
+        addToast({
+          type: 'error',
+          title: 'Quality Switch Failed',
+          message: err?.message || 'Could not switch episode quality.',
+        });
+      }
+    },
+    [selectedVariantBySlot, addToast]
+  );
 
   const handleLaunchAutoPlaylist = async () => {
     if (!activeShow || !activeShow.rule) return;
@@ -1265,18 +1427,23 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
         addToast({ type: 'info', title: 'Auto Playlist', message: `All ${currentSeason.seasonLabel} episodes already watched.` });
         return;
       }
-      const items: CinemaVideo[] = unwatched.map((d) => ({
-        chat_id: d.chat_id,
-        message_id: d.message_id,
-        filename: d.filename,
-        series_name: d.series_title,
-        season: d.season,
-        episode: d.episode_start,
-        file_size: d.file_size || 0,
-        size: d.file_size || 0,
-        playback_seconds: 0,
-        title: d.episode_label,
-      }));
+      const items: CinemaVideo[] = unwatched.map((d) => {
+        const slotKey = getEpisodeSlotKey(activeShow.id, d);
+        const variants = buildEpisodeVariants([d]);
+        const chosen = findActiveVariant(d, variants, selectedVariantBySlot[slotKey]);
+        return {
+          chat_id: chosen.chat_id,
+          message_id: chosen.message_id,
+          filename: chosen.filename,
+          series_name: d.series_title,
+          season: d.season,
+          episode: d.episode_start,
+          file_size: chosen.file_size || 0,
+          size: chosen.file_size || 0,
+          playback_seconds: 0,
+          title: d.episode_label,
+        };
+      });
       await api.launchVlcBatch(items, `${activeShow.title} — ${currentSeason.seasonLabel}`);
       addToast({ type: 'success', title: 'Auto Playlist → VLC', message: `${unwatched.length} episode(s) queued for ${activeShow.title}` });
     } catch (err: any) {
@@ -2235,39 +2402,6 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
       {/* Collapsible Sniffer Channels & Feed Drawer (injected by SnifferView) */}
       {snifferDrawerSlot}
 
-      {/* Auto-watched notification banner */}
-      {autoWatchedBanner && (
-        <div className="shrink-0 px-3 py-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200 text-xs flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-            <span className="truncate">
-              Moved <span className="font-semibold">{autoWatchedBanner.seriesTitle}</span>
-              {autoWatchedBanner.episodeLabel ? ` ${autoWatchedBanner.episodeLabel}` : ''} to Watched (≥90% playback).
-            </span>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={busyActionId !== null}
-              onClick={() => void handleUndoAutoWatched(autoWatchedBanner.detectionId)}
-              className="h-6 px-2 text-[11px] gap-1 border-emerald-500/40 hover:bg-emerald-500/20 cursor-pointer"
-            >
-              <Undo2 className="w-3 h-3" />
-              <span>Undo</span>
-            </Button>
-            <button
-              type="button"
-              onClick={() => setAutoWatchedBanner(null)}
-              aria-label="Dismiss auto-watched notice"
-              className="p-0.5 text-emerald-700/70 dark:text-emerald-300/70 hover:text-foreground cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-      )}
-
       {loadError && (
         <div className="shrink-0 p-2.5 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-xs flex items-center justify-between gap-2">
           <span className="flex items-center gap-2 min-w-0">
@@ -2304,10 +2438,16 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                   Tracked Shows ({allShowGroups.length})
                 </span>
                 <div className="flex items-center gap-1.5 shrink-0">
-                  {activeDetections.length > 0 && (
-                    <Badge variant="secondary" className="text-[9px] h-4 px-1.5 font-mono">
-                      {activeDetections.length} New
-                    </Badge>
+                  {totalUnseen > 0 && (
+                    <span
+                      title={`${totalUnseen} unwatched new episode${totalUnseen === 1 ? '' : 's'}`}
+                      aria-label={`${totalUnseen} unwatched new episode${totalUnseen === 1 ? '' : 's'}`}
+                      className="inline-flex items-center h-5 px-2 rounded-full border border-emerald-500/70 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-mono shadow-[0_0_12px_rgba(16,185,129,0.4)] shrink-0"
+                    >
+                      <span className="tabular-nums font-semibold leading-none">
+                        {totalUnseen}
+                      </span>
+                    </span>
                   )}
                   {loading && <span className="text-[10px] text-muted-foreground">Refreshing...</span>}
                 </div>
@@ -2324,6 +2464,11 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                     ? Math.max(1, show.rule.last_season)
                     : 1);
                 const isEnabled = show.rule?.enabled ?? true;
+                const unseenCount =
+                  typeof show.rule?.unseen_count === 'number'
+                    ? Math.max(0, show.rule.unseen_count)
+                    : show.activeCount;
+                const hasNew = unseenCount > 0 || Boolean(show.rule?.has_new_episodes);
                 const posterSrc = show.rule?.poster_url?.trim() || undefined;
                 const thumbSrc =
                   posterSrc ||
@@ -2333,6 +2478,7 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                   <MediaCollectionListItem
                     key={show.id}
                     selected={isSelected}
+                    highlighted={hasNew}
                     onClick={() => {
                       setSelectedShowId(show.id);
                       setSelectedRuleFilter(show.rule?.id ?? null);
@@ -2356,19 +2502,26 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                     ]}
                     accentDate={show.latestDateFormatted || null}
                     statusIndicator={
-                      show.rule ? (
+                      hasNew && unseenCount > 0 ? (
                         <span
-                          title={isEnabled ? 'Watching' : 'Paused'}
-                          className={`w-2 h-2 rounded-full shrink-0 ${
-                            isEnabled ? 'bg-emerald-500' : 'bg-amber-500/75'
-                          }`}
+                          title={`${unseenCount} unwatched new episode${unseenCount === 1 ? '' : 's'}`}
+                          aria-label={`${unseenCount} unwatched new episode${unseenCount === 1 ? '' : 's'}`}
+                          className="px-1.5 h-4 min-w-4 rounded-full bg-emerald-500/20 border border-emerald-500/50 text-[9px] font-mono font-bold tabular-nums leading-none inline-flex items-center justify-center shrink-0 text-emerald-700 dark:text-emerald-300"
+                        >
+                          {unseenCount}
+                        </span>
+                      ) : show.rule && !isEnabled ? (
+                        <span
+                          title="Paused"
+                          aria-label="Paused"
+                          className="w-2 h-2 rounded-full shrink-0 bg-amber-500/75"
                         />
                       ) : undefined
                     }
                     className={
-                      faded
-                        ? 'opacity-65 hover:opacity-100 transition-opacity'
-                        : !isEnabled
+                      faded && !hasNew
+                        ? 'opacity-65 hover:opacity-100'
+                        : !isEnabled && !hasNew
                         ? 'opacity-70'
                         : undefined
                     }
@@ -2762,20 +2915,21 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                       const renderEpisodeCards = (episodeList: TrackedEpisodeRelease[], faded = false) => {
                         const slotMap = new Map<string, TrackedEpisodeRelease[]>();
                         for (const ep of episodeList) {
-                          const slotKey =
-                            ep.episode_start && ep.episode_start > 0
-                              ? `${activeShow.id}_S${ep.season}_E${ep.episode_start}-${ep.episode_end || ep.episode_start}`
-                              : ep.id;
+                          const slotKey = getEpisodeSlotKey(activeShow.id, ep);
                           const arr = slotMap.get(slotKey);
                           if (arr) arr.push(ep);
                           else slotMap.set(slotKey, [ep]);
                         }
-                        return Array.from(slotMap.entries()).map(([slotKey, variants]) => {
-                          const sortedVariants = [...variants].sort(
-                            (a, b) => (b.quality_score || 0) - (a.quality_score || 0) || (b.file_size || 0) - (a.file_size || 0)
-                          );
+                        return Array.from(slotMap.entries()).map(([slotKey, slotEpisodes]) => {
+                          const sortedVariants = buildEpisodeVariants(slotEpisodes);
                           const selectedId = selectedVariantBySlot[slotKey];
-                          const det = sortedVariants.find((v) => v.id === selectedId) || sortedVariants[0];
+                          const canonicalDet = slotEpisodes[0];
+                          const activeVariant = findActiveVariant(
+                            canonicalDet,
+                            sortedVariants,
+                            selectedId
+                          );
+                          const det = applyVariantToDetection(canonicalDet, activeVariant);
                           const hasMultipleQualities = sortedVariants.length > 1;
                           const shortQuality = getShortQualityLabel(det.quality_label, det.quality_score);
 
@@ -2852,6 +3006,8 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                                         <DropdownMenuTrigger asChild>
                                           <button
                                             type="button"
+                                            onPointerDown={(e) => e.stopPropagation()}
+                                            onKeyDown={(e) => e.stopPropagation()}
                                             onClick={(e) => e.stopPropagation()}
                                             className="bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded shadow-xs inline-flex items-center gap-0.5 cursor-pointer"
                                             title={`${det.quality_label} — click to switch quality (${sortedVariants.length} options)`}
@@ -2862,27 +3018,33 @@ export const SeriesWatchlistPanel: React.FC<SeriesWatchlistPanelProps> = ({
                                         </DropdownMenuTrigger>
                                         <DropdownMenuContent
                                           align="start"
-                                          className="w-48 bg-card border-border shadow-md"
+                                          className="w-56 bg-card border-border shadow-md"
+                                          onPointerDown={(e) => e.stopPropagation()}
+                                          onKeyDown={(e) => e.stopPropagation()}
                                           onClick={(e) => e.stopPropagation()}
                                         >
                                           {sortedVariants.map((variant) => {
                                             const vShort = getShortQualityLabel(variant.quality_label, variant.quality_score);
-                                            const isPicked = variant.id === det.id;
+                                            const vLabel =
+                                              variant.quality_label &&
+                                              variant.quality_label.toLowerCase() !== vShort.toLowerCase()
+                                                ? `${vShort} • ${variant.quality_label}`
+                                                : vShort;
+                                            const isPicked =
+                                              String(variant.chat_id) === String(det.chat_id) &&
+                                              variant.message_id === det.message_id;
                                             return (
                                               <DropdownMenuItem
                                                 key={variant.id}
-                                                onClick={() =>
-                                                  setSelectedVariantBySlot((prev) => ({
-                                                    ...prev,
-                                                    [slotKey]: variant.id,
-                                                  }))
+                                                onSelect={() =>
+                                                  void handleSelectVariant(slotKey, canonicalDet, variant)
                                                 }
-                                                className="cursor-pointer justify-between text-xs py-1.5"
+                                                className="cursor-pointer justify-between text-xs py-1.5 gap-2"
                                               >
                                                 <span className="truncate font-medium">
-                                                  {vShort} • {variant.quality_label}
+                                                  {vLabel}
                                                 </span>
-                                                <span className="font-mono text-[10px] text-muted-foreground shrink-0 ml-2">
+                                                <span className="font-mono text-[10px] text-muted-foreground shrink-0">
                                                   {isPicked ? '✓' : formatBytes(variant.file_size)}
                                                 </span>
                                               </DropdownMenuItem>

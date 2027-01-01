@@ -19,6 +19,7 @@ import {
   FileVideo,
   FolderUp,
   Gauge,
+  Hash,
   Image as ImageIcon,
   Layers,
   MessageSquare,
@@ -34,13 +35,23 @@ import {
 
 const UPLOAD_OPTIONS_STORAGE_KEY = 'tg_upload_options';
 
+interface PersistedUploadTopic {
+  chat_id: string;
+  topic_id: number;
+  topic_title: string;
+}
+
 interface PersistedUploadOptions {
   sendAsDefault?: 'auto' | 'document' | 'media';
   caption?: string;
   silentSend?: boolean;
   maxConcurrency?: number;
   speedLimit?: number;
+  topic?: PersistedUploadTopic | null;
 }
+
+const normalizeUploadChatId = (id: string | number | undefined | null): string =>
+  String(id ?? '').replace(/^-100/, '').replace(/^-/, '');
 
 const loadUploadOptions = (): PersistedUploadOptions => {
   try {
@@ -71,6 +82,23 @@ export const UploaderView: React.FC<{ isDocked?: boolean }> = ({ isDocked = fals
       ? initialOptions.sendAsDefault
       : 'auto'
   );
+  const [persistedTopic, setPersistedTopic] = useState<PersistedUploadTopic | null>(() => {
+    const t = initialOptions.topic;
+    if (t && typeof t === 'object' && Number(t.topic_id) > 0 && t.chat_id) {
+      return {
+        chat_id: String(t.chat_id),
+        topic_id: Number(t.topic_id),
+        topic_title: String(t.topic_title || `Topic #${t.topic_id}`),
+      };
+    }
+    return null;
+  });
+  const activeTopic =
+    persistedTopic &&
+    persistedTopic.topic_id > 0 &&
+    normalizeUploadChatId(persistedTopic.chat_id) === normalizeUploadChatId(selectedChat.id)
+      ? persistedTopic
+      : null;
   const [rejectedFiles, setRejectedFiles] = useState<Array<{ name: string; reason: string }>>([]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -145,12 +173,13 @@ export const UploaderView: React.FC<{ isDocked?: boolean }> = ({ isDocked = fals
           silentSend,
           maxConcurrency,
           speedLimit,
+          topic: persistedTopic,
         })
       );
     } catch (err) {
       console.debug('Storage write unavailable for upload options:', err);
     }
-  }, [sendAsDefault, caption, silentSend, maxConcurrency, speedLimit]);
+  }, [sendAsDefault, caption, silentSend, maxConcurrency, speedLimit, persistedTopic]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -272,6 +301,16 @@ export const UploaderView: React.FC<{ isDocked?: boolean }> = ({ isDocked = fals
     const rawFiles = Array.from(files);
     if (rawFiles.length === 0) return;
 
+    if (selectedChat.is_forum && !activeTopic) {
+      addToast({
+        type: 'warning',
+        title: 'Select a Forum Topic',
+        message: 'Pick a specific topic inside this forum supergroup before uploading.',
+      });
+      setChatPickerOpen(true);
+      return;
+    }
+
     const rejected: Array<{ name: string; reason: string }> = [];
     const validFiles: File[] = [];
     const seenInBatch = new Set<string>();
@@ -279,7 +318,7 @@ export const UploaderView: React.FC<{ isDocked?: boolean }> = ({ isDocked = fals
     const existingActiveKeys = new Set(
       uploadQueueRef.current
         .filter((t) => t.status !== 'completed' && t.status !== 'cancelled' && t.status !== 'canceled')
-        .map((t) => `${t.filename}::${t.fileSize}::${String(t.chatId)}`)
+        .map((t) => `${t.filename}::${t.fileSize}::${String(t.chatId)}::${t.topicId ?? ''}`)
     );
 
     for (const file of rawFiles) {
@@ -289,7 +328,7 @@ export const UploaderView: React.FC<{ isDocked?: boolean }> = ({ isDocked = fals
         continue;
       }
 
-      const dupKey = `${file.name}::${file.size}::${String(selectedChat.id)}`;
+      const dupKey = `${file.name}::${file.size}::${String(selectedChat.id)}::${activeTopic?.topic_id ?? ''}`;
       if (existingActiveKeys.has(dupKey) || seenInBatch.has(dupKey)) {
         rejected.push({ name: displayName, reason: 'Already queued for this destination' });
         continue;
@@ -346,6 +385,8 @@ export const UploaderView: React.FC<{ isDocked?: boolean }> = ({ isDocked = fals
         fileSize: file.size,
         chatId: selectedChat.id,
         chatName: selectedChat.name,
+        topicId: activeTopic?.topic_id ?? null,
+        topicTitle: activeTopic?.topic_title ?? null,
         caption: formatCaptionTemplate(caption, file.name, startIndex + idx + 1),
         silent: silentSend,
         sendAs: sendAsDefault,
@@ -483,6 +524,40 @@ export const UploaderView: React.FC<{ isDocked?: boolean }> = ({ isDocked = fals
     processNextUploadRef.current = processNextUpload;
   });
 
+  // Automatically start the next queued browser upload whenever a server-side task finishes/frees a slot
+  const slotSignature = uploadQueue
+    .filter(
+      (t) =>
+        t.isTransferring ||
+        (Boolean(t.transferredToServer) &&
+          ['queued', 'preparing', 'buffering', 'streaming', 'splitting', 'uploading', 'retrying'].includes(t.status))
+    )
+    .map((t) => t.id)
+    .join('|');
+  const runnableQueuedCount = uploadQueue.filter(
+    (t) =>
+      (t.status === 'queued' || t.status === 'preparing' || t.status === 'streaming') &&
+      !t.transferredToServer &&
+      !t.isTransferring &&
+      Boolean(t.file)
+  ).length;
+
+  useEffect(() => {
+    if (runnableQueuedCount <= 0) return;
+    const retryTimers = retryTimersRef.current;
+    const timer = setTimeout(() => {
+      retryTimers.delete(timer);
+      if (mountedRef.current) {
+        void processNextUploadRef.current(uploadQueueRef.current);
+      }
+    }, 50);
+    retryTimers.add(timer);
+    return () => {
+      clearTimeout(timer);
+      retryTimers.delete(timer);
+    };
+  }, [slotSignature, runnableQueuedCount, maxConcurrency]);
+
   const uploadDirect = async (task: UploadTask) => {
     const formData = new FormData();
     if (task.file) {
@@ -491,6 +566,10 @@ export const UploaderView: React.FC<{ isDocked?: boolean }> = ({ isDocked = fals
     formData.append('upload_id', task.id);
     formData.append('chat_id', String(task.chatId));
     if (task.chatName) formData.append('chat_name', task.chatName);
+    if (task.topicId && task.topicId > 0) {
+      formData.append('topic_id', String(task.topicId));
+      if (task.topicTitle) formData.append('topic_title', task.topicTitle);
+    }
     if (task.customFilename) formData.append('filename', task.customFilename);
     if (task.caption) formData.append('caption', task.caption);
     formData.append('silent', (task.silent ?? silentSend) ? 'true' : 'false');
@@ -684,6 +763,8 @@ export const UploaderView: React.FC<{ isDocked?: boolean }> = ({ isDocked = fals
         total_size: totalSize,
         chat_id: task.chatId,
         chat_name: task.chatName,
+        topic_id: task.topicId && task.topicId > 0 ? task.topicId : undefined,
+        topic_title: task.topicId && task.topicId > 0 && task.topicTitle ? task.topicTitle : undefined,
         caption: task.caption,
         silent: task.silent ?? silentSend,
         send_as: task.sendAs,
@@ -1104,6 +1185,25 @@ export const UploaderView: React.FC<{ isDocked?: boolean }> = ({ isDocked = fals
               {selectedChat.username && (
                 <span className="text-xs font-normal text-muted-foreground truncate">(@{selectedChat.username})</span>
               )}
+              {activeTopic ? (
+                <Badge
+                  variant="outline"
+                  className="text-[10px] h-5 px-1.5 gap-1 border-primary/35 bg-primary/10 text-primary max-w-[200px]"
+                  title={`Topic: ${activeTopic.topic_title}`}
+                >
+                  <Hash className="w-2.5 h-2.5 shrink-0" />
+                  <span className="truncate">{activeTopic.topic_title}</span>
+                </Badge>
+              ) : selectedChat.is_forum ? (
+                <button
+                  type="button"
+                  onClick={() => setChatPickerOpen(true)}
+                  className="inline-flex items-center gap-1 h-5 px-1.5 rounded-full border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400 text-[10px] font-medium cursor-pointer hover:bg-amber-500/20"
+                >
+                  <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
+                  <span>Select topic required</span>
+                </button>
+              ) : null}
             </div>
           </div>
         </div>
@@ -1467,6 +1567,16 @@ export const UploaderView: React.FC<{ isDocked?: boolean }> = ({ isDocked = fals
                           <span className="truncate max-w-[180px]" title={`Destination: ${task.chatName}`}>
                             To: {task.chatName}
                           </span>
+                          {(task.topicId || task.topicTitle) && (
+                            <Badge
+                              variant="outline"
+                              className="text-[10px] h-4 px-1.5 gap-0.5 border-primary/30 bg-primary/10 text-primary max-w-[160px]"
+                              title={`Topic: ${task.topicTitle || `Topic #${task.topicId}`}`}
+                            >
+                              <Hash className="w-2.5 h-2.5 shrink-0" />
+                              <span className="truncate">{task.topicTitle || `Topic #${task.topicId}`}</span>
+                            </Badge>
+                          )}
                           {task.sendAs && task.sendAs !== 'auto' && (
                             <Badge variant="outline" className="text-[10px] h-4 px-1.5">
                               {task.sendAs === 'document' ? 'As File' : 'Streaming'}
@@ -1628,7 +1738,20 @@ export const UploaderView: React.FC<{ isDocked?: boolean }> = ({ isDocked = fals
       <ChatPickerModal
         open={isChatPickerOpen}
         onOpenChange={setChatPickerOpen}
-        onSelect={setSelectedChat}
+        requireTopicForForum
+        selectedTopicId={activeTopic?.topic_id ?? null}
+        onSelect={(chat) => {
+          setSelectedChat(chat);
+          setPersistedTopic(null);
+        }}
+        onSelectTopic={(chat, topic) => {
+          setSelectedChat(chat);
+          setPersistedTopic({
+            chat_id: String(chat.id),
+            topic_id: topic.id,
+            topic_title: topic.title,
+          });
+        }}
         selectedChatId={selectedChat.id}
       />
     </div>

@@ -10,7 +10,6 @@ import {
   Send,
   Cpu,
   X,
-  Clock,
   CheckCircle2,
   AlertTriangle,
 } from 'lucide-react';
@@ -130,9 +129,6 @@ interface DiagnosticCardProps {
   label: string;
   statusText: string;
   tone: CardTone;
-  detail?: string;
-  subDetail?: string;
-  monoDetail?: boolean;
 }
 
 const DiagnosticCard: React.FC<DiagnosticCardProps> = ({
@@ -140,44 +136,22 @@ const DiagnosticCard: React.FC<DiagnosticCardProps> = ({
   label,
   statusText,
   tone,
-  detail,
-  subDetail,
-  monoDetail = false,
 }) => {
   const style = toneClasses[tone];
   return (
     <div
-      className={`rounded-xl border ${style.border} bg-background/60 p-3.5 flex flex-col gap-2 transition-colors`}
+      className={`rounded-xl border ${style.border} bg-background/60 px-3 py-2.5 flex items-center justify-between gap-2.5 transition-colors`}
     >
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <div className={`p-1.5 rounded-lg shrink-0 ${style.iconBg} ${style.icon}`}>{icon}</div>
-          <span className="text-xs font-medium text-muted-foreground truncate">{label}</span>
-        </div>
-        <span
-          className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wide shrink-0 ${style.badge}`}
-        >
-          <span className={`h-1.5 w-1.5 rounded-full ${style.dot}`} />
-          {statusText}
-        </span>
+      <div className="flex items-center gap-2.5 min-w-0">
+        <div className={`p-1.5 rounded-lg shrink-0 ${style.iconBg} ${style.icon}`}>{icon}</div>
+        <span className="text-xs font-medium text-foreground whitespace-nowrap">{label}</span>
       </div>
-      {(detail || subDetail) && (
-        <div className="space-y-0.5 min-w-0">
-          {detail && (
-            <div
-              className={`text-xs font-medium text-foreground truncate ${monoDetail ? 'font-mono' : ''}`}
-              title={detail}
-            >
-              {detail}
-            </div>
-          )}
-          {subDetail && (
-            <div className="text-[11px] text-muted-foreground truncate" title={subDetail}>
-              {subDetail}
-            </div>
-          )}
-        </div>
-      )}
+      <span
+        className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wide shrink-0 ${style.badge}`}
+      >
+        <span className={`h-1.5 w-1.5 rounded-full ${style.dot}`} />
+        {statusText}
+      </span>
     </div>
   );
 };
@@ -192,7 +166,6 @@ export const NetworkWatchdogBanner: React.FC = () => {
   const [isOnline, setIsOnline] = useState<boolean>(
     typeof navigator !== 'undefined' ? navigator.onLine !== false : true
   );
-  const [lastSocketReason, setLastSocketReason] = useState<string>('');
   const [lastLanIp, setLastLanIp] = useState<string>('');
 
   const [showOverlay, setShowOverlay] = useState<boolean>(false);
@@ -232,7 +205,6 @@ export const NetworkWatchdogBanner: React.FC = () => {
       setBackendReachable(data.backend_ok !== false);
       setIsOnline(Boolean(data.online));
       if (data.lan_ip) setLastLanIp(data.lan_ip);
-      if (data.reason) setLastSocketReason(data.reason);
     } else {
       setBackendReachable(false);
     }
@@ -424,7 +396,6 @@ export const NetworkWatchdogBanner: React.FC = () => {
     const handleBrowserOffline = () => {
       setBrowserOnline(false);
       setIsOnline(false);
-      setLastSocketReason('browser_offline');
     };
 
     window.addEventListener('online', handleBrowserOnline);
@@ -432,7 +403,6 @@ export const NetworkWatchdogBanner: React.FC = () => {
 
     const unsubNetwork = socketService.onNetworkStatus((data) => {
       setIsOnline(Boolean(data.online));
-      if (data.reason) setLastSocketReason(data.reason);
       if (data.ip) setLastLanIp(data.ip);
       if (data.online) {
         socketService.requestQueueSnapshot();
@@ -480,21 +450,11 @@ export const NetworkWatchdogBanner: React.FC = () => {
   if (justReconnected && !showOverlay) {
     return (
       <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[100] pointer-events-none px-4">
-        <div className="pointer-events-auto flex items-center gap-2.5 rounded-full border border-emerald-500/40 bg-card/95 px-4 py-2 shadow-xl backdrop-blur-md animate-in fade-in slide-in-from-top-2 duration-300">
-          <div className="flex h-6 w-6 items-center justify-center rounded-full bg-emerald-500/20 text-emerald-600 dark:text-emerald-400">
-            <CheckCircle2 className="h-4 w-4" />
+        <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-emerald-500/40 bg-card/95 px-4 py-2 shadow-xl backdrop-blur-md animate-in fade-in slide-in-from-top-2 duration-300">
+          <div className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-500/20 text-emerald-600 dark:text-emerald-400">
+            <CheckCircle2 className="h-3.5 w-3.5" />
           </div>
           <span className="text-xs font-semibold text-foreground">Network Reconnected</span>
-          {(diagnostics?.lan_ip || lastLanIp) && (
-            <span className="hidden sm:inline font-mono text-[11px] text-muted-foreground">
-              LAN {diagnostics?.lan_ip || lastLanIp}
-            </span>
-          )}
-          {typeof diagnostics?.probe_latency_ms === 'number' && (
-            <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
-              {Math.round(diagnostics.probe_latency_ms)} ms
-            </span>
-          )}
         </div>
       </div>
     );
@@ -539,17 +499,12 @@ export const NetworkWatchdogBanner: React.FC = () => {
 
   const internetOnline = browserOnline && isOnline;
   const effectiveLanIp = diagnostics?.lan_ip || lastLanIp || '';
-  const latencyMs =
-    typeof diagnostics?.probe_latency_ms === 'number'
-      ? `${Math.round(diagnostics.probe_latency_ms)} ms`
-      : undefined;
-  const internetReason =
-    diagnostics?.reason || lastSocketReason || (browserOnline ? undefined : 'Browser offline');
 
   const telegramConnected = diagnostics ? Boolean(diagnostics.telegram_connected) : false;
   const telegramState = diagnostics?.telegram_state?.toLowerCase() || '';
   const telegramReconnecting =
     !telegramConnected &&
+    !telegramState.includes('disconnect') &&
     (telegramState.includes('reconnect') ||
       telegramState.includes('connect') ||
       (diagnostics?.telegram_reconnect_attempts ?? 0) > 0);
@@ -605,7 +560,7 @@ export const NetworkWatchdogBanner: React.FC = () => {
       aria-modal="true"
       aria-labelledby="network-watchdog-title"
     >
-      <div className="w-full max-w-2xl rounded-2xl border border-border bg-card shadow-2xl overflow-hidden">
+      <div className="w-full max-w-lg rounded-2xl border border-border bg-card shadow-2xl overflow-hidden">
         {/* Header */}
         <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-4 sm:px-6 sm:py-5">
           <div className="flex items-start gap-3.5 min-w-0">
@@ -621,18 +576,12 @@ export const NetworkWatchdogBanner: React.FC = () => {
               </span>
             </div>
             <div className="min-w-0 space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2
-                  id="network-watchdog-title"
-                  className="text-base sm:text-lg font-semibold text-foreground leading-tight"
-                >
-                  {headline}
-                </h2>
-                <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/15 border border-rose-500/30 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-rose-700 dark:text-rose-300">
-                  <Clock className="h-3 w-3" />
-                  Offline for {formatDuration(downtimeSeconds)}
-                </span>
-              </div>
+              <h2
+                id="network-watchdog-title"
+                className="text-base sm:text-lg font-semibold text-foreground leading-tight"
+              >
+                {headline}
+              </h2>
               <p className="text-xs sm:text-sm text-muted-foreground leading-relaxed">
                 {subHeadline}
               </p>
@@ -650,16 +599,14 @@ export const NetworkWatchdogBanner: React.FC = () => {
           </button>
         </div>
 
-        {/* Live Diagnostic Cards */}
-        <div className="p-5 sm:p-6">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+        {/* Live Diagnostic Grid */}
+        <div className="p-4 sm:p-5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <DiagnosticCard
               icon={internetOnline ? <Globe className="h-4 w-4" /> : <WifiOff className="h-4 w-4" />}
-              label="Internet / Carrier"
+              label="Internet"
               statusText={internetOnline ? 'Online' : 'Offline'}
               tone={internetOnline ? 'emerald' : 'rose'}
-              detail={latencyMs ? `Latency: ${latencyMs}` : internetOnline ? 'Reachable' : 'No carrier'}
-              subDetail={internetReason}
             />
 
             <DiagnosticCard
@@ -667,9 +614,6 @@ export const NetworkWatchdogBanner: React.FC = () => {
               label="LAN IP"
               statusText={effectiveLanIp ? 'Assigned' : 'None'}
               tone={effectiveLanIp ? 'emerald' : 'neutral'}
-              detail={effectiveLanIp || 'Unavailable'}
-              subDetail={effectiveLanIp ? 'Local interface' : 'Waiting for DHCP'}
-              monoDetail
             />
 
             <DiagnosticCard
@@ -677,42 +621,20 @@ export const NetworkWatchdogBanner: React.FC = () => {
               label="Backend API"
               statusText={backendReachable ? 'Reachable' : 'Unreachable'}
               tone={backendReachable ? 'emerald' : 'rose'}
-              detail={backendReachable ? 'Responding normally' : 'Connection refused / timeout'}
-              subDetail={
-                diagnostics?.checked_at
-                  ? `Checked ${new Date(diagnostics.checked_at).toLocaleTimeString()}`
-                  : undefined
-              }
             />
 
             <DiagnosticCard
               icon={<Radio className="h-4 w-4" />}
-              label="Realtime Socket"
+              label="Realtime"
               statusText={socketStatusLabel}
               tone={socketTone}
-              detail={
-                isSocketConnected
-                  ? 'Live telemetry active'
-                  : internetOnline
-                    ? 'Attempting handshake...'
-                    : 'Waiting for network'
-              }
-              subDetail="Socket.IO transport"
             />
 
             <DiagnosticCard
               icon={<Send className="h-4 w-4" />}
-              label="Telegram MTProto"
+              label="Telegram"
               statusText={telegramStatusLabel}
               tone={telegramTone}
-              detail={
-                diagnostics?.telegram_reconnect_attempts
-                  ? `Attempts: ${diagnostics.telegram_reconnect_attempts}`
-                  : telegramConnected
-                    ? 'Session active'
-                    : diagnostics?.telegram_state || 'Waiting to reconnect'
-              }
-              subDetail={diagnostics?.telegram_last_error || undefined}
             />
 
             <DiagnosticCard
@@ -720,12 +642,6 @@ export const NetworkWatchdogBanner: React.FC = () => {
               label="Rust Core"
               statusText={rustStatusLabel}
               tone={rustTone}
-              detail={
-                diagnostics !== null
-                  ? `Active accounts: ${diagnostics.active_accounts ?? 0}`
-                  : 'Awaiting diagnostics'
-              }
-              subDetail={diagnostics?.rust_url || undefined}
             />
           </div>
         </div>

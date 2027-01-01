@@ -452,3 +452,14 @@
   width: 38%;
   animation: tg-progress-slide 1.3s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
+
+:root {
+  --dock-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --dock-duration: 320ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dock-duration: 0ms;
+  }
+}

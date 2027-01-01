@@ -136,7 +136,7 @@ async def test_website_probe_and_subtitles_use_ram_buffer_and_clean_fallback():
     mock_sub_proc.communicate = AsyncMock(return_value=(b"", b""))
 
     async def fake_exec(*cmd, **kwargs):
-        if cmd[0] == "ffprobe":
+        if Path(cmd[0]).name == "ffprobe":
             return mock_probe_proc
         return mock_sub_proc
 

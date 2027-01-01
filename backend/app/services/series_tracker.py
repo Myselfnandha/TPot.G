@@ -635,6 +635,7 @@ class SeriesTrackerService:
                     auto_save_me INTEGER NOT NULL DEFAULT 1,
                     enabled INTEGER NOT NULL DEFAULT 1,
                     last_scanned_at REAL DEFAULT 0,
+                    last_seen_at REAL NOT NULL DEFAULT 0,
                     created_at REAL NOT NULL,
                     updated_at REAL NOT NULL
                 );
@@ -652,6 +653,7 @@ class SeriesTrackerService:
                 ("web_latest_episode", "INTEGER DEFAULT NULL"),
                 ("language", "TEXT DEFAULT NULL"),
                 ("genres_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("last_seen_at", "REAL NOT NULL DEFAULT 0"),
             ):
                 try:
                     conn.execute(f"ALTER TABLE tracked_series ADD COLUMN {col_name} {col_def};")
@@ -709,9 +711,52 @@ class SeriesTrackerService:
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_tracked_releases_user ON tracked_episode_releases(user_id, updated_at DESC);"
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS tracked_episode_variants (
+                    id TEXT PRIMARY KEY,
+                    detection_id TEXT NOT NULL,
+                    rule_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL DEFAULT 'default',
+                    chat_id TEXT NOT NULL,
+                    chat_title TEXT DEFAULT '',
+                    message_id INTEGER NOT NULL,
+                    filename TEXT NOT NULL,
+                    clean_name TEXT NOT NULL,
+                    file_size INTEGER NOT NULL DEFAULT 0,
+                    resolution INTEGER NOT NULL DEFAULT 0,
+                    quality_label TEXT NOT NULL,
+                    quality_score INTEGER NOT NULL DEFAULT 0,
+                    posted_at REAL NOT NULL DEFAULT 0,
+                    detected_at REAL NOT NULL,
+                    updated_at REAL NOT NULL,
+                    UNIQUE(detection_id, chat_id, message_id)
+                );
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_tracked_variants_detection ON tracked_episode_variants(detection_id, resolution DESC, quality_score DESC);"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_tracked_variants_rule ON tracked_episode_variants(rule_id);"
+            )
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO tracked_episode_variants (
+                    id, detection_id, rule_id, user_id, chat_id, chat_title, message_id,
+                    filename, clean_name, file_size, resolution, quality_label, quality_score,
+                    posted_at, detected_at, updated_at
+                )
+                SELECT
+                    'var_' || id, id, rule_id, user_id, chat_id, chat_title, message_id,
+                    filename, clean_name, file_size, resolution, quality_label, quality_score,
+                    posted_at, detected_at, updated_at
+                FROM tracked_episode_releases;
+                """
+            )
             conn.commit()
 
-    def _row_to_rule(self, row: sqlite3.Row) -> Dict[str, Any]:
+    def _row_to_rule(self, row: sqlite3.Row, unseen_count: Optional[int] = None) -> Dict[str, Any]:
         keys = row.keys()
         last_s = int(row["last_season"] or 0)
         last_e = int(row["last_episode"] or 0)
@@ -723,6 +768,12 @@ class SeriesTrackerService:
         ended_seasons = sorted({int(s) for s in raw_ended if isinstance(s, (int, str)) and str(s).isdigit() and int(s) > 0})
         raw_genres = json.loads(row["genres_json"] or "[]") if "genres_json" in keys else []
         genres = [str(g).strip() for g in raw_genres if str(g).strip()]
+        last_seen_at = float(row["last_seen_at"] or 0.0) if "last_seen_at" in keys else 0.0
+        if unseen_count is None:
+            raw_unseen = row["unseen_count"] if "unseen_count" in keys else 0
+        else:
+            raw_unseen = unseen_count
+        safe_unseen = max(0, int(raw_unseen or 0))
         return {
             "id": row["id"],
             "user_id": row["user_id"],
@@ -751,27 +802,71 @@ class SeriesTrackerService:
             "auto_save_me": bool(row["auto_save_me"]),
             "enabled": bool(row["enabled"]),
             "last_scanned_at": float(row["last_scanned_at"] or 0),
+            "last_seen_at": last_seen_at,
+            "unseen_count": safe_unseen,
+            "has_new_episodes": safe_unseen > 0,
             "created_at": float(row["created_at"]),
             "updated_at": float(row["updated_at"]),
         }
 
-    def _row_to_detection(self, row: sqlite3.Row) -> Dict[str, Any]:
-        cid = str(row["chat_id"])
-        mid = int(row["message_id"])
-        fname = row["filename"]
-        tenant_id = row["user_id"] if row["user_id"] != "default" else None
-
+    def _build_media_urls(
+        self,
+        chat_id: str,
+        message_id: int,
+        filename: str,
+        user_id: str,
+    ) -> Tuple[str, str]:
+        tenant_id = user_id if user_id != "default" else None
         grant_token = ""
         try:
             from app.services.vlc_playback import playback_grants
 
-            grant_token = playback_grants.issue(cid, mid, tenant_id=tenant_id)
+            grant_token = playback_grants.issue(chat_id, message_id, tenant_id=tenant_id)
         except Exception:
             grant_token = ""
 
         q_suffix = f"?grant={urllib.parse.quote(grant_token)}" if grant_token else ""
-        enc_cid = urllib.parse.quote(cid, safe="")
-        enc_fname = urllib.parse.quote(fname, safe="")
+        enc_cid = urllib.parse.quote(chat_id, safe="")
+        enc_fname = urllib.parse.quote(filename, safe="")
+        return (
+            f"/stream/{enc_cid}/{message_id}/{enc_fname}{q_suffix}",
+            f"/dl/{enc_cid}/{message_id}/{enc_fname}{q_suffix}",
+        )
+
+    def _row_to_variant(self, row: sqlite3.Row) -> Dict[str, Any]:
+        cid = str(row["chat_id"])
+        mid = int(row["message_id"])
+        fname = row["filename"]
+        stream_url, download_url = self._build_media_urls(cid, mid, fname, row["user_id"])
+        return {
+            "id": row["id"],
+            "detection_id": row["detection_id"],
+            "rule_id": row["rule_id"],
+            "chat_id": cid,
+            "chat_title": row["chat_title"] or cid,
+            "message_id": mid,
+            "filename": fname,
+            "clean_name": row["clean_name"],
+            "file_size": int(row["file_size"] or 0),
+            "resolution": int(row["resolution"] or 0),
+            "quality_label": row["quality_label"],
+            "quality_score": int(row["quality_score"] or 0),
+            "posted_at": float(row["posted_at"] or 0),
+            "detected_at": float(row["detected_at"]),
+            "updated_at": float(row["updated_at"]),
+            "stream_url": stream_url,
+            "download_url": download_url,
+        }
+
+    def _row_to_detection(
+        self,
+        row: sqlite3.Row,
+        variants: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        cid = str(row["chat_id"])
+        mid = int(row["message_id"])
+        fname = row["filename"]
+        stream_url, download_url = self._build_media_urls(cid, mid, fname, row["user_id"])
         return {
             "id": row["id"],
             "rule_id": row["rule_id"],
@@ -801,20 +896,173 @@ class SeriesTrackerService:
             "posted_at": float(row["posted_at"] or 0),
             "detected_at": float(row["detected_at"]),
             "updated_at": float(row["updated_at"]),
-            "stream_url": f"/stream/{enc_cid}/{mid}/{enc_fname}{q_suffix}",
-            "download_url": f"/dl/{enc_cid}/{mid}/{enc_fname}{q_suffix}",
+            "stream_url": stream_url,
+            "download_url": download_url,
+            "variants": list(variants) if variants is not None else [],
         }
 
+    async def _fetch_variants_by_detection(
+        self,
+        db: aiosqlite.Connection,
+        detection_ids: Sequence[str],
+        user_id: str,
+    ) -> Dict[str, List[Dict[str, Any]]]:
+        unique_ids = list(dict.fromkeys(str(did) for did in detection_ids if did))
+        if not unique_ids:
+            return {}
+        placeholders = ", ".join("?" for _ in unique_ids)
+        cur = await db.execute(
+            f"""
+            SELECT * FROM tracked_episode_variants
+            WHERE user_id = ? AND detection_id IN ({placeholders})
+            ORDER BY resolution DESC, quality_score DESC, file_size DESC, updated_at DESC;
+            """,
+            tuple([user_id, *unique_ids]),
+        )
+        rows = await cur.fetchall()
+        grouped: Dict[str, List[Dict[str, Any]]] = {}
+        seen_keys: Dict[str, Set[Tuple[str, int]]] = {}
+        for row in rows:
+            did = str(row["detection_id"])
+            key = (str(row["chat_id"]), int(row["message_id"]))
+            bucket = seen_keys.setdefault(did, set())
+            if key in bucket:
+                continue
+            bucket.add(key)
+            grouped.setdefault(did, []).append(self._row_to_variant(row))
+        return grouped
+
+    async def _upsert_variant_row(
+        self,
+        db: aiosqlite.Connection,
+        *,
+        detection_id: str,
+        rule_id: str,
+        user_id: str,
+        chat_id: str,
+        chat_title: str,
+        message_id: int,
+        filename: str,
+        clean_name: str,
+        file_size: int,
+        resolution: int,
+        quality_label: str,
+        quality_score: int,
+        posted_at: float,
+        detected_at: float,
+        updated_at: float,
+    ) -> None:
+        await db.execute(
+            """
+            INSERT INTO tracked_episode_variants (
+                id, detection_id, rule_id, user_id, chat_id, chat_title, message_id,
+                filename, clean_name, file_size, resolution, quality_label, quality_score,
+                posted_at, detected_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(detection_id, chat_id, message_id) DO UPDATE SET
+                chat_title = excluded.chat_title,
+                filename = excluded.filename,
+                clean_name = excluded.clean_name,
+                file_size = excluded.file_size,
+                resolution = excluded.resolution,
+                quality_label = excluded.quality_label,
+                quality_score = excluded.quality_score,
+                posted_at = excluded.posted_at,
+                updated_at = excluded.updated_at;
+            """,
+            (
+                f"var_{uuid.uuid4().hex[:12]}",
+                detection_id,
+                rule_id,
+                user_id,
+                str(chat_id),
+                chat_title or str(chat_id),
+                int(message_id),
+                filename,
+                clean_name,
+                int(file_size or 0),
+                int(resolution or 0),
+                quality_label,
+                int(quality_score or 0),
+                float(posted_at or 0.0),
+                float(detected_at),
+                float(updated_at),
+            ),
+        )
+
+    async def _upsert_candidate_variants(
+        self,
+        db: aiosqlite.Connection,
+        *,
+        detection_id: str,
+        rule_id: str,
+        user_id: str,
+        candidates: Sequence[PendingCandidate],
+        now: float,
+    ) -> None:
+        seen: Set[Tuple[str, int]] = set()
+        for cand in candidates:
+            cid = str(cand.chat_id)
+            mid = int(cand.message_id)
+            if (cid, mid) in seen:
+                continue
+            seen.add((cid, mid))
+            await self._upsert_variant_row(
+                db,
+                detection_id=detection_id,
+                rule_id=rule_id,
+                user_id=user_id,
+                chat_id=cid,
+                chat_title=cand.chat_title,
+                message_id=mid,
+                filename=cand.parsed.raw_filename,
+                clean_name=cand.parsed.clean_filename,
+                file_size=cand.parsed.file_size,
+                resolution=cand.parsed.resolution,
+                quality_label=cand.parsed.quality_label,
+                quality_score=cand.parsed.quality_score,
+                posted_at=cand.posted_at,
+                detected_at=now,
+                updated_at=now,
+            )
+
+
+    async def _fetch_unseen_counts(
+        self,
+        db: aiosqlite.Connection,
+        user_id: str,
+        rule_id: Optional[str] = None,
+    ) -> Dict[str, int]:
+        # Glow persists until every new episode for the rule is watched (`status == 'watched'`).
+        # `last_seen_at` is kept on the table only to avoid destructive DROP COLUMN DDL.
+        sql = """
+            SELECT r.id AS rule_id, COUNT(d.id) AS unseen_count
+            FROM tracked_series r
+            LEFT JOIN tracked_episode_releases d
+              ON d.rule_id = r.id
+             AND d.user_id = r.user_id
+             AND d.status != 'watched'
+            WHERE r.user_id = ?
+        """
+        params: List[Any] = [user_id]
+        if rule_id is not None:
+            sql += " AND r.id = ?"
+            params.append(rule_id)
+        sql += " GROUP BY r.id;"
+        cur = await db.execute(sql, tuple(params))
+        rows = await cur.fetchall()
+        return {str(r[0]): int(r[1] or 0) for r in rows}
 
     async def list_rules(self, user_id: str = "default") -> List[Dict[str, Any]]:
         async with aiosqlite.connect(str(self.db_path), timeout=10.0) as db:
             db.row_factory = sqlite3.Row
+            unseen_map = await self._fetch_unseen_counts(db, user_id)
             cur = await db.execute(
                 "SELECT * FROM tracked_series WHERE user_id = ? ORDER BY updated_at DESC;",
                 (user_id,),
             )
             rows = await cur.fetchall()
-            return [self._row_to_rule(r) for r in rows]
+            return [self._row_to_rule(r, unseen_count=unseen_map.get(r["id"], 0)) for r in rows]
 
     async def get_rule(self, rule_id: str, user_id: str = "default") -> Optional[Dict[str, Any]]:
         async with aiosqlite.connect(str(self.db_path), timeout=10.0) as db:
@@ -824,7 +1072,27 @@ class SeriesTrackerService:
                 (rule_id, user_id),
             )
             row = await cur.fetchone()
-            return self._row_to_rule(row) if row else None
+            if not row:
+                return None
+            unseen_map = await self._fetch_unseen_counts(db, user_id, rule_id=rule_id)
+            return self._row_to_rule(row, unseen_count=unseen_map.get(rule_id, 0))
+
+    async def get_detection(
+        self,
+        detection_id: str,
+        user_id: str = "default",
+    ) -> Optional[Dict[str, Any]]:
+        async with aiosqlite.connect(str(self.db_path), timeout=10.0) as db:
+            db.row_factory = sqlite3.Row
+            cur = await db.execute(
+                "SELECT * FROM tracked_episode_releases WHERE id = ? AND user_id = ? LIMIT 1;",
+                (detection_id, user_id),
+            )
+            row = await cur.fetchone()
+            if not row:
+                return None
+            variants_map = await self._fetch_variants_by_detection(db, [detection_id], user_id)
+            return self._row_to_detection(row, variants=variants_map.get(detection_id, []))
 
     async def list_detections(
         self,
@@ -855,7 +1123,12 @@ class SeriesTrackerService:
                 tuple(params),
             )
             rows = await cur.fetchall()
-            return [self._row_to_detection(r) for r in rows]
+            variants_map = await self._fetch_variants_by_detection(
+                db,
+                [str(r["id"]) for r in rows],
+                user_id,
+            )
+            return [self._row_to_detection(r, variants=variants_map.get(str(r["id"]), [])) for r in rows]
 
     async def _reconcile_rule_cutoff(
         self,
@@ -1063,7 +1336,8 @@ class SeriesTrackerService:
             row = await cur.fetchone()
             if row is None:
                 raise RuntimeError(f"Failed to reload tracked series rule {rule_id}")
-            rule = self._row_to_rule(row)
+            unseen_map = await self._fetch_unseen_counts(db, user_id, rule_id=rule_id)
+            rule = self._row_to_rule(row, unseen_count=unseen_map.get(rule_id, 0))
 
         await self._emit_state_update("series_tracker:rules_updated", {"rule": rule}, user_id)
         return rule
@@ -1216,7 +1490,8 @@ class SeriesTrackerService:
             await db.commit()
             if row is None:
                 return None
-            rule = self._row_to_rule(row)
+            unseen_map = await self._fetch_unseen_counts(db, user_id, rule_id=rule_id)
+            rule = self._row_to_rule(row, unseen_count=unseen_map.get(rule_id, 0))
 
         await self._emit_state_update("series_tracker:rules_updated", {"rule": rule}, user_id)
         return rule
@@ -1232,6 +1507,10 @@ class SeriesTrackerService:
         async with aiosqlite.connect(str(self.db_path), timeout=10.0) as db:
             cur = await db.execute(
                 "DELETE FROM tracked_series WHERE id = ? AND user_id = ?;",
+                (rule_id, user_id),
+            )
+            await db.execute(
+                "DELETE FROM tracked_episode_variants WHERE rule_id = ? AND user_id = ?;",
                 (rule_id, user_id),
             )
             await db.execute(
@@ -1379,11 +1658,16 @@ class SeriesTrackerService:
             updated = await cur2.fetchone()
             if updated is None:
                 return None
-            result = self._row_to_detection(updated)
+            variants_map = await self._fetch_variants_by_detection(db, [detection_id], user_id)
+            result = self._row_to_detection(updated, variants=variants_map.get(detection_id, []))
 
             cur_rule = await db.execute("SELECT * FROM tracked_series WHERE id = ?;", (rule_id,))
             rule_row = await cur_rule.fetchone()
-            updated_rule = self._row_to_rule(rule_row) if rule_row else None
+            if rule_row:
+                unseen_map = await self._fetch_unseen_counts(db, user_id, rule_id=rule_id)
+                updated_rule = self._row_to_rule(rule_row, unseen_count=unseen_map.get(rule_id, 0))
+            else:
+                updated_rule = None
 
         payload: Dict[str, Any] = {
             "detection": result,
@@ -1470,11 +1754,16 @@ class SeriesTrackerService:
             updated = await cur2.fetchone()
             if updated is None:
                 return None
-            result = self._row_to_detection(updated)
+            variants_map = await self._fetch_variants_by_detection(db, [detection_id], user_id)
+            result = self._row_to_detection(updated, variants=variants_map.get(detection_id, []))
 
             cur_rule = await db.execute("SELECT * FROM tracked_series WHERE id = ?;", (rule_id,))
             rule_row = await cur_rule.fetchone()
-            updated_rule = self._row_to_rule(rule_row) if rule_row else None
+            if rule_row:
+                unseen_map = await self._fetch_unseen_counts(db, user_id, rule_id=rule_id)
+                updated_rule = self._row_to_rule(rule_row, unseen_count=unseen_map.get(rule_id, 0))
+            else:
+                updated_rule = None
 
         payload: Dict[str, Any] = {
             "detection": result,
@@ -1564,7 +1853,8 @@ class SeriesTrackerService:
                     c2 = await db.execute("SELECT * FROM tracked_series WHERE id = ?;", (rule["id"],))
                     u_row = await c2.fetchone()
                     if u_row:
-                        updated_rules.append(self._row_to_rule(u_row))
+                        u_unseen = await self._fetch_unseen_counts(db, user_id, rule_id=rule["id"])
+                        updated_rules.append(self._row_to_rule(u_row, unseen_count=u_unseen.get(rule["id"], 0)))
             if updated_rules:
                 await db.commit()
 
@@ -1640,7 +1930,14 @@ class SeriesTrackerService:
                             c2 = await db.execute("SELECT * FROM tracked_series WHERE id = ?;", (rule["id"],))
                             u_row = await c2.fetchone()
                             if u_row:
-                                advanced_rules.append((self._row_to_rule(u_row), curr_pos, parsed.episode_label))
+                                u_unseen = await self._fetch_unseen_counts(db, user_id, rule_id=rule["id"])
+                                advanced_rules.append(
+                                    (
+                                        self._row_to_rule(u_row, unseen_count=u_unseen.get(rule["id"], 0)),
+                                        curr_pos,
+                                        parsed.episode_label,
+                                    )
+                                )
                     if advanced_rules:
                         await db.commit()
 
@@ -1661,18 +1958,49 @@ class SeriesTrackerService:
         return cleared + len(advanced_rules)
 
     async def delete_detection(self, detection_id: str, user_id: str = "default") -> bool:
-        """Delete a single detected episode release."""
+        """Delete a single detected episode release and emit its parent rule's fresh unseen count."""
+        rule_id: Optional[str] = None
+        updated_rule: Optional[Dict[str, Any]] = None
         async with aiosqlite.connect(str(self.db_path), timeout=10.0) as db:
+            db.row_factory = sqlite3.Row
+            r_cur = await db.execute(
+                "SELECT rule_id FROM tracked_episode_releases WHERE id = ? AND user_id = ? LIMIT 1;",
+                (detection_id, user_id),
+            )
+            det_row = await r_cur.fetchone()
+            if det_row is not None:
+                rule_id = str(det_row["rule_id"])
+            await db.execute(
+                "DELETE FROM tracked_episode_variants WHERE detection_id = ? AND user_id = ?;",
+                (detection_id, user_id),
+            )
             cur = await db.execute(
                 "DELETE FROM tracked_episode_releases WHERE id = ? AND user_id = ?;",
                 (detection_id, user_id),
             )
             await db.commit()
             deleted = cur.rowcount > 0
+            if deleted and rule_id:
+                rule_cur = await db.execute(
+                    "SELECT * FROM tracked_series WHERE id = ? AND user_id = ? LIMIT 1;",
+                    (rule_id, user_id),
+                )
+                rule_row = await rule_cur.fetchone()
+                if rule_row is not None:
+                    unseen_map = await self._fetch_unseen_counts(db, user_id, rule_id=rule_id)
+                    updated_rule = self._row_to_rule(rule_row, unseen_count=unseen_map.get(rule_id, 0))
         if deleted:
+            payload: Dict[str, Any] = {
+                "deleted_detection_id": detection_id,
+                "reason": "detection_deleted",
+            }
+            if rule_id:
+                payload["rule_id"] = rule_id
+            if updated_rule is not None:
+                payload["rule"] = updated_rule
             await self._emit_state_update(
                 "series_tracker:rules_updated",
-                {"deleted_detection_id": detection_id},
+                payload,
                 user_id,
             )
         return deleted
@@ -1685,11 +2013,33 @@ class SeriesTrackerService:
         """Remove watched detection rows to keep the feed tidy."""
         async with aiosqlite.connect(str(self.db_path), timeout=10.0) as db:
             if rule_id:
+                await db.execute(
+                    """
+                    DELETE FROM tracked_episode_variants
+                    WHERE user_id = ?
+                      AND detection_id IN (
+                          SELECT id FROM tracked_episode_releases
+                          WHERE user_id = ? AND rule_id = ? AND status = 'watched'
+                      );
+                    """,
+                    (user_id, user_id, rule_id),
+                )
                 cur = await db.execute(
                     "DELETE FROM tracked_episode_releases WHERE user_id = ? AND rule_id = ? AND status = 'watched';",
                     (user_id, rule_id),
                 )
             else:
+                await db.execute(
+                    """
+                    DELETE FROM tracked_episode_variants
+                    WHERE user_id = ?
+                      AND detection_id IN (
+                          SELECT id FROM tracked_episode_releases
+                          WHERE user_id = ? AND status = 'watched'
+                      );
+                    """,
+                    (user_id, user_id),
+                )
                 cur = await db.execute(
                     "DELETE FROM tracked_episode_releases WHERE user_id = ? AND status = 'watched';",
                     (user_id,),
@@ -1740,8 +2090,21 @@ class SeriesTrackerService:
                 )
             await db.commit()
             count = int(upd.rowcount or 0)
+            updated_rule: Optional[Dict[str, Any]] = None
+            if count > 0:
+                c2 = await db.execute(
+                    "SELECT * FROM tracked_series WHERE id = ? AND user_id = ? LIMIT 1;",
+                    (rule_id, user_id),
+                )
+                updated_row = await c2.fetchone()
+                if updated_row is not None:
+                    unseen_map = await self._fetch_unseen_counts(db, user_id, rule_id=rule_id)
+                    updated_rule = self._row_to_rule(updated_row, unseen_count=unseen_map.get(rule_id, 0))
         if count > 0:
-            await self._emit_state_update("series_tracker:rules_updated", {"rule_id": rule_id}, user_id)
+            payload: Dict[str, Any] = {"rule_id": rule_id, "reason": "rule_watched"}
+            if updated_rule is not None:
+                payload["rule"] = updated_rule
+            await self._emit_state_update("series_tracker:rules_updated", payload, user_id)
         return count
 
     async def end_season(self, rule_id: str, season: int, user_id: str = "default") -> Optional[Dict[str, Any]]:
@@ -1823,7 +2186,8 @@ class SeriesTrackerService:
             updated_row = await c2.fetchone()
             if updated_row is None:
                 return None
-            updated_rule = self._row_to_rule(updated_row)
+            unseen_map = await self._fetch_unseen_counts(db, user_id, rule_id=rule_id)
+            updated_rule = self._row_to_rule(updated_row, unseen_count=unseen_map.get(rule_id, 0))
 
         await self._emit_state_update(
             "series_tracker:rules_updated",
@@ -2293,6 +2657,14 @@ class SeriesTrackerService:
                         now,
                     ),
                 )
+                await self._upsert_candidate_variants(
+                    db,
+                    detection_id=det_id,
+                    rule_id=rule_id,
+                    user_id=user_id,
+                    candidates=candidates,
+                    now=now,
+                )
                 curr_fetched = (int(rule.get("fetched_season") or 0), int(rule.get("fetched_episode") or 0))
                 if (season, ep_end) > curr_fetched:
                     await db.execute(
@@ -2302,10 +2674,51 @@ class SeriesTrackerService:
                 await db.commit()
                 cur2 = await db.execute("SELECT * FROM tracked_episode_releases WHERE id = ?;", (det_id,))
                 fetched_det = await cur2.fetchone()
-                detection_row = self._row_to_detection(fetched_det) if fetched_det is not None else None
+                if fetched_det is not None:
+                    variants_map = await self._fetch_variants_by_detection(db, [det_id], user_id)
+                    detection_row = self._row_to_detection(fetched_det, variants=variants_map.get(det_id, []))
+                else:
+                    detection_row = None
             else:
                 if existing["status"] == "watched":
                     return None
+                det_id = existing["id"]
+                existing_keys_cur = await db.execute(
+                    "SELECT chat_id, message_id FROM tracked_episode_variants WHERE user_id = ? AND detection_id = ?;",
+                    (user_id, det_id),
+                )
+                known_variant_keys: Set[Tuple[str, int]] = {
+                    (str(r["chat_id"]), int(r["message_id"])) for r in await existing_keys_cur.fetchall()
+                }
+                # Always preserve the existing canonical release and record all matched candidate variants.
+                await self._upsert_variant_row(
+                    db,
+                    detection_id=det_id,
+                    rule_id=rule_id,
+                    user_id=user_id,
+                    chat_id=str(existing["chat_id"]),
+                    chat_title=existing["chat_title"] or str(existing["chat_id"]),
+                    message_id=int(existing["message_id"]),
+                    filename=existing["filename"],
+                    clean_name=existing["clean_name"],
+                    file_size=int(existing["file_size"] or 0),
+                    resolution=int(existing["resolution"] or 0),
+                    quality_label=existing["quality_label"],
+                    quality_score=int(existing["quality_score"] or 0),
+                    posted_at=float(existing["posted_at"] or 0.0),
+                    detected_at=float(existing["detected_at"]),
+                    updated_at=float(existing["updated_at"]),
+                )
+                await self._upsert_candidate_variants(
+                    db,
+                    detection_id=det_id,
+                    rule_id=rule_id,
+                    user_id=user_id,
+                    candidates=candidates,
+                    now=now,
+                )
+                cand_keys = {(str(c.chat_id), int(c.message_id)) for c in candidates}
+                added_new_variant = bool(cand_keys - known_variant_keys)
                 existing_key = _selection_sort_key(
                     int(existing["resolution"] or 0),
                     int(existing["quality_score"] or 0),
@@ -2317,10 +2730,26 @@ class SeriesTrackerService:
                     preferred_q,
                 )
                 if best_key <= existing_key:
+                    await db.commit()
+                    if added_new_variant:
+                        cur_v = await db.execute("SELECT * FROM tracked_episode_releases WHERE id = ?;", (det_id,))
+                        det_v = await cur_v.fetchone()
+                        if det_v is not None:
+                            variants_map = await self._fetch_variants_by_detection(db, [det_id], user_id)
+                            det_payload = self._row_to_detection(det_v, variants=variants_map.get(det_id, []))
+                            await self._emit_state_update(
+                                "series_tracker:rules_updated",
+                                {
+                                    "reason": "variants_updated",
+                                    "rule_id": rule_id,
+                                    "detection_id": det_id,
+                                    "detection": det_payload,
+                                },
+                                user_id,
+                            )
                     return None
 
                 is_upgrade = True
-                det_id = existing["id"]
                 await db.execute(
                     """
                     UPDATE tracked_episode_releases
@@ -2351,7 +2780,11 @@ class SeriesTrackerService:
                 await db.commit()
                 cur2 = await db.execute("SELECT * FROM tracked_episode_releases WHERE id = ?;", (det_id,))
                 fetched_det = await cur2.fetchone()
-                detection_row = self._row_to_detection(fetched_det) if fetched_det is not None else None
+                if fetched_det is not None:
+                    variants_map = await self._fetch_variants_by_detection(db, [det_id], user_id)
+                    detection_row = self._row_to_detection(fetched_det, variants=variants_map.get(det_id, []))
+                else:
+                    detection_row = None
 
         if not detection_row:
             return None
@@ -2420,7 +2853,8 @@ class SeriesTrackerService:
                 cur = await db.execute("SELECT * FROM tracked_episode_releases WHERE id = ?;", (detection["id"],))
                 reloaded_det = await cur.fetchone()
                 if reloaded_det is not None:
-                    detection = self._row_to_detection(reloaded_det)
+                    variants_map = await self._fetch_variants_by_detection(db, [detection["id"]], user_id)
+                    detection = self._row_to_detection(reloaded_det, variants=variants_map.get(detection["id"], []))
 
         try:
             from app.services.sniffer_service import sniffer_service
@@ -2453,11 +2887,12 @@ class SeriesTrackerService:
                 category="download",
                 dedup_key=f"series_{detection['id']}_{detection['quality_score']}",
             )
+            fresh_rule = await self.get_rule(rule["id"], user_id) or rule
             await self._emit_state_update(
                 "series_tracker:episode_upgraded" if is_upgrade else "series_tracker:episode_detected",
                 {
                     "detection": detection,
-                    "rule": rule,
+                    "rule": fresh_rule,
                     "is_upgrade": is_upgrade,
                     "title": notif_title,
                     "message": notif_body,
@@ -2536,7 +2971,8 @@ class SeriesTrackerService:
             row = await cur.fetchone()
             if not row:
                 return None
-            det = self._row_to_detection(row)
+            variants_map = await self._fetch_variants_by_detection(db, [detection_id], user_id)
+            det = self._row_to_detection(row, variants=variants_map.get(detection_id, []))
 
         if action == "watched":
             return await self.mark_detection_watched(detection_id, user_id=user_id)
@@ -2592,10 +3028,115 @@ class SeriesTrackerService:
                 cur = await db.execute("SELECT * FROM tracked_episode_releases WHERE id = ?;", (detection_id,))
                 reloaded_det = await cur.fetchone()
                 if reloaded_det is not None:
-                    det = self._row_to_detection(reloaded_det)
+                    variants_map = await self._fetch_variants_by_detection(db, [detection_id], user_id)
+                    det = self._row_to_detection(reloaded_det, variants=variants_map.get(detection_id, []))
 
         await self._emit_state_update("series_tracker:rules_updated", {"detection": det}, user_id)
         return det
+
+    async def select_detection_variant(
+        self,
+        detection_id: str,
+        variant_id: str,
+        user_id: str = "default",
+    ) -> Optional[Dict[str, Any]]:
+        """Switch a detection's canonical source/quality without altering status, detected_at, upgrade_count, or unseen_count."""
+        async with aiosqlite.connect(str(self.db_path), timeout=10.0) as db:
+            db.row_factory = sqlite3.Row
+            d_cur = await db.execute(
+                "SELECT * FROM tracked_episode_releases WHERE id = ? AND user_id = ? LIMIT 1;",
+                (detection_id, user_id),
+            )
+            det_row = await d_cur.fetchone()
+            if det_row is None:
+                return None
+
+            v_cur = await db.execute(
+                """
+                SELECT * FROM tracked_episode_variants
+                WHERE id = ? AND detection_id = ? AND user_id = ?
+                LIMIT 1;
+                """,
+                (variant_id, detection_id, user_id),
+            )
+            var_row = await v_cur.fetchone()
+            if var_row is None:
+                return None
+
+            changed_source = (
+                str(det_row["chat_id"]) != str(var_row["chat_id"])
+                or int(det_row["message_id"]) != int(var_row["message_id"])
+            )
+            if changed_source:
+                await db.execute(
+                    """
+                    UPDATE tracked_episode_releases
+                    SET chat_id = ?, chat_title = ?, message_id = ?, filename = ?, clean_name = ?,
+                        file_size = ?, resolution = ?, quality_label = ?, quality_score = ?,
+                        posted_at = ?, saved_to_me = 0, saved_me_message_id = NULL,
+                        auto_downloaded = 0, manager_used = NULL
+                    WHERE id = ? AND user_id = ?;
+                    """,
+                    (
+                        str(var_row["chat_id"]),
+                        var_row["chat_title"] or str(var_row["chat_id"]),
+                        int(var_row["message_id"]),
+                        var_row["filename"],
+                        var_row["clean_name"],
+                        int(var_row["file_size"] or 0),
+                        int(var_row["resolution"] or 0),
+                        var_row["quality_label"],
+                        int(var_row["quality_score"] or 0),
+                        float(var_row["posted_at"] or 0.0),
+                        detection_id,
+                        user_id,
+                    ),
+                )
+            else:
+                await db.execute(
+                    """
+                    UPDATE tracked_episode_releases
+                    SET chat_title = ?, filename = ?, clean_name = ?,
+                        file_size = ?, resolution = ?, quality_label = ?, quality_score = ?,
+                        posted_at = ?
+                    WHERE id = ? AND user_id = ?;
+                    """,
+                    (
+                        var_row["chat_title"] or str(var_row["chat_id"]),
+                        var_row["filename"],
+                        var_row["clean_name"],
+                        int(var_row["file_size"] or 0),
+                        int(var_row["resolution"] or 0),
+                        var_row["quality_label"],
+                        int(var_row["quality_score"] or 0),
+                        float(var_row["posted_at"] or 0.0),
+                        detection_id,
+                        user_id,
+                    ),
+                )
+            await db.commit()
+
+            reloaded_cur = await db.execute(
+                "SELECT * FROM tracked_episode_releases WHERE id = ? AND user_id = ? LIMIT 1;",
+                (detection_id, user_id),
+            )
+            reloaded_row = await reloaded_cur.fetchone()
+            if reloaded_row is None:
+                return None
+            variants_map = await self._fetch_variants_by_detection(db, [detection_id], user_id)
+            updated_det = self._row_to_detection(reloaded_row, variants=variants_map.get(detection_id, []))
+
+        await self._emit_state_update(
+            "series_tracker:rules_updated",
+            {
+                "reason": "variant_selected",
+                "rule_id": updated_det["rule_id"],
+                "detection_id": detection_id,
+                "detection": updated_det,
+            },
+            user_id,
+        )
+        return updated_det
 
 
     def _record_flood_wait(self, user_id: str, fw_error: BaseException, context: str = "scan") -> float:

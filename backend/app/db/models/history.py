@@ -15,6 +15,8 @@ class UploadHistory(Base):
     mime_type: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     chat_id: Mapped[str] = mapped_column(String, nullable=False)
     chat_name: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    topic_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    topic_title: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     message_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     telegram_file_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     caption: Mapped[Optional[str]] = mapped_column(Text, nullable=True)

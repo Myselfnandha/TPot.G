@@ -546,6 +546,7 @@ function readCinemaScrollState(): CinemaScrollState | null {
 
 export const CinemaView: React.FC = () => {
   const { selectedChat, setSelectedChat, addToast, v3User } = useApp();
+  const [hasSelectedChat, setHasSelectedChat] = useState(false);
   const [activeTopic, setActiveTopic] = useState<{
     chatId: string;
     topicId: number;
@@ -600,6 +601,7 @@ export const CinemaView: React.FC = () => {
     const saved = readStorage('cinema_channel_dock_open', 'true');
     return saved !== 'false';
   });
+  const [isChannelDockMounted, setChannelDockMounted] = useState<boolean>(isChannelDockOpen);
 
   const isDesktopLayout = useMediaQuery('(min-width: 1024px)');
   const isMobileDrawerActive = !isDesktopLayout && (isChannelDockOpen || isContinueWatchingOpen);
@@ -613,21 +615,26 @@ export const CinemaView: React.FC = () => {
     }
   }, [isDesktopLayout, isChannelDockOpen, isContinueWatchingOpen]);
 
+  const handleChannelDockExited = useCallback(() => {
+    setChannelDockMounted(false);
+  }, []);
+
   const handleCloseChannelDock = useCallback(() => {
     setChannelDockOpen(false);
     writeStorage('cinema_channel_dock_open', 'false');
   }, []);
 
   const handleToggleChannelDock = useCallback(() => {
-    setChannelDockOpen((prev) => {
-      const next = !prev;
-      if (next && !isDesktopLayout) {
+    const next = !isChannelDockOpen;
+    if (next) {
+      setChannelDockMounted(true);
+      if (!isDesktopLayout) {
         setContinueWatchingOpen(false);
       }
-      writeStorage('cinema_channel_dock_open', String(next));
-      return next;
-    });
-  }, [isDesktopLayout]);
+    }
+    setChannelDockOpen(next);
+    writeStorage('cinema_channel_dock_open', String(next));
+  }, [isChannelDockOpen, isDesktopLayout]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -860,6 +867,7 @@ export const CinemaView: React.FC = () => {
       setSelectedIds(new Set());
     }
     setActiveTopic(null);
+    setHasSelectedChat(true);
     setSelectedChat(chat);
   }, [selectedChat.id, selectedTopicId, setSelectedChat]);
 
@@ -880,6 +888,7 @@ export const CinemaView: React.FC = () => {
     } else {
       setActiveTopic(null);
     }
+    setHasSelectedChat(true);
     setSelectedChat(chat);
     if (isExperimentalCategory && scope === 'all') {
       setScope('chat');
@@ -942,6 +951,71 @@ export const CinemaView: React.FC = () => {
     () => computeCinemaGridCols(gridContainerWidth, viewMode).cols,
     [gridContainerWidth, viewMode],
   );
+
+  const flipPrevRectsRef = useRef<Map<string, DOMRect>>(new Map());
+  const flipAnimsRef = useRef<WeakMap<Element, Animation>>(new WeakMap());
+  const flipPrevColsRef = useRef<number>(gridCols);
+
+  useLayoutEffect(() => {
+    if (!gridContainerEl || viewMode === 'files') {
+      flipPrevRectsRef.current.clear();
+      flipPrevColsRef.current = gridCols;
+      return;
+    }
+
+    const scrollEl = catalogScrollRef.current;
+    const vpRect = scrollEl?.getBoundingClientRect();
+    const vpTop = (vpRect?.top ?? 0) - 120;
+    const vpBottom = (vpRect?.bottom ?? window.innerHeight) + 120;
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const colsChanged = flipPrevColsRef.current !== gridCols;
+    const prevRects = flipPrevRectsRef.current;
+    const nextRects = new Map<string, DOMRect>();
+
+    const nodes = gridContainerEl.querySelectorAll<HTMLElement>(
+      '[data-date-container], [data-flip-key]',
+    );
+    nodes.forEach((el) => {
+      const panelId = el.getAttribute('data-date-container');
+      const cardId = el.getAttribute('data-flip-key');
+      const key = panelId ? `p:${panelId}` : cardId ? `c:${cardId}` : null;
+      if (!key) return;
+
+      const rect = el.getBoundingClientRect();
+      const isVisible = rect.width > 0 && rect.height > 0 && rect.bottom > vpTop && rect.top < vpBottom;
+      const prev = prevRects.get(key);
+
+      if (isVisible) {
+        nextRects.set(key, rect);
+      }
+
+      if (colsChanged && !reducedMotion && isVisible && prev) {
+        const dx = Math.round(prev.left - rect.left);
+        const dy = Math.round(prev.top - rect.top);
+        if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
+          flipAnimsRef.current.get(el)?.cancel();
+          const anim = el.animate(
+            [
+              { transform: `translate3d(${dx}px, ${dy}px, 0)` },
+              { transform: 'translate3d(0, 0, 0)' },
+            ],
+            { duration: 280, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+          );
+          flipAnimsRef.current.set(el, anim);
+          anim.onfinish = () => {
+            if (flipAnimsRef.current.get(el) === anim) {
+              flipAnimsRef.current.delete(el);
+            }
+          };
+        }
+      }
+    });
+
+    flipPrevRectsRef.current = nextRects;
+    flipPrevColsRef.current = gridCols;
+  }, [gridContainerEl, gridCols, gridContainerWidth, viewMode, videos.length]);
 
   const navDragRef = useRef<HTMLDivElement>(null);
   const [isNavDragging, setIsNavDragging] = useState(false);
@@ -1119,6 +1193,12 @@ export const CinemaView: React.FC = () => {
         }
       } else {
         setLibraryShows([]);
+        if (!hasSelectedChat) {
+          setVideos([]);
+          setLoadError(null);
+          setLoading(false);
+          return;
+        }
         const res = await api.getCinemaVideos(selectedChat.id, forceRefresh, selectedTopicId);
         if (!mountedRef.current || seq !== loadSeqRef.current) return;
         setVideos(res.videos || []);
@@ -1135,7 +1215,7 @@ export const CinemaView: React.FC = () => {
         setLoading(false);
       }
     }
-  }, [effectiveScope, filter, deferredSearch, sortBy, selectedChat.id, selectedTopicId, selectedLibraryShowKey, refreshLibraryStatus, scrollStateKey]);
+  }, [effectiveScope, hasSelectedChat, filter, deferredSearch, sortBy, selectedChat.id, selectedTopicId, selectedLibraryShowKey, refreshLibraryStatus, scrollStateKey]);
 
   const handleSelectLibraryShow = useCallback(async (showKey: string) => {
     setSelectedLibraryShowKey(showKey);
@@ -1298,6 +1378,9 @@ export const CinemaView: React.FC = () => {
         void loadVideos(false);
         return;
       }
+      if (!hasSelectedChat) {
+        return;
+      }
       if (
         data &&
         isChatMatching(
@@ -1344,7 +1427,7 @@ export const CinemaView: React.FC = () => {
       unsubRecovery();
       unsubResume();
     };
-  }, [scope, effectiveScope, isAllVideosTab, isExperimentalCategory, scrollStateKey, selectedChat.id, selectedChat.canonical_peer_id, selectedChat.aliases, selectedChat.type, selectedTopicId, loadVideos, refreshLibraryStatus]);
+  }, [scope, effectiveScope, hasSelectedChat, isAllVideosTab, isExperimentalCategory, scrollStateKey, selectedChat.id, selectedChat.canonical_peer_id, selectedChat.aliases, selectedChat.type, selectedTopicId, loadVideos, refreshLibraryStatus]);
 
   const exportVideosAsM3u = async (
     targetVideos: CinemaVideo[],
@@ -2696,16 +2779,18 @@ export const CinemaView: React.FC = () => {
       </div>
 
       <div className="flex-1 min-h-0 flex flex-row gap-2 sm:gap-2.5 items-stretch w-full overflow-hidden relative">
-        {isChannelDockOpen && (
+        {(isChannelDockOpen || isChannelDockMounted) && (
           <DockedChannelPicker
-            selectedChat={selectedChat}
-            selectedChatId={selectedChat.id}
+            selectedChat={hasSelectedChat ? selectedChat : undefined}
+            selectedChatId={hasSelectedChat ? selectedChat.id : undefined}
             selectedTopicId={selectedTopicId}
             onSelect={handleSelectChat}
             onSelectTopic={handleSelectTopic}
             onPlayVideo={handleStartPlay}
             onPlayVlc={handlePlayInVlc}
             onClose={handleCloseChannelDock}
+            isOpen={isChannelDockOpen}
+            onExited={handleChannelDockExited}
           />
         )}
 
@@ -3749,9 +3834,13 @@ export const CinemaView: React.FC = () => {
               ) : filteredVideos.length === 0 ? (
                 <div className="p-16 text-center rounded-2xl border border-dashed border-border/80 bg-card/20 flex flex-col items-center justify-center gap-2">
                   <Film className="w-10 h-10 text-muted-foreground/40 mb-1" />
-                  <p className="text-sm font-semibold text-foreground">No Videos Found</p>
+                  <p className="text-sm font-semibold text-foreground">
+                    {effectiveScope !== 'all' && !hasSelectedChat ? 'Select a Chat' : 'No Videos Found'}
+                  </p>
                   <p className="text-xs text-muted-foreground max-w-sm">
-                    No video files found matching your search. Choose a different Telegram channel or click Sync.
+                    {effectiveScope !== 'all' && !hasSelectedChat
+                      ? 'Choose a Telegram channel or chat from the sidebar to load its video catalog.'
+                      : 'No video files found matching your search. Choose a different Telegram channel or click Sync.'}
                   </p>
                 </div>
               ) : viewMode !== 'files' ? (
@@ -3908,6 +3997,7 @@ export const CinemaView: React.FC = () => {
                                   return (
                                     <CinemaMediaCard
                                       key={`${video.chat_id}_${video.message_id}`}
+                                      dataFlipKey={`${video.chat_id}_${video.message_id}`}
                                       density={densityKey}
                                       selected={isSelected}
                                       selectionMode={isSelectionMode}

@@ -850,13 +850,15 @@ class CinemaCatalog:
                                     photo_sizes = [t for t in thumbs if isinstance(t, (PhotoSize, PhotoSizeProgressive))]
                                     best = max(photo_sizes, key=lambda t: getattr(t, "size", 0) or max(getattr(t, "sizes", [0]))) if photo_sizes else None
                                     target = best if best is not None else -1
-                                    tb = await asyncio.wait_for(client.download_media(m.media, thumb=target, file=bytes), timeout=4.0)
+                                    tb = await asyncio.wait_for(client.download_media(m.media, thumb=target, file=bytes), timeout=8.0)
                                     if tb and len(tb) >= 1500:
                                         await asyncio.to_thread(_write_thumb_sync, cf, tb)
-                                except Exception:
-                                    pass
-                except Exception:
-                    pass
+                                except asyncio.TimeoutError:
+                                    logger.warning(f"Thumbnail prefetch timed out for {cid}/{m.id}")
+                                except Exception as e:
+                                    logger.debug(f"Thumbnail prefetch failed for {cid}/{m.id}: {e}")
+                except Exception as e:
+                    logger.debug(f"Thumbnail prefetch loop error for {cid}: {e}")
 
             spawn_background_task(_prefetch(canonical_id, combined_msgs), name=f"cinema_thumbs_{canonical_id}", task_logger=logger)
 

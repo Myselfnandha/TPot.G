@@ -4,7 +4,7 @@ import httpx
 import asyncio
 import sys
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app.main import app
@@ -28,7 +28,8 @@ def make_client(timeout: float = 10.0):
 async def test_auth_status_and_privacy_masking():
     """Verify authentication endpoint and ensure phone number is masked for privacy."""
     async with make_client(timeout=10.0) as client:
-        res = await client.get("/api/auth/status")
+        with patch.object(TelegramClientManager, "is_authorized", new=AsyncMock(return_value=False)):
+            res = await client.get("/api/auth/status")
         assert res.status_code == 200, f"Expected 200 OK, got {res.status_code}: {res.text}"
         assert "authenticated" in res.json()
 
@@ -99,48 +100,52 @@ async def test_cinema_videos_functional_schema():
 @pytest.mark.asyncio
 async def test_path_traversal_probes():
     """Verify endpoint resists path traversal and malformed resource identifiers."""
-    async with make_client(timeout=10.0) as client:
-        traversal_payloads = [
-            "../../etc/passwd",
-            "..%2F..%2Fetc%2Fpasswd",
-            "../../../etc/shadow",
-            "me/../../etc/passwd"
-        ]
-        for payload in traversal_payloads:
-            res = await client.get(f"/api/media/videos/{payload}")
-            assert res.status_code in (400, 404, 200), f"Unexpected status {res.status_code} on traversal: {payload}"
-            assert "root:x:0:0" not in res.text
+    with patch.object(TelegramClientManager, "get_client", new=AsyncMock(return_value=None)):
+        async with make_client(timeout=10.0) as client:
+            traversal_payloads = [
+                "../../etc/passwd",
+                "..%2F..%2Fetc%2Fpasswd",
+                "../../../etc/shadow",
+                "me/../../etc/passwd"
+            ]
+            for payload in traversal_payloads:
+                res = await client.get(f"/api/media/videos/{payload}")
+                assert res.status_code in (400, 404, 200), f"Unexpected status {res.status_code} on traversal: {payload}"
+                assert "root:x:0:0" not in res.text
 
 @pytest.mark.asyncio
 async def test_injection_and_xss_probes():
     """Verify SQL injection and XSS payloads in query parameters do not cause internal crash."""
-    async with make_client(timeout=10.0) as client:
-        payloads = [
-            "' OR '1'='1",
-            "<script>alert(1)</script>",
-            "'; DROP TABLE cinema_videos_cache; --"
-        ]
-        for p in payloads:
-            res = await client.get(f"/api/media/videos/{p}?limit=1")
-            assert res.status_code in (200, 400, 401, 404, 422), f"Endpoint crashed on payload: {p}"
-            assert "OperationalError" not in res.text
-            assert "syntax error" not in res.text.lower()
+    with patch.object(TelegramClientManager, "get_client", new=AsyncMock(return_value=None)):
+        async with make_client(timeout=10.0) as client:
+            payloads = [
+                "' OR '1'='1",
+                "<script>alert(1)</script>",
+                "'; DROP TABLE cinema_videos_cache; --"
+            ]
+            for p in payloads:
+                res = await client.get(f"/api/media/videos/{p}?limit=1")
+                assert res.status_code in (200, 400, 401, 404, 422), f"Endpoint crashed on payload: {p}"
+                assert "OperationalError" not in res.text
+                assert "syntax error" not in res.text.lower()
 
 @pytest.mark.asyncio
 async def test_stream_range_bounds():
     """Verify stream handler handles out-of-bounds byte ranges gracefully."""
-    async with make_client(timeout=10.0) as client:
-        headers = {"Range": "bytes=999999999999-"}
-        res = await client.get("/api/media/stream/me/13889", headers=headers)
-        assert res.status_code in (416, 404, 400, 206), f"Expected handled range response, got {res.status_code}"
+    with patch.object(TelegramClientManager, "get_client", new=AsyncMock(return_value=None)):
+        async with make_client(timeout=10.0) as client:
+            headers = {"Range": "bytes=999999999999-"}
+            res = await client.get("/api/media/stream/me/13889", headers=headers)
+            assert res.status_code in (416, 404, 400, 206), f"Expected handled range response, got {res.status_code}"
 
 @pytest.mark.asyncio
 async def test_concurrent_session_access():
     """Verify concurrent requests do not trigger SQLite database locking or session contention."""
-    async with make_client(timeout=15.0) as client:
-        tasks = [client.get("/api/auth/status") for _ in range(25)]
-        responses = await asyncio.gather(*tasks)
-        for r in responses:
-            assert r.status_code == 200, f"Concurrent request failed with status {r.status_code}"
-            assert "authenticated" in r.json()
-            assert "database is locked" not in r.text
+    with patch.object(TelegramClientManager, "is_authorized", new=AsyncMock(return_value=False)):
+        async with make_client(timeout=15.0) as client:
+            tasks = [client.get("/api/auth/status") for _ in range(25)]
+            responses = await asyncio.gather(*tasks)
+            for r in responses:
+                assert r.status_code == 200, f"Concurrent request failed with status {r.status_code}"
+                assert "authenticated" in r.json()
+                assert "database is locked" not in r.text

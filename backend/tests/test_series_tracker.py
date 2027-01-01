@@ -889,3 +889,513 @@ def test_flood_wait_during_dialog_enumeration_aborts_sweep(tmp_path):
             await tracker.stop()
 
     asyncio.run(_run())
+
+
+def test_glow_persists_until_all_unwatched_episodes_complete(tmp_path):
+    import sqlite3
+    import time
+    from app.routes import series_tracker as st_route
+
+    db_file = tmp_path / "unwatched_glow.db"
+    isolated = SeriesTrackerService(db_path=db_file)
+    ch = SimpleNamespace(id=-100888, title="Glow Test Ch", username="glowtestch")
+    msgs = {
+        -100888: [
+            _make_video_msg(1, "Heart Beat S03E01 720p.mkv", size=350 * 1024 * 1024),
+            _make_video_msg(2, "Heart Beat S03E02 1080p.mkv", size=500 * 1024 * 1024),
+            _make_video_msg(3, "The Court S01E01 1080p.mkv", size=500 * 1024 * 1024),
+        ]
+    }
+    fake_client = _make_fake_client(
+        dialogs_data=[SimpleNamespace(entity=ch, name="Glow Test Ch", id=-100888)],
+        messages_by_chat=msgs,
+    )
+    emitted = []
+
+    async def _capture_emit(event, payload, user_id):
+        emitted.append((event, payload, user_id))
+
+    with patch.object(st_route, "series_tracker", isolated), \
+         patch("app.routes.series_tracker._resolve_caller_scope", new=AsyncMock(return_value=("default", fake_client))), \
+         patch.object(isolated, "_emit_state_update", side_effect=_capture_emit), \
+         patch("app.services.series_tracker.send_desktop_notification"), \
+         patch("app.services.series_tracker.auto_send", new=AsyncMock(return_value=("fdm", True))):
+
+        with TestClient(app) as tc:
+            # Default state on newly created rules
+            r_hb = tc.post(
+                "/api/series-tracker/rules",
+                json={"title": "Heart Beat", "last_season": 3, "last_episode": 0, "quality_wait_secs": 0, "scan_now": False},
+            ).json()["rule"]
+            r_ct = tc.post(
+                "/api/series-tracker/rules",
+                json={"title": "The Court", "last_season": 1, "last_episode": 0, "quality_wait_secs": 0, "scan_now": False},
+            ).json()["rule"]
+            assert r_hb["unseen_count"] == 0
+            assert r_hb["has_new_episodes"] is False
+
+            # Click-to-dismiss mark-seen endpoints are removed
+            assert tc.post(f"/api/series-tracker/rules/{r_hb['id']}/mark-seen").status_code in (404, 405)
+            assert tc.post("/api/series-tracker/rules/mark-all-seen").status_code in (404, 405)
+
+            # New detections glow and emit fresh rule payload
+            scan1 = tc.post("/api/series-tracker/scan").json()
+            assert scan1["matched"] == 3
+            state1 = tc.get("/api/series-tracker/state").json()
+            rules1 = {r["id"]: r for r in state1["rules"]}
+            assert rules1[r_hb["id"]]["unseen_count"] == 2
+            assert rules1[r_hb["id"]]["has_new_episodes"] is True
+            assert rules1[r_ct["id"]]["unseen_count"] == 1
+            assert rules1[r_ct["id"]]["has_new_episodes"] is True
+
+            det_events = [p for ev, p, _ in emitted if ev == "series_tracker:episode_detected"]
+            assert any(p["rule"]["id"] == r_hb["id"] and p["rule"]["has_new_episodes"] is True for p in det_events)
+
+            # Even a legacy non-zero/future last_seen_at must NOT suppress glow while unwatched episodes exist
+            with sqlite3.connect(str(db_file)) as conn:
+                conn.execute(
+                    "UPDATE tracked_series SET last_seen_at = ? WHERE id = ?;",
+                    (time.time() + 86400.0, r_hb["id"]),
+                )
+                conn.commit()
+            reloaded = {r["id"]: r for r in tc.get("/api/series-tracker/state").json()["rules"]}
+            assert reloaded[r_hb["id"]]["unseen_count"] == 2
+            assert reloaded[r_hb["id"]]["has_new_episodes"] is True
+
+            # Quality upgrade stays glowing because the episode is still unwatched
+            emitted.clear()
+            msgs[-100888].append(_make_video_msg(4, "Heart Beat S03E01 1080p WEB-DL.mkv", size=900 * 1024 * 1024))
+            upg_scan = tc.post("/api/series-tracker/scan", json={"rule_id": r_hb["id"]}).json()
+            assert upg_scan["matched"] == 1
+            assert upg_scan["detections"][0]["status"] == "upgraded"
+            hb_after_upg = {r["id"]: r for r in tc.get("/api/series-tracker/state").json()["rules"]}[r_hb["id"]]
+            assert hb_after_upg["unseen_count"] == 2
+            assert hb_after_upg["has_new_episodes"] is True
+            upg_events = [p for ev, p, _ in emitted if ev == "series_tracker:episode_upgraded"]
+            assert len(upg_events) == 1
+            assert upg_events[0]["rule"]["has_new_episodes"] is True
+
+            # Mark episodes watched one by one: glow drops count but stays ON until the last one completes
+            hb_dets = sorted(
+                [d for d in tc.get("/api/series-tracker/state").json()["detections"] if d["rule_id"] == r_hb["id"]],
+                key=lambda d: d["episode_start"],
+            )
+            emitted.clear()
+            w1 = tc.post(f"/api/series-tracker/detections/{hb_dets[0]['id']}/actions/watched").json()
+            assert w1["rule"]["unseen_count"] == 1
+            assert w1["rule"]["has_new_episodes"] is True
+            assert any(
+                ev == "series_tracker:rules_updated"
+                and p.get("rule_id") == r_hb["id"]
+                and p["rule"]["unseen_count"] == 1
+                and p["rule"]["has_new_episodes"] is True
+                for ev, p, _ in emitted
+            )
+
+            emitted.clear()
+            w2 = tc.post(f"/api/series-tracker/detections/{hb_dets[1]['id']}/actions/watched").json()
+            assert w2["rule"]["unseen_count"] == 0
+            assert w2["rule"]["has_new_episodes"] is False
+            assert any(
+                ev == "series_tracker:rules_updated"
+                and p.get("rule_id") == r_hb["id"]
+                and p["rule"]["unseen_count"] == 0
+                and p["rule"]["has_new_episodes"] is False
+                for ev, p, _ in emitted
+            )
+
+            # Marking a watched episode unwatched re-triggers glow immediately
+            emitted.clear()
+            uw = tc.post(f"/api/series-tracker/detections/{hb_dets[1]['id']}/actions/unwatch").json()
+            assert uw["rule"]["unseen_count"] == 1
+            assert uw["rule"]["has_new_episodes"] is True
+            assert any(
+                ev == "series_tracker:rules_updated"
+                and p.get("rule_id") == r_hb["id"]
+                and p["rule"]["unseen_count"] == 1
+                and p["rule"]["has_new_episodes"] is True
+                for ev, p, _ in emitted
+            )
+
+            # Deleting the last unwatched detection clears glow and emits fresh rule payload
+            emitted.clear()
+            del_res = tc.delete(f"/api/series-tracker/detections/{hb_dets[1]['id']}")
+            assert del_res.status_code == 200
+            hb_after_del = {r["id"]: r for r in tc.get("/api/series-tracker/state").json()["rules"]}[r_hb["id"]]
+            assert hb_after_del["unseen_count"] == 0
+            assert hb_after_del["has_new_episodes"] is False
+            assert any(
+                ev == "series_tracker:rules_updated"
+                and p.get("reason") == "detection_deleted"
+                and p.get("rule_id") == r_hb["id"]
+                and p["rule"]["unseen_count"] == 0
+                and p["rule"]["has_new_episodes"] is False
+                for ev, p, _ in emitted
+            )
+
+            # mark-watched on The Court clears glow and emits fresh rule payload
+            emitted.clear()
+            ct_mark = tc.post(f"/api/series-tracker/rules/{r_ct['id']}/mark-watched").json()
+            assert ct_mark["rule"]["unseen_count"] == 0
+            assert ct_mark["rule"]["has_new_episodes"] is False
+            assert any(
+                ev == "series_tracker:rules_updated"
+                and p.get("reason") == "rule_watched"
+                and p.get("rule_id") == r_ct["id"]
+                and p["rule"]["unseen_count"] == 0
+                and p["rule"]["has_new_episodes"] is False
+                for ev, p, _ in emitted
+            )
+
+            # Re-scanning after adding S03E03 re-detects deleted S03E02 (cutoff rolled back by unwatch) + S03E03
+            msgs[-100888].append(_make_video_msg(5, "Heart Beat S03E03 1080p.mkv", size=600 * 1024 * 1024))
+            rescan = tc.post("/api/series-tracker/scan", json={"rule_id": r_hb["id"]}).json()
+            assert rescan["matched"] == 2
+            hb_final = {r["id"]: r for r in tc.get("/api/series-tracker/state").json()["rules"]}[r_hb["id"]]
+            assert hb_final["unseen_count"] == 2
+            assert hb_final["has_new_episodes"] is True
+
+
+def test_seen_migration_leaves_last_seen_zero_for_legacy_db(tmp_path):
+    import sqlite3
+
+    db_file = tmp_path / "legacy.db"
+    with sqlite3.connect(str(db_file)) as conn:
+        conn.execute(
+            """
+            CREATE TABLE tracked_series (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL DEFAULT 'default',
+                title TEXT NOT NULL,
+                normalized_title TEXT NOT NULL,
+                aliases_json TEXT NOT NULL DEFAULT '[]',
+                last_season INTEGER NOT NULL DEFAULT 0,
+                last_episode INTEGER NOT NULL DEFAULT 0,
+                min_quality INTEGER NOT NULL DEFAULT 0,
+                preferred_quality INTEGER NOT NULL DEFAULT 0,
+                quality_wait_secs INTEGER NOT NULL DEFAULT 25,
+                source_channels_json TEXT NOT NULL DEFAULT '[]',
+                auto_notify INTEGER NOT NULL DEFAULT 1,
+                auto_download INTEGER NOT NULL DEFAULT 0,
+                auto_save_me INTEGER NOT NULL DEFAULT 1,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                last_scanned_at REAL DEFAULT 0,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE tracked_episode_releases (
+                id TEXT PRIMARY KEY,
+                rule_id TEXT NOT NULL,
+                user_id TEXT NOT NULL DEFAULT 'default',
+                series_title TEXT NOT NULL,
+                season INTEGER NOT NULL,
+                episode_start INTEGER NOT NULL,
+                episode_end INTEGER NOT NULL,
+                episode_label TEXT NOT NULL,
+                chat_id TEXT NOT NULL,
+                chat_title TEXT DEFAULT '',
+                message_id INTEGER NOT NULL,
+                filename TEXT NOT NULL,
+                clean_name TEXT NOT NULL,
+                file_size INTEGER NOT NULL DEFAULT 0,
+                resolution INTEGER NOT NULL DEFAULT 0,
+                quality_label TEXT NOT NULL,
+                quality_score INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'detected',
+                upgrade_count INTEGER NOT NULL DEFAULT 0,
+                previous_quality_label TEXT DEFAULT NULL,
+                previous_filename TEXT DEFAULT NULL,
+                saved_to_me INTEGER NOT NULL DEFAULT 0,
+                saved_me_message_id INTEGER DEFAULT NULL,
+                auto_downloaded INTEGER NOT NULL DEFAULT 0,
+                manager_used TEXT DEFAULT NULL,
+                posted_at REAL NOT NULL DEFAULT 0,
+                detected_at REAL NOT NULL,
+                updated_at REAL NOT NULL,
+                UNIQUE(rule_id, season, episode_start, episode_end)
+            );
+            """
+        )
+        conn.execute(
+            "INSERT INTO tracked_series (id, title, normalized_title, created_at, updated_at) VALUES ('r1', 'Alpha', 'alpha', 100.0, 100.0);"
+        )
+        conn.execute(
+            "INSERT INTO tracked_series (id, title, normalized_title, created_at, updated_at) VALUES ('r2', 'Beta', 'beta', 100.0, 100.0);"
+        )
+        conn.execute(
+            """
+            INSERT INTO tracked_episode_releases (
+                id, rule_id, series_title, season, episode_start, episode_end, episode_label,
+                chat_id, message_id, filename, clean_name, quality_label, status, detected_at, updated_at
+            ) VALUES ('d1', 'r1', 'Alpha', 1, 1, 1, 'S01E01', '1', 1, 'a.mkv', 'a.mkv', '1080p', 'detected', 200.0, 200.0);
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO tracked_episode_releases (
+                id, rule_id, series_title, season, episode_start, episode_end, episode_label,
+                chat_id, message_id, filename, clean_name, quality_label, status, detected_at, updated_at
+            ) VALUES ('d2', 'r2', 'Beta', 1, 1, 1, 'S01E01', '1', 2, 'b.mkv', 'b.mkv', '1080p', 'watched', 200.0, 200.0);
+            """
+        )
+        conn.commit()
+
+    migrated = SeriesTrackerService(db_path=db_file)
+    rules = {r["id"]: r for r in asyncio.run(migrated.list_rules())}
+    assert rules["r1"]["last_seen_at"] == 0.0
+    assert rules["r1"]["unseen_count"] == 1
+    assert rules["r1"]["has_new_episodes"] is True
+    assert rules["r2"]["last_seen_at"] == 0.0
+    assert rules["r2"]["unseen_count"] == 0
+    assert rules["r2"]["has_new_episodes"] is False
+
+
+def test_episode_variants_scan_upgrade_select_and_cleanup(tmp_path):
+    import sqlite3
+    from app.routes import series_tracker as st_route
+
+    db_file = tmp_path / "variants.db"
+    isolated = SeriesTrackerService(db_path=db_file)
+    ch1 = SimpleNamespace(id=-100901, title="Ch Alpha", username="chalpha")
+    ch2 = SimpleNamespace(id=-100902, title="Ch Beta", username="chbeta")
+    msgs = {
+        -100901: [
+            _make_video_msg(10, "Heart Beat S03E01 720p WEB-DL.mkv", size=400 * 1024 * 1024),
+            _make_video_msg(11, "Heart Beat S03E01 1080p WEB-DL.mkv", size=900 * 1024 * 1024),
+            _make_video_msg(12, "The Court S01E01 720p.mkv", size=350 * 1024 * 1024),
+        ],
+        -100902: [
+            _make_video_msg(20, "Heart Beat S03E01 1080p HEVC WEB-DL.mkv", size=750 * 1024 * 1024),
+        ],
+    }
+    fake_client = _make_fake_client(
+        dialogs_data=[
+            SimpleNamespace(entity=ch1, name="Ch Alpha", id=-100901),
+            SimpleNamespace(entity=ch2, name="Ch Beta", id=-100902),
+        ],
+        messages_by_chat=msgs,
+    )
+    emitted = []
+
+    async def _capture_emit(event, payload, user_id):
+        emitted.append((event, payload, user_id))
+
+    with patch.object(st_route, "series_tracker", isolated), \
+         patch("app.routes.series_tracker._resolve_caller_scope", new=AsyncMock(return_value=("default", fake_client))), \
+         patch.object(isolated, "_emit_state_update", side_effect=_capture_emit), \
+         patch("app.services.series_tracker.send_desktop_notification"), \
+         patch("app.services.series_tracker.auto_send", new=AsyncMock(return_value=("fdm", True))):
+
+        with TestClient(app) as tc:
+            r_hb = tc.post(
+                "/api/series-tracker/rules",
+                json={"title": "Heart Beat", "last_season": 3, "last_episode": 0, "quality_wait_secs": 0, "scan_now": False},
+            ).json()["rule"]
+            r_ct = tc.post(
+                "/api/series-tracker/rules",
+                json={"title": "The Court", "last_season": 1, "last_episode": 0, "quality_wait_secs": 0, "scan_now": False},
+            ).json()["rule"]
+
+            # 1) Multi-candidate scan keeps 1 canonical row but stores all 3 variants sorted highest first
+            scan1 = tc.post("/api/series-tracker/scan").json()
+            assert scan1["matched"] == 2
+            state1 = tc.get("/api/series-tracker/state").json()
+            dets1 = {d["rule_id"]: d for d in state1["detections"]}
+            hb_det = dets1[r_hb["id"]]
+            ct_det = dets1[r_ct["id"]]
+
+            assert hb_det["resolution"] == 1080
+            assert "HEVC" in hb_det["quality_label"]
+            assert len(hb_det["variants"]) == 3
+            res_order = [(v["resolution"], v["quality_score"]) for v in hb_det["variants"]]
+            assert res_order == sorted(res_order, reverse=True)
+            assert len({(v["chat_id"], v["message_id"]) for v in hb_det["variants"]}) == 3
+
+            # get_detection returns variants too
+            fetched_hb = asyncio.run(isolated.get_detection(hb_det["id"]))
+            assert fetched_hb is not None and len(fetched_hb["variants"]) == 3
+
+            # 2) Rescan with a new lower-quality (480p) candidate stores variant without duplicating canonical row or changing status
+            emitted.clear()
+            msgs[-100902].append(_make_video_msg(21, "Heart Beat S03E01 480p HDRip.mkv", size=220 * 1024 * 1024))
+            scan2 = tc.post("/api/series-tracker/scan", json={"rule_id": r_hb["id"]}).json()
+            assert scan2["matched"] == 0
+            hb_after_low = asyncio.run(isolated.get_detection(hb_det["id"]))
+            assert hb_after_low["status"] == "detected"
+            assert hb_after_low["resolution"] == 1080
+            assert len(hb_after_low["variants"]) == 4
+            assert any(v["resolution"] == 480 for v in hb_after_low["variants"])
+            assert any(ev == "series_tracker:rules_updated" and p.get("reason") == "variants_updated" for ev, p, _ in emitted)
+
+            # 3) Upgrade to 2160p preserves all 4 prior variants alongside the new 2160p variant
+            msgs[-100901].append(_make_video_msg(13, "Heart Beat S03E01 2160p 4K WEB-DL HEVC.mkv", size=2_200 * 1024 * 1024))
+            scan3 = tc.post("/api/series-tracker/scan", json={"rule_id": r_hb["id"]}).json()
+            assert scan3["matched"] == 1
+            hb_upg = asyncio.run(isolated.get_detection(hb_det["id"]))
+            assert hb_upg["status"] == "upgraded"
+            assert hb_upg["upgrade_count"] == 1
+            assert hb_upg["resolution"] == 2160
+            assert len(hb_upg["variants"]) == 5
+            assert [v["resolution"] for v in hb_upg["variants"]][0] == 2160
+
+            # 4) select-variant switches canonical row without touching status, detected_at, upgrade_count, updated_at, or unseen_count
+            v_720 = next(v for v in hb_upg["variants"] if v["resolution"] == 720)
+            ct_var_id = ct_det["variants"][0]["id"]
+
+            assert tc.post(f"/api/series-tracker/detections/{hb_det['id']}/select-variant", json={"variant_id": "var_missing"}).status_code == 404
+            assert tc.post("/api/series-tracker/detections/rel_missing/select-variant", json={"variant_id": v_720["id"]}).status_code == 404
+            assert tc.post(f"/api/series-tracker/detections/{hb_det['id']}/select-variant", json={"variant_id": ct_var_id}).status_code == 404
+
+            emitted.clear()
+            before_rule = {r["id"]: r for r in tc.get("/api/series-tracker/state").json()["rules"]}[r_hb["id"]]
+            sel_res = tc.post(
+                f"/api/series-tracker/detections/{hb_det['id']}/select-variant",
+                json={"variant_id": v_720["id"]},
+            )
+            assert sel_res.status_code == 200
+            sel_det = sel_res.json()["detection"]
+            assert sel_det["chat_id"] == v_720["chat_id"]
+            assert sel_det["message_id"] == v_720["message_id"]
+            assert sel_det["filename"] == v_720["filename"]
+            assert sel_det["resolution"] == 720
+            assert sel_det["quality_label"] == v_720["quality_label"]
+            assert sel_det["stream_url"].startswith(f"/stream/{v_720['chat_id']}/{v_720['message_id']}/")
+            assert sel_det["status"] == "upgraded"
+            assert sel_det["detected_at"] == hb_upg["detected_at"]
+            assert sel_det["updated_at"] == hb_upg["updated_at"]
+            assert sel_det["upgrade_count"] == 1
+            assert len(sel_det["variants"]) == 5
+
+            after_rule = {r["id"]: r for r in tc.get("/api/series-tracker/state").json()["rules"]}[r_hb["id"]]
+            assert after_rule["unseen_count"] == before_rule["unseen_count"] == 1
+            assert after_rule["has_new_episodes"] is True
+            assert after_rule["last_season"] == before_rule["last_season"]
+            assert after_rule["last_episode"] == before_rule["last_episode"]
+
+            assert any(
+                ev == "series_tracker:rules_updated"
+                and p.get("reason") == "variant_selected"
+                and p.get("rule_id") == r_hb["id"]
+                and p.get("detection_id") == hb_det["id"]
+                and p["detection"]["message_id"] == v_720["message_id"]
+                and len(p["detection"]["variants"]) == 5
+                for ev, p, _ in emitted
+            )
+
+            # 5) delete_detection cleans up all variants for that detection only
+            assert tc.delete(f"/api/series-tracker/detections/{hb_det['id']}").status_code == 200
+            with sqlite3.connect(str(db_file)) as conn:
+                hb_var_cnt = conn.execute(
+                    "SELECT COUNT(*) FROM tracked_episode_variants WHERE detection_id = ?;",
+                    (hb_det["id"],),
+                ).fetchone()[0]
+                ct_var_cnt = conn.execute(
+                    "SELECT COUNT(*) FROM tracked_episode_variants WHERE detection_id = ?;",
+                    (ct_det["id"],),
+                ).fetchone()[0]
+            assert hb_var_cnt == 0
+            assert ct_var_cnt == 1
+
+            # 6) delete_rule cleans up remaining variants for that rule
+            assert tc.delete(f"/api/series-tracker/rules/{r_ct['id']}").status_code == 200
+            with sqlite3.connect(str(db_file)) as conn:
+                rem = conn.execute("SELECT COUNT(*) FROM tracked_episode_variants;").fetchone()[0]
+            assert rem == 0
+
+
+def test_legacy_releases_seeded_into_variants_table(tmp_path):
+    import sqlite3
+
+    db_file = tmp_path / "legacy_variants.db"
+    with sqlite3.connect(str(db_file)) as conn:
+        conn.execute(
+            """
+            CREATE TABLE tracked_series (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL DEFAULT 'default',
+                title TEXT NOT NULL,
+                normalized_title TEXT NOT NULL,
+                aliases_json TEXT NOT NULL DEFAULT '[]',
+                last_season INTEGER NOT NULL DEFAULT 0,
+                last_episode INTEGER NOT NULL DEFAULT 0,
+                min_quality INTEGER NOT NULL DEFAULT 0,
+                preferred_quality INTEGER NOT NULL DEFAULT 0,
+                quality_wait_secs INTEGER NOT NULL DEFAULT 25,
+                source_channels_json TEXT NOT NULL DEFAULT '[]',
+                auto_notify INTEGER NOT NULL DEFAULT 1,
+                auto_download INTEGER NOT NULL DEFAULT 0,
+                auto_save_me INTEGER NOT NULL DEFAULT 1,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                last_scanned_at REAL DEFAULT 0,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE tracked_episode_releases (
+                id TEXT PRIMARY KEY,
+                rule_id TEXT NOT NULL,
+                user_id TEXT NOT NULL DEFAULT 'default',
+                series_title TEXT NOT NULL,
+                season INTEGER NOT NULL,
+                episode_start INTEGER NOT NULL,
+                episode_end INTEGER NOT NULL,
+                episode_label TEXT NOT NULL,
+                chat_id TEXT NOT NULL,
+                chat_title TEXT DEFAULT '',
+                message_id INTEGER NOT NULL,
+                filename TEXT NOT NULL,
+                clean_name TEXT NOT NULL,
+                file_size INTEGER NOT NULL DEFAULT 0,
+                resolution INTEGER NOT NULL DEFAULT 0,
+                quality_label TEXT NOT NULL,
+                quality_score INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'detected',
+                upgrade_count INTEGER NOT NULL DEFAULT 0,
+                previous_quality_label TEXT DEFAULT NULL,
+                previous_filename TEXT DEFAULT NULL,
+                saved_to_me INTEGER NOT NULL DEFAULT 0,
+                saved_me_message_id INTEGER DEFAULT NULL,
+                auto_downloaded INTEGER NOT NULL DEFAULT 0,
+                manager_used TEXT DEFAULT NULL,
+                posted_at REAL NOT NULL DEFAULT 0,
+                detected_at REAL NOT NULL,
+                updated_at REAL NOT NULL,
+                UNIQUE(rule_id, season, episode_start, episode_end)
+            );
+            """
+        )
+        conn.execute(
+            "INSERT INTO tracked_series (id, title, normalized_title, created_at, updated_at) VALUES ('r1', 'Alpha', 'alpha', 100.0, 100.0);"
+        )
+        conn.execute(
+            """
+            INSERT INTO tracked_episode_releases (
+                id, rule_id, series_title, season, episode_start, episode_end, episode_label,
+                chat_id, chat_title, message_id, filename, clean_name, file_size, resolution,
+                quality_label, quality_score, status, detected_at, updated_at
+            ) VALUES ('rel_abc', 'r1', 'Alpha', 1, 1, 1, 'S01E01', '-1001', 'Alpha Ch', 42, 'a.mkv', 'a.mkv', 500, 1080, '1080p', 1080, 'detected', 200.0, 200.0);
+            """
+        )
+        conn.commit()
+
+    migrated = SeriesTrackerService(db_path=db_file)
+    dets = asyncio.run(migrated.list_detections())
+    assert len(dets) == 1
+    assert len(dets[0]["variants"]) == 1
+    v = dets[0]["variants"][0]
+    assert v["id"] == "var_rel_abc"
+    assert v["detection_id"] == "rel_abc"
+    assert v["chat_id"] == "-1001"
+    assert v["message_id"] == 42
+    assert v["resolution"] == 1080
+    # Re-initializing is idempotent
+    SeriesTrackerService(db_path=db_file)
+    with sqlite3.connect(str(db_file)) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM tracked_episode_variants;").fetchone()[0] == 1

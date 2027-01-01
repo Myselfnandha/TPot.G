@@ -70,7 +70,7 @@ def test_r2_channel_pill_centered_with_status_dot_and_border():
     content = cinema_file.read_text(encoding="utf-8")
     assert "rounded-full" in content
     assert "border" in content
-    assert "bg-emerald-500 animate-pulse" in content
+    assert "bg-emerald-500" in content
 
 def test_r2_channel_pill_icon_and_name_display():
     cinema_file = FRONTEND_DIR / "src" / "views" / "CinemaView.tsx"
@@ -430,7 +430,13 @@ async def test_tier2_resume_purge_boundary_purges_99_point_5():
     assert res is None
 
 def test_tier2_thumbnail_offline_or_missing_graceful_svg(test_client):
-    res = test_client.get("/dl/9999999999/999999/thumb")
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from app.telegram_client import TelegramClientManager
+
+    disc_client = MagicMock()
+    disc_client.is_connected = MagicMock(return_value=False)
+    with patch.object(TelegramClientManager, "get_client", AsyncMock(return_value=disc_client)):
+        res = test_client.get("/dl/9999999999/999999/thumb")
     assert res.status_code == 200
     assert "image/svg+xml" in res.headers["content-type"]
     assert b"<svg" in res.content

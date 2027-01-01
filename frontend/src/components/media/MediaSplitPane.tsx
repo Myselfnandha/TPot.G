@@ -65,8 +65,8 @@ export function MediaSplitPane({
     : `w-full ${leftWidthClassName} shrink-0 flex flex-col min-h-0 space-y-2 p-3 rounded-2xl border border-border/70 bg-card/75 backdrop-blur-md shadow-xs`;
 
   const leftListClasses = fillHeight
-    ? 'space-y-1.5 max-h-[320px] lg:max-h-none lg:flex-1 lg:min-h-0 overflow-y-auto scrollbar-thin pr-1'
-    : 'space-y-1.5 max-h-[320px] lg:max-h-[calc(100vh-210px)] overflow-y-auto scrollbar-thin pr-1';
+    ? 'space-y-1.5 max-h-[320px] lg:max-h-none lg:flex-1 lg:min-h-0 overflow-y-auto scrollbar-thin pl-2.5 pr-2.5 py-2.5 -mx-2.5 -my-1.5'
+    : 'space-y-1.5 max-h-[320px] lg:max-h-[calc(100vh-210px)] overflow-y-auto scrollbar-thin pl-2.5 pr-2.5 py-2.5 -mx-2.5 -my-1.5';
 
   const rightPaneClasses = fillHeight
     ? 'flex-1 min-w-0 w-full rounded-2xl border border-border/80 bg-card/95 p-4 sm:p-5 shadow-xs space-y-4 lg:h-full lg:min-h-0 lg:overflow-y-auto scrollbar-thin cinema-scroll-smooth'

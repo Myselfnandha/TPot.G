@@ -27,6 +27,7 @@ import {
   Copy,
   FileSpreadsheet,
   FileText,
+  Hash,
   RefreshCw,
   Search,
   Trash2,
@@ -214,9 +215,22 @@ export const HistoryView: React.FC<{ isDocked?: boolean }> = ({ isDocked = false
           header: 'Destination',
           cell: (info: any) => {
             const item = info.row.original as UploadHistoryItem;
+            const topicLabel = item.topic_title || (item.topic_id ? `Topic #${item.topic_id}` : '');
             return (
-              <div className="text-xs text-muted-foreground truncate max-w-[160px]" title={item.chat_name || item.chat_id}>
-                {item.chat_name || item.chat_id}
+              <div className="flex flex-col gap-0.5 max-w-[200px] min-w-0">
+                <div className="text-xs text-muted-foreground truncate" title={item.chat_name || item.chat_id}>
+                  {item.chat_name || item.chat_id}
+                </div>
+                {topicLabel && (
+                  <Badge
+                    variant="outline"
+                    className="text-[9px] h-4 px-1.5 gap-0.5 border-primary/30 bg-primary/10 text-primary w-fit max-w-full"
+                    title={`Topic: ${topicLabel}`}
+                  >
+                    <Hash className="w-2.5 h-2.5 shrink-0" />
+                    <span className="truncate">{topicLabel}</span>
+                  </Badge>
+                )}
               </div>
             );
           },
@@ -441,9 +455,21 @@ export const HistoryView: React.FC<{ isDocked?: boolean }> = ({ isDocked = false
                       {item.status}
                     </Badge>
                   </div>
-                  <div className="flex items-center justify-between text-[10px] text-muted-foreground pt-0.5 border-t border-border/30">
-                    <span className="truncate max-w-[130px]">{item.chat_name || item.chat_id}</span>
-                    <span className="font-mono">{formatBytes(item.file_size)}</span>
+                  <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground pt-0.5 border-t border-border/30">
+                    <div className="flex items-center gap-1 min-w-0 flex-1">
+                      <span className="truncate">{item.chat_name || item.chat_id}</span>
+                      {(item.topic_title || item.topic_id) && (
+                        <Badge
+                          variant="outline"
+                          className="text-[9px] h-4 px-1 gap-0.5 border-primary/30 bg-primary/10 text-primary max-w-[110px] shrink-0"
+                          title={`Topic: ${item.topic_title || `Topic #${item.topic_id}`}`}
+                        >
+                          <Hash className="w-2.5 h-2.5 shrink-0" />
+                          <span className="truncate">{item.topic_title || `Topic #${item.topic_id}`}</span>
+                        </Badge>
+                      )}
+                    </div>
+                    <span className="font-mono shrink-0">{formatBytes(item.file_size)}</span>
                   </div>
                 </div>
               );

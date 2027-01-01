@@ -5,7 +5,7 @@ import uuid
 import asyncio
 import logging
 from pathlib import Path
-from typing import Optional, Union
+from typing import Dict, Optional, Tuple, Union
 
 from fastapi import APIRouter, Depends, Request, Response
 from app.auth import verify_auth
@@ -26,7 +26,8 @@ _THUMB_CACHE_DIR = os.path.expanduser("~/.cache/tg_power_suite/thumbs")
 _PREVIEW_CACHE_DIR = os.path.expanduser("~/.cache/tg_power_suite/previews")
 os.makedirs(_THUMB_CACHE_DIR, exist_ok=True)
 os.makedirs(_PREVIEW_CACHE_DIR, exist_ok=True)
-_THUMB_SEMAPHORE = asyncio.Semaphore(16)
+_THUMB_SEMAPHORE = asyncio.Semaphore(5)
+_INFLIGHT_THUMB_DOWNLOADS: Dict[Tuple[str, str, int], asyncio.Task] = {}
 
 DEFAULT_VIDEO_PLACEHOLDER_SVG = (
     b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" width="320" height="180">'
@@ -93,12 +94,21 @@ def _write_bytes_sync(path: Union[str, Path], data: bytes) -> None:
         f.write(data)
 
 
-async def _resolve_thumb_client(request: Optional[Request]):
+def _resolve_thumb_tenant_id(request: Optional[Request]) -> Optional[str]:
     from app.auth_v3.models import Principal
     raw_principal = getattr(getattr(request, "state", None), "principal", None) if request is not None else None
     principal = raw_principal if isinstance(raw_principal, Principal) else None
     grant = getattr(getattr(request, "state", None), "grant", None) if request is not None else None
     tenant_user_id = principal.user_id if principal else (getattr(grant, "user_id", None) if (grant and not hasattr(grant, "assert_called")) else None)
+    return str(tenant_user_id) if tenant_user_id else None
+
+
+async def _resolve_thumb_client(request: Optional[Request]):
+    from app.auth_v3.models import Principal
+    raw_principal = getattr(getattr(request, "state", None), "principal", None) if request is not None else None
+    principal = raw_principal if isinstance(raw_principal, Principal) else None
+    grant = getattr(getattr(request, "state", None), "grant", None) if request is not None else None
+    tenant_user_id = _resolve_thumb_tenant_id(request)
     if tenant_user_id:
         from app.telegram.client_manager import multi_tenant_manager
         import uuid as _uuid_mod
@@ -111,9 +121,9 @@ async def _resolve_thumb_client(request: Optional[Request]):
         )
         try:
             client = await multi_tenant_manager.get_client(t_principal, account_id=getattr(grant, "account_id", None))
-            return client, str(tenant_user_id)
+            return client, tenant_user_id
         except Exception:
-            return None, str(tenant_user_id)
+            return None, tenant_user_id
     return await TelegramClientManager.get_client(), None
 
 
@@ -128,13 +138,14 @@ async def get_media_thumbnail(chat_id: str, message_id: int, request: Request = 
         except ValueError:
             clean_chat_id = chat_id
 
-    client, tenant_user_id = await _resolve_thumb_client(request)
+    # Check disk cache using cached identity before calling get_client(), so cached thumbnails
+    # return immediately without triggering a live MTProto connect when offline.
+    tenant_user_id = _resolve_thumb_tenant_id(request)
     tenant_prefix = f"u_{sanitize_safe_id(tenant_user_id)}_" if tenant_user_id else ""
     thumb_root = Path(_THUMB_CACHE_DIR).resolve()
 
-    from app.services.peer_identity import resolve_authorized_account_id
-    my_id = await resolve_authorized_account_id(client, allow_rpc=False) if client else None
-    if not my_id and not tenant_user_id:
+    my_id = None
+    if not tenant_user_id:
         my_info = TelegramClientManager.get_cached_me() or {}
         my_id = my_info.get("id")
 
@@ -171,110 +182,60 @@ async def get_media_thumbnail(chat_id: str, message_id: int, request: Request = 
                 return Response(
                     content=await asyncio.to_thread(_read_bytes_sync, c_path),
                     media_type="image/jpeg",
-                    headers={"Cache-Control": "public, max-age=86400, immutable"}
+                    headers={
+                        "Cache-Control": "public, max-age=86400, immutable",
+                        "X-Thumb-Quality": "full",
+                    },
                 )
+
+    client, resolved_tenant_uid = await _resolve_thumb_client(request)
+    if resolved_tenant_uid and resolved_tenant_uid != tenant_user_id:
+        tenant_user_id = resolved_tenant_uid
+        tenant_prefix = f"u_{sanitize_safe_id(tenant_user_id)}_"
+    if client and not my_id:
+        from app.services.peer_identity import resolve_authorized_account_id
+        my_id = await resolve_authorized_account_id(client, allow_rpc=False)
+        if my_id and (chat_id == "me" or str(clean_chat_id).lstrip("-") == str(my_id)):
+            extra_cands = [
+                f"{tenant_prefix}me_{message_id}.jpg",
+                f"{tenant_prefix}{sanitize_safe_id(my_id)}_{message_id}.jpg",
+            ]
+            for fname in extra_cands:
+                if fname not in unique_candidates:
+                    unique_candidates.append(fname)
+                    c_path = str(safe_resolve_under(thumb_root, fname))
+                    if os.path.exists(c_path) and os.path.getsize(c_path) > 0:
+                        sz = os.path.getsize(c_path)
+                        if 500 <= sz <= 1400:
+                            try:
+                                os.remove(c_path)
+                            except Exception:
+                                pass
+                        else:
+                            return Response(
+                                content=await asyncio.to_thread(_read_bytes_sync, c_path),
+                                media_type="image/jpeg",
+                                headers={
+                                    "Cache-Control": "public, max-age=86400, immutable",
+                                    "X-Thumb-Quality": "full",
+                                },
+                            )
 
     if not client or not client.is_connected():
         return Response(
             content=DEFAULT_VIDEO_PLACEHOLDER_SVG,
             media_type="image/svg+xml",
-            headers={"Cache-Control": "public, max-age=60"}
+            headers={
+                "Cache-Control": "public, max-age=60",
+                "X-Thumb-Quality": "placeholder",
+            },
         )
 
-    try:
-        message = await get_streamable_message(client, clean_chat_id, message_id, user_id=tenant_user_id)
-        if not message or not getattr(message, "media", None):
-            fn = ""
-            try:
-                from app.services.playback_tracker import playback_tracker
-                rec = (
-                    await playback_tracker.aget_playback_progress(clean_chat_id, message_id, user_id=tenant_user_id)
-                    or await playback_tracker.aget_playback_progress(chat_id, message_id, user_id=tenant_user_id)
-                )
-                if rec:
-                    fn = rec.get("filename") or rec.get("display_title") or ""
-            except Exception:
-                pass
-            if not fn:
-                try:
-                    from app.services.cinema_catalog import cinema_catalog
-                    for cid_candidate in [clean_chat_id, chat_id, str_cid]:
-                        scoped_cid = cinema_catalog._scope_storage_key(str(cid_candidate), tenant_user_id)
-                        cached_data = await get_cinema_cached_videos_db(scoped_cid)
-                        if cached_data and "videos" in cached_data:
-                            for v in cached_data["videos"]:
-                                if v.get("message_id") == message_id:
-                                    fn = v.get("filename") or ""
-                                    break
-                        if fn:
-                            break
-                except Exception:
-                    pass
-            if fn:
-                web_tb = await search_web_poster(fn)
-                if web_tb and len(web_tb) >= 1500:
-                    for fname in unique_candidates:
-                        try:
-                            await asyncio.to_thread(_write_bytes_sync, safe_resolve_under(thumb_root, fname), web_tb)
-                        except Exception:
-                            pass
-                    return Response(
-                        content=web_tb,
-                        media_type="image/jpeg",
-                        headers={"Cache-Control": "public, max-age=86400, immutable"}
-                    )
-            return Response(
-                content=DEFAULT_VIDEO_PLACEHOLDER_SVG,
-                media_type="image/svg+xml",
-                headers={"Cache-Control": "public, max-age=3600"}
-            )
-
-        thumb_bytes = None
-        micro_thumb = None
-        doc = getattr(message.media, "document", None) or (message.media if hasattr(message.media, "thumbs") else None)
-        thumbs = getattr(doc, "thumbs", None) or getattr(message.media, "thumbs", None) or getattr(message.media, "sizes", None) or []
-
-        best_thumb = None
-        if thumbs:
-            photo_sizes = [t for t in thumbs if isinstance(t, (PhotoSize, PhotoSizeProgressive))]
-            if photo_sizes:
-                best_thumb = max(photo_sizes, key=lambda t: getattr(t, "size", 0) or max(getattr(t, "sizes", [0])))
-
-        if best_thumb is not None or thumbs or isinstance(message.media, Photo):
-            async with _THUMB_SEMAPHORE:
-                target = best_thumb if best_thumb is not None else -1
-                try:
-                    tb = await asyncio.wait_for(client.download_media(message, thumb=target, file=bytes), timeout=3.5)
-                    if tb and len(tb) >= 1500:
-                        thumb_bytes = tb
-                except Exception:
-                    try:
-                        tb = await asyncio.wait_for(client.download_media(message, thumb=-1, file=bytes), timeout=3.0)
-                        if tb and len(tb) >= 1500:
-                            thumb_bytes = tb
-                    except Exception:
-                        pass
-
-        if not thumb_bytes:
-            try:
-                prev_msgs = await asyncio.wait_for(client.get_messages(clean_chat_id, ids=[message_id - 1, message_id + 1]), timeout=2.0)
-                for pm in (prev_msgs or []):
-                    if pm and getattr(pm, "photo", None):
-                        async with _THUMB_SEMAPHORE:
-                            tb = await asyncio.wait_for(client.download_media(pm, thumb=-1, file=bytes), timeout=3.0)
-                            if tb and len(tb) >= 1500:
-                                thumb_bytes = tb
-                                break
-            except Exception:
-                pass
-
-        if not thumb_bytes:
-            fn = ""
-            if hasattr(message, "file") and getattr(message.file, "name", None):
-                fn = message.file.name
-            elif getattr(message, "message", None):
-                fn = message.message
-            if not fn:
+    async def _fetch_thumbnail_payload() -> Tuple[bytes, str, str, str]:
+        try:
+            message = await get_streamable_message(client, clean_chat_id, message_id, user_id=tenant_user_id)
+            if not message or not getattr(message, "media", None):
+                fn = ""
                 try:
                     from app.services.playback_tracker import playback_tracker
                     rec = (
@@ -285,104 +246,206 @@ async def get_media_thumbnail(chat_id: str, message_id: int, request: Request = 
                         fn = rec.get("filename") or rec.get("display_title") or ""
                 except Exception:
                     pass
-            if not fn:
-                try:
-                    from app.services.cinema_catalog import cinema_catalog
-                    for cid_candidate in [clean_chat_id, chat_id, str_cid]:
-                        scoped_cid = cinema_catalog._scope_storage_key(str(cid_candidate), tenant_user_id)
-                        cached_data = await get_cinema_cached_videos_db(scoped_cid)
-                        if cached_data and "videos" in cached_data:
-                            for v in cached_data["videos"]:
-                                if v.get("message_id") == message_id:
-                                    fn = v.get("filename") or ""
-                                    break
-                        if fn:
-                            break
-                except Exception:
-                    pass
-            if fn:
-                thumb_bytes = await search_web_poster(fn)
-
-        if not thumb_bytes:
-            tmp_frame = None
-            proc = None
-            try:
-                local_cached = stream_cache_service.get_cached_file(chat_id, message_id, user_id=tenant_user_id)
-                if local_cached and local_cached.exists():
-                    tmp_frame = str(safe_resolve_under(thumb_root, f"tmp_{tenant_prefix}{message_id}_{uuid.uuid4().hex[:8]}.jpg"))
-                    cmd = [
-                        "ffmpeg", "-y",
-                        "-ss", "10",
-                        "-i", str(local_cached),
-                        "-vframes", "1",
-                        "-q:v", "4",
-                        "-vf", "scale=480:-1",
-                        tmp_frame
-                    ]
-                    _win_no_win = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
-                    proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL, **_win_no_win)
+                if not fn:
                     try:
-                        await asyncio.wait_for(proc.wait(), timeout=3.0)
+                        from app.services.cinema_catalog import cinema_catalog
+                        for cid_candidate in [clean_chat_id, chat_id, str_cid]:
+                            scoped_cid = cinema_catalog._scope_storage_key(str(cid_candidate), tenant_user_id)
+                            cached_data = await get_cinema_cached_videos_db(scoped_cid)
+                            if cached_data and "videos" in cached_data:
+                                for v in cached_data["videos"]:
+                                    if v.get("message_id") == message_id:
+                                        fn = v.get("filename") or ""
+                                        break
+                            if fn:
+                                break
+                    except Exception:
+                        pass
+                if fn:
+                    web_tb = await search_web_poster(fn)
+                    if web_tb and len(web_tb) >= 1500:
+                        for fname in unique_candidates:
+                            try:
+                                await asyncio.to_thread(_write_bytes_sync, safe_resolve_under(thumb_root, fname), web_tb)
+                            except Exception:
+                                pass
+                        return web_tb, "image/jpeg", "public, max-age=86400, immutable", "full"
+                return DEFAULT_VIDEO_PLACEHOLDER_SVG, "image/svg+xml", "public, max-age=3600", "placeholder"
+
+            thumb_bytes = None
+            micro_thumb = None
+            doc = getattr(message.media, "document", None) or (message.media if hasattr(message.media, "thumbs") else None)
+            thumbs = getattr(doc, "thumbs", None) or getattr(message.media, "thumbs", None) or getattr(message.media, "sizes", None) or []
+
+            best_thumb = None
+            if thumbs:
+                photo_sizes = [t for t in thumbs if isinstance(t, (PhotoSize, PhotoSizeProgressive))]
+                if photo_sizes:
+                    best_thumb = max(photo_sizes, key=lambda t: getattr(t, "size", 0) or max(getattr(t, "sizes", [0])))
+
+            if best_thumb is not None or thumbs or isinstance(message.media, Photo):
+                async with _THUMB_SEMAPHORE:
+                    target = best_thumb if best_thumb is not None else -1
+                    primary_failed = False
+                    try:
+                        tb = await asyncio.wait_for(client.download_media(message, thumb=target, file=bytes), timeout=8.0)
+                        if tb and len(tb) >= 1500:
+                            thumb_bytes = tb
+                        else:
+                            primary_failed = True
                     except asyncio.TimeoutError:
-                        if proc.returncode is None:
-                            proc.kill()
-                            await proc.wait()
-                    if os.path.exists(tmp_frame) and os.path.getsize(tmp_frame) >= 1500:
-                        thumb_bytes = await asyncio.to_thread(_read_bytes_sync, tmp_frame)
-            except Exception:
-                pass
-            finally:
-                if tmp_frame and os.path.exists(tmp_frame):
-                    try:
-                        os.remove(tmp_frame)
-                    except Exception:
-                        pass
+                        primary_failed = True
+                        logger.warning(f"Thumbnail download timed out (primary) for {chat_id}/{message_id}; trying thumb=-1")
+                    except Exception as e:
+                        primary_failed = True
+                        logger.debug(f"Thumbnail download failed (primary) for {chat_id}/{message_id}: {e}")
+                    if primary_failed and not thumb_bytes:
+                        try:
+                            tb = await asyncio.wait_for(client.download_media(message, thumb=-1, file=bytes), timeout=6.0)
+                            if tb and len(tb) >= 1500:
+                                thumb_bytes = tb
+                        except asyncio.TimeoutError:
+                            logger.warning(f"Thumbnail download timed out (fallback thumb=-1) for {chat_id}/{message_id}")
+                        except Exception as e:
+                            logger.debug(f"Thumbnail download failed (fallback thumb=-1) for {chat_id}/{message_id}: {e}")
 
-        if not thumb_bytes and thumbs:
-            for t in thumbs:
-                if isinstance(t, PhotoCachedSize) and getattr(t, "bytes", None):
-                    micro_thumb = t.bytes
-                    break
-                elif isinstance(t, PhotoStrippedSize) and getattr(t, "bytes", None):
-                    try:
-                        micro_thumb = utils.stripped_photo_to_jpg(t.bytes)
-                        if micro_thumb:
-                            break
-                    except Exception:
-                        pass
-
-        if thumb_bytes and len(thumb_bytes) >= 1500:
-            for fname in unique_candidates:
+            if not thumb_bytes:
                 try:
-                    await asyncio.to_thread(_write_bytes_sync, safe_resolve_under(thumb_root, fname), thumb_bytes)
-                except Exception:
-                    pass
+                    prev_msgs = await asyncio.wait_for(client.get_messages(clean_chat_id, ids=[message_id - 1, message_id + 1]), timeout=2.0)
+                    for pm in (prev_msgs or []):
+                        if pm and getattr(pm, "photo", None):
+                            async with _THUMB_SEMAPHORE:
+                                tb = await asyncio.wait_for(client.download_media(pm, thumb=-1, file=bytes), timeout=6.0)
+                                if tb and len(tb) >= 1500:
+                                    thumb_bytes = tb
+                                    break
+                except asyncio.TimeoutError:
+                    logger.warning(f"Adjacent photo thumbnail timed out for {chat_id}/{message_id}")
+                except Exception as e:
+                    logger.debug(f"Adjacent photo thumbnail failed for {chat_id}/{message_id}: {e}")
 
-            return Response(
-                content=thumb_bytes,
-                media_type="image/jpeg",
-                headers={"Cache-Control": "public, max-age=86400, immutable"}
-            )
+            if not thumb_bytes:
+                fn = ""
+                if hasattr(message, "file") and getattr(message.file, "name", None):
+                    fn = message.file.name
+                elif getattr(message, "message", None):
+                    fn = message.message
+                if not fn:
+                    try:
+                        from app.services.playback_tracker import playback_tracker
+                        rec = (
+                            await playback_tracker.aget_playback_progress(clean_chat_id, message_id, user_id=tenant_user_id)
+                            or await playback_tracker.aget_playback_progress(chat_id, message_id, user_id=tenant_user_id)
+                        )
+                        if rec:
+                            fn = rec.get("filename") or rec.get("display_title") or ""
+                    except Exception:
+                        pass
+                if not fn:
+                    try:
+                        from app.services.cinema_catalog import cinema_catalog
+                        for cid_candidate in [clean_chat_id, chat_id, str_cid]:
+                            scoped_cid = cinema_catalog._scope_storage_key(str(cid_candidate), tenant_user_id)
+                            cached_data = await get_cinema_cached_videos_db(scoped_cid)
+                            if cached_data and "videos" in cached_data:
+                                for v in cached_data["videos"]:
+                                    if v.get("message_id") == message_id:
+                                        fn = v.get("filename") or ""
+                                        break
+                            if fn:
+                                break
+                    except Exception:
+                        pass
+                if fn:
+                    thumb_bytes = await search_web_poster(fn)
 
-        if micro_thumb:
-            return Response(
-                content=micro_thumb,
-                media_type="image/jpeg",
-                headers={"Cache-Control": "public, max-age=5"}
-            )
+            if not thumb_bytes:
+                tmp_frame = None
+                proc = None
+                try:
+                    local_cached = stream_cache_service.get_cached_file(chat_id, message_id, user_id=tenant_user_id)
+                    if local_cached and local_cached.exists():
+                        tmp_frame = str(safe_resolve_under(thumb_root, f"tmp_{tenant_prefix}{message_id}_{uuid.uuid4().hex[:8]}.jpg"))
+                        cmd = [
+                            "ffmpeg", "-y",
+                            "-ss", "10",
+                            "-i", str(local_cached),
+                            "-vframes", "1",
+                            "-q:v", "4",
+                            "-vf", "scale=480:-1",
+                            tmp_frame
+                        ]
+                        _win_no_win = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
+                        proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL, **_win_no_win)
+                        try:
+                            await asyncio.wait_for(proc.wait(), timeout=3.0)
+                        except asyncio.TimeoutError:
+                            if proc.returncode is None:
+                                proc.kill()
+                                await proc.wait()
+                        if os.path.exists(tmp_frame) and os.path.getsize(tmp_frame) >= 1500:
+                            thumb_bytes = await asyncio.to_thread(_read_bytes_sync, tmp_frame)
+                except Exception as e:
+                    logger.debug(f"FFmpeg thumbnail extraction failed for {chat_id}/{message_id}: {e}")
+                finally:
+                    if tmp_frame and os.path.exists(tmp_frame):
+                        try:
+                            os.remove(tmp_frame)
+                        except Exception:
+                            pass
 
-        return Response(
-            content=DEFAULT_VIDEO_PLACEHOLDER_SVG,
-            media_type="image/svg+xml",
-            headers={"Cache-Control": "public, max-age=30"}
-        )
-    except Exception as e:
-        logger.debug(f"Thumbnail notice for {chat_id}/{message_id}: {e}")
-        return Response(
-            content=DEFAULT_VIDEO_PLACEHOLDER_SVG,
-            media_type="image/svg+xml",
-            headers={"Cache-Control": "public, max-age=30"}
-        )
+            if not thumb_bytes and thumbs:
+                for t in thumbs:
+                    if isinstance(t, PhotoCachedSize) and getattr(t, "bytes", None):
+                        micro_thumb = t.bytes
+                        break
+                    elif isinstance(t, PhotoStrippedSize) and getattr(t, "bytes", None):
+                        try:
+                            micro_thumb = utils.stripped_photo_to_jpg(t.bytes)
+                            if micro_thumb:
+                                break
+                        except Exception:
+                            pass
+
+            if thumb_bytes and len(thumb_bytes) >= 1500:
+                for fname in unique_candidates:
+                    try:
+                        await asyncio.to_thread(_write_bytes_sync, safe_resolve_under(thumb_root, fname), thumb_bytes)
+                    except Exception:
+                        pass
+                return thumb_bytes, "image/jpeg", "public, max-age=86400, immutable", "full"
+
+            if micro_thumb:
+                return micro_thumb, "image/jpeg", "no-store", "micro"
+
+            return DEFAULT_VIDEO_PLACEHOLDER_SVG, "image/svg+xml", "public, max-age=30", "placeholder"
+        except Exception as e:
+            logger.debug(f"Thumbnail notice for {chat_id}/{message_id}: {e}")
+            return DEFAULT_VIDEO_PLACEHOLDER_SVG, "image/svg+xml", "public, max-age=30", "placeholder"
+
+    inflight_key = (tenant_user_id or "default", str(clean_chat_id), int(message_id))
+    loop = asyncio.get_running_loop()
+    task = _INFLIGHT_THUMB_DOWNLOADS.get(inflight_key)
+    if task is None or task.done() or task.get_loop() is not loop:
+        async def _run_dedup() -> Tuple[bytes, str, str, str]:
+            try:
+                return await _fetch_thumbnail_payload()
+            finally:
+                if _INFLIGHT_THUMB_DOWNLOADS.get(inflight_key) is asyncio.current_task():
+                    _INFLIGHT_THUMB_DOWNLOADS.pop(inflight_key, None)
+
+        task = loop.create_task(_run_dedup())
+        _INFLIGHT_THUMB_DOWNLOADS[inflight_key] = task
+
+    content, media_type, cache_control, thumb_quality = await asyncio.shield(task)
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={
+            "Cache-Control": cache_control,
+            "X-Thumb-Quality": thumb_quality,
+        },
+    )
 
 
 @router.get("/api/media/preview/{chat_id}/{message_id}/{frame_idx}", dependencies=[Depends(verify_auth)])

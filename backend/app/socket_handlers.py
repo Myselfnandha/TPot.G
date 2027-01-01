@@ -364,6 +364,8 @@ def _item_to_state_dict(item: UploadItem) -> Dict[str, Any]:
         "mime_type": item.mime_type,
         "chat_id": item.chat_id,
         "chat_name": item.chat_name,
+        "topic_id": getattr(item, "topic_id", None),
+        "topic_title": getattr(item, "topic_title", None),
         "caption": getattr(item, "caption", ""),
         "send_as": getattr(item, "send_as", "auto"),
         "silent": getattr(item, "silent", False),

@@ -111,6 +111,24 @@ class ChunkCompleteRequest(BaseModel):
     scheduled_at: Optional[float] = None
     silent: Optional[bool] = False
     auto_split: Optional[bool] = True
+    topic_id: Optional[int] = None
+    topic_title: Optional[str] = None
+
+
+def _normalize_topic_fields(
+    topic_id: Optional[int],
+    topic_title: Optional[str],
+):
+    if topic_id is None:
+        return None, None
+    try:
+        parsed_tid = int(topic_id)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="topic_id must be a positive integer.")
+    if parsed_tid <= 0:
+        raise HTTPException(status_code=400, detail="topic_id must be a positive integer.")
+    clean_title = topic_title.strip() if isinstance(topic_title, str) and topic_title.strip() else None
+    return parsed_tid, clean_title
 
 
 @router.get("/upload/chunk/status", dependencies=[Depends(verify_auth)])
@@ -279,6 +297,7 @@ async def handle_chunk_upload_complete(payload: ChunkCompleteRequest, request: R
         except ValueError:
             pass
 
+    clean_topic_id, clean_topic_title = _normalize_topic_fields(payload.topic_id, payload.topic_title)
     uid = str(principal.user_id) if principal is not None else None
     upload_item = UploadItem(
         task_id=task_id,
@@ -295,6 +314,8 @@ async def handle_chunk_upload_complete(payload: ChunkCompleteRequest, request: R
         silent=bool(payload.silent),
         auto_split=bool(payload.auto_split if payload.auto_split is not None else True),
         queue_index=queue_manager._next_queue_index,
+        topic_id=clean_topic_id,
+        topic_title=clean_topic_title,
     )
 
     await queue_manager.add_task(upload_item, scheduled_at=payload.scheduled_at)
@@ -306,7 +327,9 @@ async def handle_chunk_upload_complete(payload: ChunkCompleteRequest, request: R
         "file_size": total_bytes,
         "chat_id": payload.chat_id,
         "send_as": payload.send_as,
-        "scheduled_at": payload.scheduled_at
+        "scheduled_at": payload.scheduled_at,
+        "topic_id": clean_topic_id,
+        "topic_title": clean_topic_title,
     }
 
 @router.post("/upload", dependencies=[Depends(verify_auth)])
@@ -321,6 +344,8 @@ async def handle_upload(
     upload_id: Optional[str] = Form(None),
     silent: Optional[bool] = Form(False),
     auto_split: Optional[bool] = Form(True),
+    topic_id: Optional[int] = Form(None),
+    topic_title: Optional[str] = Form(None),
 ):
     """
     Handles file upload from the browser.
@@ -347,6 +372,7 @@ async def handle_upload(
         except ValueError:
             pass
 
+    clean_topic_id, clean_topic_title = _normalize_topic_fields(topic_id, topic_title)
     scope_uid = str(principal.user_id) if (principal is not None and not principal.is_admin) else None
     raw_task_id = upload_id or str(uuid.uuid4())
     task_id, clean_original_filename, temp_file_path = _resolve_temp_upload_path(
@@ -405,6 +431,8 @@ async def handle_upload(
             silent=bool(silent),
             auto_split=bool(auto_split if auto_split is not None else True),
             queue_index=queue_manager._next_queue_index,
+            topic_id=clean_topic_id,
+            topic_title=clean_topic_title,
         )
 
         await queue_manager.add_task(upload_item)
@@ -415,7 +443,9 @@ async def handle_upload(
             "filename": target_filename,
             "file_size": total_bytes,
             "chat_id": chat_id,
-            "send_as": send_as
+            "send_as": send_as,
+            "topic_id": clean_topic_id,
+            "topic_title": clean_topic_title,
         }
 
     except HTTPException:
@@ -456,6 +486,8 @@ async def get_all_tasks(request: Request):
         "mime_type": t.mime_type,
         "chat_id": t.chat_id,
         "chat_name": t.chat_name,
+        "topic_id": getattr(t, "topic_id", None),
+        "topic_title": getattr(t, "topic_title", None),
         "caption": t.caption,
         "send_as": t.send_as,
         "silent": getattr(t, "silent", False),

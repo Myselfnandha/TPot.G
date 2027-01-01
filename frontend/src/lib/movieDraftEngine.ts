@@ -137,7 +137,7 @@ export function cleanCanonicalMovieTitle(filename: string): { displayTitle: stri
     'hs\\s*\\d*',
     'tr',
     'hd',
-    'web\\-dl',
+    'web[\\s._-]*dl',
     'webrip',
     'bdrip',
     'hdrip',
@@ -230,7 +230,7 @@ export function extractMovieMetadata(filename: string): {
 
   let working = clean
     .replace(/\b(19\d\d|20\d\d)\b/g, ' ')
-    .replace(/\b(2160p|4k|1080p|720p|480p|uhd|fhd|hd|hdr|remux|bluray|web-dl|webrip|x264|x265|hevc|ddp|atmos|esub)\b/gi, ' ')
+    .replace(/\b(2160p|4k|1080p|720p|480p|uhd|fhd|hd|hdr|remux|bluray|web[\s._-]*dl|webrip|x264|x265|hevc|ddp|atmos|esub)\b/gi, ' ')
     .replace(/\b(?:part|chapter|vol(?:ume)?|pt)\s*[:.\-_]?\s*(\d{1,2}|[ivx]+)\b/gi, ' ')
     .replace(/[()[\]{}]/g, ' ')
     .replace(/^(?:org|com|net|tv|hd|link|linkzz|official|tamilmv|tamilblasters)\s+/i, '')

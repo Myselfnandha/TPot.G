@@ -116,7 +116,7 @@ const loadPersistedUploadQueue = (): UploadTask[] => {
         const wasLocalTransfer =
           // browser transfers die on reload, so mark them paused instead of stuck spinning
           !t.transferredToServer &&
-          ['streaming', 'preparing', 'buffering', 'uploading', 'splitting', 'retrying'].includes(t.status);
+          ['queued', 'streaming', 'preparing', 'buffering', 'uploading', 'splitting', 'retrying'].includes(t.status);
         if (wasLocalTransfer) {
           return {
             ...t,
@@ -188,6 +188,8 @@ const mergeServerTaskIntoUploadQueue = (
         totalParts: st.total_parts ?? existing.totalParts,
         error: st.error !== undefined ? st.error : existing.error,
         statusReason: st.status_reason ?? st.reason ?? existing.statusReason,
+        topicId: st.topic_id ?? existing.topicId ?? null,
+        topicTitle: st.topic_title ?? existing.topicTitle ?? null,
         transferredToServer: true,
         isTransferring: false,
       });
@@ -200,6 +202,8 @@ const mergeServerTaskIntoUploadQueue = (
         fileSize: st.total_bytes ?? st.file_size ?? 0,
         chatId: st.chat_id ?? 'me',
         chatName: st.chat_name || `Chat ${st.chat_id ?? 'me'}`,
+        topicId: st.topic_id ?? null,
+        topicTitle: st.topic_title ?? null,
         status: st.status ?? 'queued',
         progress: st.progress ?? 0,
         partProgress: st.part_progress,
@@ -684,6 +688,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             status: data.status ?? t.status ?? 'uploading',
             error: data.error !== undefined ? data.error : t.error,
             statusReason: data.status_reason ?? data.reason ?? (data.status === 'completed' ? null : t.statusReason),
+            topicId: data.topic_id ?? t.topicId ?? null,
+            topicTitle: data.topic_title ?? t.topicTitle ?? null,
             transferredToServer: true,
           };
         });

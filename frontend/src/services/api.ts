@@ -740,6 +740,8 @@ class ApiService {
     total_size: number;
     chat_id: string | number;
     chat_name?: string;
+    topic_id?: number | null;
+    topic_title?: string | null;
     caption?: string;
     send_as?: string;
     silent?: boolean;
@@ -1363,6 +1365,20 @@ class ApiService {
     return this.request(`/api/series-tracker/detections/${encodeURIComponent(detectionId)}/actions/${action}`, {
       method: 'POST',
     });
+  }
+
+  async selectDetectionVariant(
+    detectionId: string,
+    variantId: string
+  ): Promise<{ success: boolean; detection: import('@/types').TrackedEpisodeRelease }> {
+    return this.request(
+      `/api/series-tracker/detections/${encodeURIComponent(detectionId)}/select-variant`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ variant_id: variantId }),
+      }
+    );
   }
 
   async deleteSeriesDetection(detectionId: string): Promise<{ success: boolean; detection_id: string }> {

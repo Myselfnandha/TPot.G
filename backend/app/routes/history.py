@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from sqlalchemy import delete, event, select
+from sqlalchemy import delete, event, select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 from app.auth import _get_verified_principal, verify_auth
@@ -73,6 +73,22 @@ async def init_db():
                 tables=[UploadHistory.__table__, CinemaVideosCache.__table__],
             )
         )
+        is_sqlite = str(engine.url).startswith("sqlite")
+        if is_sqlite:
+            res = await conn.execute(text("PRAGMA table_info(upload_history);"))
+            existing_cols = {row[1] for row in res.fetchall()}
+        else:
+            existing_cols = set()
+        for col_name, col_ddl in (
+            ("topic_id", "INTEGER"),
+            ("topic_title", "VARCHAR"),
+        ):
+            if is_sqlite and col_name in existing_cols:
+                continue
+            try:
+                await conn.execute(text(f"ALTER TABLE upload_history ADD COLUMN {col_name} {col_ddl};"))
+            except Exception as mig_err:
+                logger.debug(f"upload_history column migration notice ({col_name}): {mig_err}")
     logger.info("Initialized upload history & cinema cache tables via SQLAlchemy pool")
 
 
@@ -97,6 +113,8 @@ async def record_task_history(item: UploadItem):
                 existing.error_message = item.error_message
                 existing.completed_at = completed_str
                 existing.parts_count = item.total_parts
+                existing.topic_id = getattr(item, "topic_id", None)
+                existing.topic_title = getattr(item, "topic_title", None)
             else:
                 session.add(
                     UploadHistory(
@@ -107,6 +125,8 @@ async def record_task_history(item: UploadItem):
                         mime_type=item.mime_type,
                         chat_id=str(item.chat_id),
                         chat_name=item.chat_name,
+                        topic_id=getattr(item, "topic_id", None),
+                        topic_title=getattr(item, "topic_title", None),
                         message_id=first_msg_id,
                         caption=item.caption,
                         send_as=item.send_as,
@@ -149,6 +169,8 @@ async def get_history(
                     mime_type=row.mime_type,
                     chat_id=row.chat_id,
                     chat_name=row.chat_name,
+                    topic_id=row.topic_id,
+                    topic_title=row.topic_title,
                     message_id=row.message_id,
                     telegram_file_id=row.telegram_file_id,
                     caption=row.caption,

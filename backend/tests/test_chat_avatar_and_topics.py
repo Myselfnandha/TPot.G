@@ -230,6 +230,7 @@ async def test_list_chat_topics_forum_non_forum_and_errors():
             "unread_count": 4,
             "icon_color": 7322096,
             "last_date": int(t1_top_dt.timestamp()),
+            "closed": False,
         },
         {
             "id": 42,
@@ -237,6 +238,7 @@ async def test_list_chat_topics_forum_non_forum_and_errors():
             "unread_count": 0,
             "icon_color": 16766590,
             "last_date": int(t2_dt.timestamp()),
+            "closed": False,
         },
     ]
 

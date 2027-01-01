@@ -6,6 +6,8 @@ export interface ForumTopicItem {
   unread_count?: number;
   icon_color?: number | null;
   last_date?: string | number | null;
+  closed?: boolean;
+  is_closed?: boolean;
 }
 
 export interface ChatItem {
@@ -290,6 +292,8 @@ export interface UploadTask {
   fileSize: number;
   chatId: string | number;
   chatName: string;
+  topicId?: number | null;
+  topicTitle?: string | null;
   caption?: string;
   silent?: boolean;
   sendAs?: 'auto' | 'document' | 'media';
@@ -368,8 +372,30 @@ export interface TrackedSeriesRule {
   auto_save_me: boolean;
   enabled: boolean;
   last_scanned_at: number;
+  unseen_count?: number;
+  has_new_episodes?: boolean;
   created_at: number;
   updated_at: number;
+}
+
+export interface TrackedEpisodeVariant {
+  id: string;
+  detection_id: string;
+  rule_id: string;
+  chat_id: string;
+  chat_title: string;
+  message_id: number;
+  filename: string;
+  clean_name: string;
+  file_size: number;
+  resolution: number;
+  quality_label: string;
+  quality_score: number;
+  posted_at: number;
+  detected_at: number;
+  updated_at: number;
+  stream_url: string;
+  download_url: string;
 }
 
 export interface TrackedEpisodeRelease {
@@ -403,6 +429,7 @@ export interface TrackedEpisodeRelease {
   updated_at: number;
   stream_url: string;
   download_url: string;
+  variants?: TrackedEpisodeVariant[];
 }
 
 export interface SeriesTrackerStatus {
@@ -595,6 +622,8 @@ export interface UploadHistoryItem {
   mime_type?: string | null;
   chat_id: string;
   chat_name?: string | null;
+  topic_id?: number | null;
+  topic_title?: string | null;
   message_id?: number | null;
   telegram_file_id?: string | null;
   caption?: string | null;

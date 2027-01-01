@@ -97,6 +97,10 @@ class DiscoveryRunRequest(BaseModel):
     undiscovered_only: bool = False
 
 
+class SelectVariantRequest(BaseModel):
+    variant_id: str = Field(..., min_length=1, max_length=128)
+
+
 async def _resolve_caller_scope(request: Request):
     """Resolve `(user_id, active_client_or_none)` honoring v3 tenant boundaries."""
     principal = _get_verified_principal(request)
@@ -389,6 +393,24 @@ async def execute_detection_action(
     if action in ("watched", "unwatch") and updated.get("rule_id"):
         resp["rule"] = await series_tracker.get_rule(rule_id=updated["rule_id"], user_id=user_id)
     return resp
+
+
+@router.post("/detections/{detection_id}/select-variant")
+async def select_detection_variant(
+    detection_id: str,
+    payload: SelectVariantRequest,
+    request: Request,
+) -> Dict[str, Any]:
+    """Select an alternate quality variant as the canonical release for a detection."""
+    user_id, _ = await _resolve_caller_scope(request)
+    updated = await series_tracker.select_detection_variant(
+        detection_id=detection_id,
+        variant_id=payload.variant_id,
+        user_id=user_id,
+    )
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Detected episode release or variant not found.")
+    return {"success": True, "detection": updated}
 
 
 @router.delete("/detections/{detection_id}")

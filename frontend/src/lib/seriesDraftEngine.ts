@@ -120,7 +120,7 @@ export function cleanSeriesTitle(raw: string): string {
 
   const cleaned = withoutSpam
     .replace(
-      /\b(1080p|720p|480p|4k|2160p|bluray|web-?dl|webrip|remux|hdr\d*|uhd|ds4k|x264|x265|hevc|h\.?26[45]|ddp\d*|atmos|aac\d*|6ch|5\.1|nf|netflix|amzn|dsnp|jhs|max|mx\s*player|true|remastered|clean|predvd|combined|unrated|untouched|single(?:\s+part)?|org\s*audio|tamil|telugu|hindi|malayalam|kannada|english|multi|dual|audio|audios|sub|esubs?|msubs?|mkv|mp4|avi|webm|\d+(?:\.\d+)?\s*(?:gb|mb|kb))\b/gi,
+      /\b(1080p|720p|480p|4k|2160p|bluray|web[\s._-]*dl|webrip|remux|hdr\d*|uhd|ds4k|x264|x265|hevc|h\.?26[45]|ddp\d*|atmos|aac\d*|6ch|5\.1|nf|netflix|amzn|dsnp|jhs|max|mx\s*player|true|remastered|clean|predvd|combined|unrated|untouched|single(?:\s+part)?|org\s*audio|tamil|telugu|hindi|malayalam|kannada|english|multi|dual|audio|audios|sub|esubs?|msubs?|mkv|mp4|avi|webm|\d+(?:\.\d+)?\s*(?:gb|mb|kb))\b/gi,
       ' '
     )
     .replace(/\b(?:v|vol|volume)\s*\d+\s*$/i, ' ')

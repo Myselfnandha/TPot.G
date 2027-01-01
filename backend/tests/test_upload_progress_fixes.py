@@ -502,3 +502,255 @@ async def test_set_max_concurrent_one_strictly_serializes_uploads(tmp_path, monk
         assert max_observed == 1
     finally:
         await qm.stop_workers()
+
+
+@pytest.mark.asyncio
+async def test_send_file_to_telegram_topic_reply_to(tmp_path, monkeypatch):
+    from app.services.uploader import send_file_to_telegram
+
+    sample = tmp_path / "note.txt"
+    sample.write_bytes(b"hello topic")
+    captured_kwargs = []
+
+    async def _fake_turbo(**kwargs):
+        return SimpleNamespace(name="uploaded-handle")
+
+    async def _fake_send_file(**kwargs):
+        captured_kwargs.append(kwargs)
+        return SimpleNamespace(id=100 + len(captured_kwargs))
+
+    fake_client = SimpleNamespace(
+        get_input_entity=AsyncMock(return_value="peer"),
+        send_file=_fake_send_file,
+    )
+    monkeypatch.setattr("app.services.uploader.upload_file_turbo", _fake_turbo)
+
+    await send_file_to_telegram(client=fake_client, file_path=sample, chat_id=-100123, topic_id=42)
+    await send_file_to_telegram(client=fake_client, file_path=sample, chat_id=-100123, topic_id=None)
+    await send_file_to_telegram(client=fake_client, file_path=sample, chat_id=-100123, topic_id=0)
+
+    assert captured_kwargs[0]["reply_to"] == 42
+    assert "reply_to" not in captured_kwargs[1]
+    assert "reply_to" not in captured_kwargs[2]
+
+
+def test_upload_routes_and_tasks_propagate_topic_fields(authorized_upload_client, tmp_path, monkeypatch):
+    from app.socket_handlers import _item_to_state_dict
+
+    monkeypatch.setattr("app.routes.upload.TEMP_UPLOAD_DIR", tmp_path)
+    enqueued = []
+
+    async def _fake_add_task(item, scheduled_at=None):
+        enqueued.append(item)
+        return item.id
+
+    monkeypatch.setattr("app.routes.upload.queue_manager.add_task", _fake_add_task)
+
+    # Reject non-positive topic_id
+    bad_direct = authorized_upload_client.post(
+        "/api/upload",
+        files={"file": ("clip.mp4", b"abc", "video/mp4")},
+        data={"chat_id": "-100999", "upload_id": "bad-topic-1", "topic_id": "0"},
+    )
+    assert bad_direct.status_code == 400
+
+    # Direct upload forwards topic_id and topic_title
+    res_direct = authorized_upload_client.post(
+        "/api/upload",
+        files={"file": ("clip.mp4", b"abc123", "video/mp4")},
+        data={
+            "chat_id": "-100999",
+            "chat_name": "Forum Group",
+            "upload_id": "topic-direct-1",
+            "topic_id": "55",
+            "topic_title": "  Releases  ",
+        },
+    )
+    assert res_direct.status_code == 200
+    assert res_direct.json()["topic_id"] == 55
+    assert res_direct.json()["topic_title"] == "Releases"
+    assert enqueued[-1].topic_id == 55
+    assert enqueued[-1].topic_title == "Releases"
+
+    # Chunked upload complete forwards topic_id and topic_title
+    chunk_file = tmp_path / "topic-chunk-1_movie.mkv"
+    chunk_file.write_bytes(b"movie-bytes")
+    res_chunk = authorized_upload_client.post(
+        "/api/upload/chunk/complete",
+        json={
+            "upload_id": "topic-chunk-1",
+            "chat_id": -100999,
+            "chat_name": "Forum Group",
+            "filename": "movie.mkv",
+            "topic_id": 77,
+            "topic_title": "Anime",
+        },
+    )
+    assert res_chunk.status_code == 200
+    assert res_chunk.json()["topic_id"] == 77
+    assert res_chunk.json()["topic_title"] == "Anime"
+    chunk_item = enqueued[-1]
+    assert chunk_item.topic_id == 77
+    assert chunk_item.topic_title == "Anime"
+
+    # Invalid negative topic_id on chunk complete
+    chunk_file2 = tmp_path / "topic-chunk-2_movie.mkv"
+    chunk_file2.write_bytes(b"movie-bytes")
+    bad_chunk = authorized_upload_client.post(
+        "/api/upload/chunk/complete",
+        json={
+            "upload_id": "topic-chunk-2",
+            "chat_id": -100999,
+            "filename": "movie.mkv",
+            "topic_id": -5,
+        },
+    )
+    assert bad_chunk.status_code == 400
+
+    # Socket snapshot & GET /api/tasks include topic_id and topic_title
+    state_dict = _item_to_state_dict(chunk_item)
+    assert state_dict["topic_id"] == 77
+    assert state_dict["topic_title"] == "Anime"
+
+    from app.routes.upload import queue_manager as global_qm
+    global_qm.tasks[chunk_item.id] = chunk_item
+    try:
+        tasks_res = authorized_upload_client.get("/api/tasks")
+        assert tasks_res.status_code == 200
+        matched = next(t for t in tasks_res.json() if t["id"] == chunk_item.id)
+        assert matched["topic_id"] == 77
+        assert matched["topic_title"] == "Anime"
+    finally:
+        global_qm.tasks.pop(chunk_item.id, None)
+
+
+@pytest.mark.asyncio
+async def test_multipart_upload_inherits_topic_id_on_every_part(tmp_path, monkeypatch):
+    big = tmp_path / "split.bin"
+    big.write_bytes(b"a" * 25)
+    monkeypatch.setattr("app.services.queue_manager.SPLIT_THRESHOLD", 10)
+
+    sent_topics = []
+
+    async def _fake_send(**kwargs):
+        sent_topics.append((kwargs["custom_filename"], kwargs.get("topic_id")))
+        return SimpleNamespace(id=500 + len(sent_topics))
+
+    monkeypatch.setattr("app.services.queue_manager.send_file_to_telegram", _fake_send)
+    qm = QueueManager(max_concurrent=1)
+    item = UploadItem(
+        task_id="split-topic-1",
+        file_path=big,
+        original_filename="split.bin",
+        chat_id=-100999,
+        chat_name="Forum",
+        topic_id=88,
+        topic_title="Parts",
+        is_temp_file=False,
+    )
+    fake_client = SimpleNamespace(is_user_authorized=AsyncMock(return_value=True))
+    await qm._process_upload(item, client=fake_client)
+
+    assert len(sent_topics) == 3
+    assert all(tid == 88 for _, tid in sent_topics)
+
+
+def test_upload_history_topic_migration_and_roundtrip(tmp_path, monkeypatch):
+    import sqlite3
+    import app.config as app_config
+    from app.routes import history as history_mod
+
+    db_file = tmp_path / "history_topics.db"
+    with sqlite3.connect(str(db_file)) as conn:
+        conn.execute(
+            """
+            CREATE TABLE upload_history (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL DEFAULT 'default',
+                filename TEXT NOT NULL,
+                file_size INTEGER NOT NULL,
+                mime_type TEXT,
+                chat_id TEXT NOT NULL,
+                chat_name TEXT,
+                message_id INTEGER,
+                telegram_file_id TEXT,
+                caption TEXT,
+                send_as TEXT,
+                status TEXT NOT NULL,
+                error_message TEXT,
+                created_at TEXT NOT NULL,
+                completed_at TEXT,
+                parts_count INTEGER DEFAULT 1
+            );
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO upload_history (
+                id, user_id, filename, file_size, chat_id, send_as, status, created_at
+            ) VALUES ('legacy-1', 'default', 'old.mp4', 100, '-1001', 'auto', 'completed', '2026-01-01 00:00:00');
+            """
+        )
+        conn.commit()
+
+    monkeypatch.setattr(app_config, "DB_PATH", str(db_file))
+    monkeypatch.setattr("app.routes.history._get_verified_principal", lambda req: None)
+
+    sample = tmp_path / "ep01.mkv"
+    sample.write_bytes(b"ep-bytes")
+    item = UploadItem(
+        task_id="hist-topic-1",
+        file_path=sample,
+        original_filename="ep01.mkv",
+        chat_id=-100999,
+        chat_name="Forum Group",
+        topic_id=91,
+        topic_title="Season 1",
+        is_temp_file=False,
+    )
+    item.status = UploadStatus.COMPLETED
+    item.message_ids = [1234]
+
+    async def _run():
+        await history_mod.init_db()
+        await history_mod.record_task_history(item)
+        eng, _ = history_mod._override_pools.pop(str(db_file.resolve()), (None, None))
+        return eng
+
+    eng = asyncio.run(_run())
+    try:
+        with TestClient(app) as tc:
+            res = tc.get("/api/history")
+            assert res.status_code == 200
+            rows = {r["id"]: r for r in res.json()}
+            assert rows["legacy-1"]["topic_id"] is None
+            assert rows["legacy-1"]["topic_title"] is None
+            assert rows["hist-topic-1"]["topic_id"] == 91
+            assert rows["hist-topic-1"]["topic_title"] == "Season 1"
+    finally:
+        if eng is not None:
+            asyncio.run(eng.dispose())
+        history_mod._override_pools.pop(str(db_file.resolve()), None)
+
+
+@pytest.mark.asyncio
+async def test_list_chat_topics_includes_closed_flag(monkeypatch):
+    from unittest.mock import MagicMock
+    from app.routes import chats as chats_mod
+
+    open_topic = SimpleNamespace(id=1, title="General", unread_count=2, icon_color=0, top_message=10, closed=False)
+    closed_topic = SimpleNamespace(id=2, title="Archive", unread_count=0, icon_color=1, top_message=20, closed=True)
+    mock_topic = MagicMock(id=3, title="Mocked", unread_count=0, icon_color=2, top_message=30)
+
+    fake_res = SimpleNamespace(topics=[open_topic, closed_topic, mock_topic], messages=[])
+    fake_client = AsyncMock(return_value=fake_res)
+    fake_resolved = SimpleNamespace(input_entity="peer", entity=SimpleNamespace(forum=True))
+
+    monkeypatch.setattr(chats_mod, "_require_authorized_chat_client", AsyncMock(return_value=fake_client))
+    monkeypatch.setattr(chats_mod, "_resolve_chat_target", AsyncMock(return_value=(fake_resolved, -100123, "Forum")))
+
+    topics = await chats_mod.list_chat_topics(chat_id="-100123", request=SimpleNamespace(), limit=50, q=None, account_id=None)
+    by_id = {t["id"]: t for t in topics}
+    assert by_id[1]["closed"] is False
+    assert by_id[2]["closed"] is True
+    assert by_id[3]["closed"] is False

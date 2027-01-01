@@ -91,6 +91,8 @@ class UploadItem:
         silent: bool = False,
         auto_split: bool = True,
         queue_index: Optional[int] = None,
+        topic_id: Optional[int] = None,
+        topic_title: Optional[str] = None,
     ):
         self.id = task_id
         self.file_path = file_path
@@ -100,6 +102,17 @@ class UploadItem:
         self.mime_type = detect_mime(file_path, filename=self.display_filename)
         self.chat_id = chat_id
         self.chat_name = chat_name
+        clean_topic_id: Optional[int] = None
+        if topic_id is not None:
+            try:
+                parsed_tid = int(topic_id)
+                if parsed_tid > 0:
+                    clean_topic_id = parsed_tid
+            except (TypeError, ValueError):
+                clean_topic_id = None
+        self.topic_id: Optional[int] = clean_topic_id
+        clean_topic_title = str(topic_title).strip() if topic_title is not None else ""
+        self.topic_title: Optional[str] = clean_topic_title if (clean_topic_id is not None and clean_topic_title) else None
         self.queue_index = queue_index if queue_index is not None else 1
         self.caption = expand_caption_template(caption, self.display_filename, self.queue_index)
         self.send_as = send_as
@@ -769,6 +782,7 @@ class QueueManager:
                     custom_filename=part_filename,
                     send_as=item.send_as,
                     silent=item.silent,
+                    topic_id=item.topic_id,
                     progress_callback=_part_progress,
                     status_callback=_status_callback,
                     pause_event=item.pause_event,

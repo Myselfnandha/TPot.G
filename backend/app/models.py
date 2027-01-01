@@ -44,6 +44,8 @@ class UploadHistoryItem(BaseModel):
     mime_type: Optional[str] = None
     chat_id: Union[int, str]
     chat_name: Optional[str] = None
+    topic_id: Optional[int] = None
+    topic_title: Optional[str] = None
     message_id: Optional[int] = None
     telegram_file_id: Optional[str] = None
     caption: Optional[str] = None
@@ -67,6 +69,8 @@ class UploadTaskState(BaseModel):
     total_parts: int = 1
     error: Optional[str] = None
     scheduled_at: Optional[float] = None
+    topic_id: Optional[int] = None
+    topic_title: Optional[str] = None
 
 class AuthStatus(BaseModel):
     authenticated: bool

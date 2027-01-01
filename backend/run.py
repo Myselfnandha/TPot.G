@@ -74,7 +74,7 @@ if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
 from app.config import HOST, PORT, DATA_DIR, ROOT_DIR
-from app.services.tray_service import start_tray_service, stop_tray_service
+from app.services.tray_service import start_tray_service, start_tray_when_display_ready, stop_tray_service
 
 PID_FILE = DATA_DIR / "tg_power_suite.pid"
 INSTANCE_META_FILE = DATA_DIR / "tg_power_suite.instance.json"
@@ -740,7 +740,14 @@ def run_server(enable_tray: bool | None = None, open_browser: bool | None = None
 
     dashboard_url = get_dashboard_url(PORT)
     tray_started = start_tray_service(port=PORT) if enable_tray else False
-    tray_status = "Enabled" if tray_started else ("Unavailable" if enable_tray else "Disabled")
+    tray_watching = False
+    if not tray_started and not enable_tray and "--no-tray" not in sys.argv and sys.platform.startswith("linux"):
+        tray_watching = start_tray_when_display_ready(port=PORT)
+    tray_status = (
+        "Enabled"
+        if tray_started
+        else ("Waiting for display" if tray_watching else ("Unavailable" if enable_tray else "Disabled"))
+    )
 
     print("\n" + "=" * 60)
     print("  🚀 TPot.G — Starting High-Speed Server")
@@ -795,7 +802,7 @@ def run_server(enable_tray: bool | None = None, open_browser: bool | None = None
         )
     finally:
         browser_stop.set()
-        if tray_started:
+        if tray_started or tray_watching:
             stop_tray_service()
         release_pid_lock()
         try:

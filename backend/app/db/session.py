@@ -145,6 +145,7 @@ async def set_tenant_context(session: AsyncSession, user_id: str) -> None:
 async def init_db() -> None:
     """Initializes tables using DeclarativeBase metadata."""
     from app.db.base import Base
+    import app.db.models  # noqa: F401
     engine = get_engine()
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)

@@ -1,6 +1,32 @@
-import React from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Clapperboard } from 'lucide-react';
 import { CINEMA_CARD_DENSITY_STYLES } from './cinemaCardStyles';
+
+const THUMB_RETRY_DELAYS_MS = [4000, 9000, 18000] as const;
+
+function isRetryableThumbUrl(url?: string): boolean {
+  if (!url) return false;
+  const trimmed = url.trim();
+  if (!trimmed || /^(data|blob):/i.test(trimmed)) return false;
+  const pathPart = trimmed.split(/[?#]/, 1)[0];
+  return /(?:^|\/)(?:stream|api)\/.+\/thumb$/i.test(pathPart);
+}
+
+function withRetryParam(url: string, attempt: number): string {
+  const hashIdx = url.indexOf('#');
+  const base = hashIdx >= 0 ? url.slice(0, hashIdx) : url;
+  const hash = hashIdx >= 0 ? url.slice(hashIdx) : '';
+  const qIdx = base.indexOf('?');
+  if (qIdx < 0) return `${base}?tr=${attempt}${hash}`;
+  const path = base.slice(0, qIdx);
+  const params = new URLSearchParams(base.slice(qIdx + 1));
+  params.set('tr', String(attempt));
+  return `${path}?${params.toString()}${hash}`;
+}
+
+function isMicroThumb(img: HTMLImageElement): boolean {
+  return img.naturalWidth > 0 && img.naturalWidth <= 100 && img.naturalHeight <= 100;
+}
 
 export type CinemaCardDensity = 'large' | 'dense' | 'fit';
 
@@ -31,6 +57,7 @@ export interface CinemaMediaCardProps {
   selected?: boolean;
   selectionMode?: boolean;
   dataDateGroup?: string;
+  dataFlipKey?: string;
   role?: React.AriaRole;
   ariaChecked?: boolean;
   onClickCapture?: React.MouseEventHandler<HTMLDivElement>;
@@ -67,6 +94,7 @@ export function CinemaMediaCard({
   selected = false,
   selectionMode = false,
   dataDateGroup,
+  dataFlipKey,
   role,
   ariaChecked,
   onClickCapture,
@@ -75,6 +103,98 @@ export function CinemaMediaCard({
   className = '',
 }: CinemaMediaCardProps): React.ReactElement {
   const cardDensity = CINEMA_CARD_DENSITY_STYLES[density] ?? CINEMA_CARD_DENSITY_STYLES.dense;
+
+  const [thumbOverride, setThumbOverride] = useState<{
+    baseUrl: string;
+    src: string;
+    failed: boolean;
+  } | null>(null);
+  const thumbUrlRef = useRef<string | undefined>(thumbUrl);
+  const retryAttemptRef = useRef(0);
+  const retryTimerRef = useRef<number | null>(null);
+  const retryImgRef = useRef<HTMLImageElement | null>(null);
+  const retryGenRef = useRef(0);
+
+  const cancelPendingRetry = useCallback(() => {
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+    if (retryImgRef.current) {
+      retryImgRef.current.onload = null;
+      retryImgRef.current.onerror = null;
+      retryImgRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    thumbUrlRef.current = thumbUrl;
+    retryAttemptRef.current = 0;
+    retryGenRef.current += 1;
+    cancelPendingRetry();
+    return () => {
+      retryGenRef.current += 1;
+      cancelPendingRetry();
+    };
+  }, [thumbUrl, cancelPendingRetry]);
+
+  const scheduleThumbRetry = useCallback((baseUrl: string) => {
+    if (!isRetryableThumbUrl(baseUrl)) return;
+    if (thumbUrlRef.current !== baseUrl) return;
+    if (retryTimerRef.current !== null || retryImgRef.current !== null) return;
+
+    const queueNext = () => {
+      const nextAttempt = retryAttemptRef.current + 1;
+      if (nextAttempt > THUMB_RETRY_DELAYS_MS.length) return;
+      retryAttemptRef.current = nextAttempt;
+      const delayMs = THUMB_RETRY_DELAYS_MS[nextAttempt - 1];
+      const gen = retryGenRef.current;
+
+      retryTimerRef.current = window.setTimeout(() => {
+        retryTimerRef.current = null;
+        if (retryGenRef.current !== gen || thumbUrlRef.current !== baseUrl) return;
+
+        const probeUrl = withRetryParam(baseUrl, nextAttempt);
+        const probe = new Image();
+        probe.decoding = 'async';
+        retryImgRef.current = probe;
+
+        probe.onload = () => {
+          if (retryImgRef.current === probe) {
+            probe.onload = null;
+            probe.onerror = null;
+            retryImgRef.current = null;
+          }
+          if (retryGenRef.current !== gen || thumbUrlRef.current !== baseUrl) return;
+
+          const micro = isMicroThumb(probe);
+          setThumbOverride({ baseUrl, src: probeUrl, failed: false });
+          if (micro) {
+            queueNext();
+          }
+        };
+
+        probe.onerror = () => {
+          if (retryImgRef.current === probe) {
+            probe.onload = null;
+            probe.onerror = null;
+            retryImgRef.current = null;
+          }
+          if (retryGenRef.current !== gen || thumbUrlRef.current !== baseUrl) return;
+          queueNext();
+        };
+
+        probe.src = probeUrl;
+      }, delayMs);
+    };
+
+    queueNext();
+  }, []);
+
+  const activeOverride =
+    thumbOverride && thumbOverride.baseUrl === thumbUrl ? thumbOverride : null;
+  const displaySrc = thumbUrl ? (activeOverride?.src ?? thumbUrl) : undefined;
+  const isThumbHidden = Boolean(activeOverride?.failed);
 
   const toneBorderClass = selected
     ? 'border-primary ring-2 ring-primary/40 bg-primary/10'
@@ -101,6 +221,7 @@ export function CinemaMediaCard({
   return (
     <div
       data-date-group={dataDateGroup}
+      data-flip-key={dataFlipKey}
       onClickCapture={onClickCapture}
       onMouseEnter={onHoverPrepare}
       onFocus={onHoverPrepare}
@@ -111,71 +232,83 @@ export function CinemaMediaCard({
         selectionMode ? 'cursor-pointer select-none' : ''
       } ${toneBorderClass} ${className}`.trim()}
     >
-      <div
-        role={isThumbInteractive ? 'button' : undefined}
-        tabIndex={isThumbInteractive ? 0 : undefined}
-        aria-label={
-          isThumbInteractive
-            ? thumbAriaLabel ?? (selectionMode ? `Toggle selection for ${title}` : `Play ${title}`)
-            : undefined
-        }
-        onKeyDown={onThumbKeyDown}
-        onClick={onThumbClick}
-        className={`relative aspect-video bg-zinc-950/90 overflow-hidden flex items-center justify-center shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary${
-          onThumbClick ? ' cursor-pointer' : ''
-        }`}
-      >
-        <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-br from-zinc-900 via-zinc-950 to-zinc-900 pointer-events-none z-0">
-          {fallback ?? <Clapperboard className="w-8 h-8 text-primary/30" />}
+      <div className="relative shrink-0">
+        <div
+          role={isThumbInteractive ? 'button' : undefined}
+          tabIndex={isThumbInteractive ? 0 : undefined}
+          aria-label={
+            isThumbInteractive
+              ? thumbAriaLabel ?? (selectionMode ? `Toggle selection for ${title}` : `Play ${title}`)
+              : undefined
+          }
+          onKeyDown={onThumbKeyDown}
+          onClick={onThumbClick}
+          className={`relative aspect-video bg-zinc-950/90 overflow-hidden flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary${
+            onThumbClick ? ' cursor-pointer' : ''
+          }`}
+        >
+          <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-br from-zinc-900 via-zinc-950 to-zinc-900 pointer-events-none z-0">
+            {fallback ?? <Clapperboard className="w-8 h-8 text-primary/30" />}
+          </div>
+
+          {displaySrc && (
+            <img
+              key={thumbUrl}
+              src={displaySrc}
+              alt=""
+              aria-hidden="true"
+              loading="lazy"
+              decoding="async"
+              style={isThumbHidden ? { display: 'none' } : undefined}
+              className="relative z-[1] w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+              onLoad={(e) => {
+                if (thumbUrl && isMicroThumb(e.currentTarget)) {
+                  scheduleThumbRetry(thumbUrl);
+                }
+              }}
+              onError={() => {
+                if (!thumbUrl) return;
+                if (!activeOverride) {
+                  setThumbOverride({ baseUrl: thumbUrl, src: thumbUrl, failed: true });
+                }
+                scheduleThumbRetry(thumbUrl);
+              }}
+            />
+          )}
+
+          <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent pointer-events-none z-10" />
+          <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none z-20" />
+
+          {hoverOverlay}
+
+          {(bottomLeftBadge || bottomRightBadge) && (
+            <div className="absolute bottom-2.5 left-2.5 right-2.5 text-[10px] flex items-center justify-between z-20">
+              {bottomLeftBadge ?? <span />}
+              {bottomRightBadge}
+            </div>
+          )}
+
+          {clampedProgress > 0 && (
+            <div className="absolute bottom-0 left-0 right-0 h-1.5 bg-black/70 z-20 overflow-hidden">
+              <div
+                className={`${progressColor} h-full rounded-r transition-[width] duration-150 ease-out`}
+                style={{ width: `${Math.max(5, clampedProgress)}%` }}
+                title={progressTitle ?? `Watched: ${Math.round(clampedProgress)}%`}
+              />
+            </div>
+          )}
         </div>
 
-        {thumbUrl && (
-          <img
-            key={thumbUrl}
-            src={thumbUrl}
-            alt=""
-            aria-hidden="true"
-            loading="lazy"
-            decoding="async"
-            className="relative z-[1] w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
-            onError={(e) => {
-              (e.currentTarget as HTMLElement).style.display = 'none';
-            }}
-          />
-        )}
-
-        <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent pointer-events-none z-10" />
-        <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none z-20" />
-
-        {hoverOverlay}
-
         {(topLeftBadges || topRightBadges) && (
-          <div className="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between gap-1.5 z-40">
-            <div className="flex items-center gap-1 flex-wrap min-w-0">
+          <div className="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between gap-1.5 z-40 pointer-events-none">
+            <div className="flex items-center gap-1 flex-wrap min-w-0 pointer-events-auto">
               {topLeftBadges}
             </div>
             {topRightBadges && (
-              <div className="flex items-center gap-1 shrink-0">
+              <div className="flex items-center gap-1 shrink-0 pointer-events-none">
                 {topRightBadges}
               </div>
             )}
-          </div>
-        )}
-
-        {(bottomLeftBadge || bottomRightBadge) && (
-          <div className="absolute bottom-2.5 left-2.5 right-2.5 text-[10px] flex items-center justify-between z-20">
-            {bottomLeftBadge ?? <span />}
-            {bottomRightBadge}
-          </div>
-        )}
-
-        {clampedProgress > 0 && (
-          <div className="absolute bottom-0 left-0 right-0 h-1.5 bg-black/70 z-20 overflow-hidden">
-            <div
-              className={`${progressColor} h-full rounded-r transition-[width] duration-150 ease-out`}
-              style={{ width: `${Math.max(5, clampedProgress)}%` }}
-              title={progressTitle ?? `Watched: ${Math.round(clampedProgress)}%`}
-            />
           </div>
         )}
       </div>

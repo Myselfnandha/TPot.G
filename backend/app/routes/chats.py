@@ -1197,17 +1197,17 @@ _MEDIA_FILTER_MAP = {
 async def list_chat_topics(
     chat_id: str,
     request: Request,
-    limit: int = Query(100, ge=1, le=100),
+    limit: int = Query(500, ge=1, le=1000),
     q: Optional[str] = Query(None, description="Optional search query for forum topic titles"),
     account_id: Optional[str] = Query(None, description="Optional authorized Telegram account ID"),
 ):
     """
-    Lists forum/supergroup topics via Telethon `messages.GetForumTopicsRequest`.
+    Lists forum/supergroup topics via paginated Telethon `messages.GetForumTopicsRequest`.
     Returns `[]` cleanly for non-forum chats and degrades gracefully on timeouts/RPC errors.
     """
     account_id = account_id if isinstance(account_id, str) else None
     client = await (_require_authorized_chat_client(request, account_id=account_id) if account_id is not None else _require_authorized_chat_client(request))
-    limit = limit if isinstance(limit, int) else 100
+    limit = limit if isinstance(limit, int) else 500
     search_q = q.strip() if isinstance(q, str) and q.strip() else None
 
     try:
@@ -1221,52 +1221,88 @@ async def list_chat_topics(
             return []
 
         peer_arg = resolved.input_entity if resolved.input_entity is not None else entity
-        res = await asyncio.wait_for(
-            client(
-                GetForumTopicsRequest(
-                    peer=peer_arg,
-                    offset_date=None,
-                    offset_id=0,
-                    offset_topic=0,
-                    limit=limit,
-                    q=search_q,
-                )
-            ),
-            timeout=8.0,
-        )
-
-        top_msg_dates: Dict[int, Any] = {}
-        for msg_obj in (getattr(res, "messages", None) or []):
-            mid = _safe_int(getattr(msg_obj, "id", None))
-            mdate = getattr(msg_obj, "date", None)
-            if mid is not None and mdate is not None:
-                top_msg_dates[mid] = mdate
-
         topics: List[Dict[str, Any]] = []
-        for topic in (getattr(res, "topics", None) or []):
-            if type(topic).__name__ == "ForumTopicDeleted":
-                continue
-            tid = _safe_int(getattr(topic, "id", None))
-            if tid is None:
-                continue
-            title = _safe_str(getattr(topic, "title", None)) or f"Topic {tid}"
-            unread_count = int(_safe_int(getattr(topic, "unread_count", 0)) or 0)
-            icon_color = _safe_int(getattr(topic, "icon_color", None))
-            top_mid = _safe_int(getattr(topic, "top_message", None))
-            raw_date = top_msg_dates.get(top_mid) if top_mid is not None else None
-            if raw_date is None:
-                raw_date = getattr(topic, "date", None)
-            if hasattr(raw_date, "timestamp"):
-                last_date: Optional[int] = int(raw_date.timestamp())
-            else:
-                last_date = _safe_int(raw_date)
-            topics.append({
-                "id": tid,
-                "title": title,
-                "unread_count": max(0, unread_count),
-                "icon_color": icon_color,
-                "last_date": last_date,
-            })
+        seen_topic_ids = set()
+        offset_date: Any = None
+        offset_id = 0
+        offset_topic = 0
+        max_pages = 10
+
+        for _ in range(max_pages):
+            remaining = limit - len(topics)
+            if remaining <= 0:
+                break
+            page_limit = min(100, remaining)
+            res = await asyncio.wait_for(
+                client(
+                    GetForumTopicsRequest(
+                        peer=peer_arg,
+                        offset_date=offset_date,
+                        offset_id=offset_id,
+                        offset_topic=offset_topic,
+                        limit=page_limit,
+                        q=search_q,
+                    )
+                ),
+                timeout=8.0,
+            )
+
+            raw_topics = list(getattr(res, "topics", None) or [])
+            if not raw_topics:
+                break
+
+            top_msg_dates: Dict[int, Any] = {}
+            for msg_obj in (getattr(res, "messages", None) or []):
+                mid = _safe_int(getattr(msg_obj, "id", None))
+                mdate = getattr(msg_obj, "date", None)
+                if mid is not None and mdate is not None:
+                    top_msg_dates[mid] = mdate
+
+            for topic in raw_topics:
+                if type(topic).__name__ == "ForumTopicDeleted":
+                    continue
+                tid = _safe_int(getattr(topic, "id", None))
+                if tid is None or tid in seen_topic_ids:
+                    continue
+                seen_topic_ids.add(tid)
+                title = _safe_str(getattr(topic, "title", None)) or f"Topic {tid}"
+                unread_count = int(_safe_int(getattr(topic, "unread_count", 0)) or 0)
+                icon_color = _safe_int(getattr(topic, "icon_color", None))
+                top_mid = _safe_int(getattr(topic, "top_message", None))
+                raw_date = top_msg_dates.get(top_mid) if top_mid is not None else None
+                if raw_date is None:
+                    raw_date = getattr(topic, "date", None)
+                if hasattr(raw_date, "timestamp"):
+                    last_date: Optional[int] = int(raw_date.timestamp())
+                else:
+                    last_date = _safe_int(raw_date)
+                raw_closed = getattr(topic, "closed", False)
+                is_closed = bool(raw_closed) if isinstance(raw_closed, (bool, int)) else False
+                topics.append({
+                    "id": tid,
+                    "title": title,
+                    "unread_count": max(0, unread_count),
+                    "icon_color": icon_color,
+                    "last_date": last_date,
+                    "closed": is_closed,
+                })
+                if len(topics) >= limit:
+                    break
+
+            total_count = _safe_int(getattr(res, "count", None))
+            if total_count is not None and len(seen_topic_ids) >= total_count:
+                break
+            if len(raw_topics) < page_limit:
+                break
+
+            last_topic = raw_topics[-1]
+            next_offset_topic = _safe_int(getattr(last_topic, "id", None)) or 0
+            next_offset_id = _safe_int(getattr(last_topic, "top_message", None)) or 0
+            next_offset_date = top_msg_dates.get(next_offset_id) or getattr(last_topic, "date", None)
+            if (next_offset_date, next_offset_id, next_offset_topic) == (offset_date, offset_id, offset_topic):
+                break
+            offset_date, offset_id, offset_topic = next_offset_date, next_offset_id, next_offset_topic
+
         return topics
     except HTTPException:
         raise

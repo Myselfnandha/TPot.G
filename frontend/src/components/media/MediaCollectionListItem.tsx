@@ -4,6 +4,8 @@ import { Clapperboard } from 'lucide-react';
 export interface MediaCollectionListItemProps {
   /** Whether this collection/show item is currently selected. */
   selected: boolean;
+  /** Whether to highlight this item with an emerald new-item glow. */
+  highlighted?: boolean;
   /** Click handler to select this item. */
   onClick: () => void;
   /** Primary display title (truncated to 1 line). */
@@ -33,6 +35,7 @@ export interface MediaCollectionListItemProps {
  */
 export function MediaCollectionListItem({
   selected,
+  highlighted = false,
   onClick,
   title,
   titleAttr,
@@ -48,17 +51,21 @@ export function MediaCollectionListItem({
     (part) => part !== null && part !== undefined && part !== false && part !== '',
   );
 
+  const stateClasses = highlighted
+    ? selected
+      ? 'border-emerald-500 bg-emerald-500/15 ring-2 ring-primary/65 shadow-[0_0_18px_rgba(16,185,129,0.36)] text-foreground dark:border-emerald-400 dark:bg-emerald-500/15 dark:ring-primary/75 dark:shadow-[0_0_20px_rgba(16,185,129,0.45)]'
+      : 'border-emerald-500/75 bg-emerald-500/10 hover:bg-emerald-500/15 shadow-[0_0_14px_rgba(16,185,129,0.28)] text-foreground dark:border-emerald-400/75 dark:bg-emerald-500/12 dark:hover:bg-emerald-500/18 dark:shadow-[0_0_16px_rgba(16,185,129,0.38)]'
+    : selected
+    ? 'border-primary bg-primary/10 ring-1 ring-primary/40 text-foreground'
+    : 'border-border/60 hover:bg-muted/40 text-muted-foreground hover:text-foreground';
+
   return (
     <button
       type="button"
       onClick={onClick}
       title={titleAttr ?? title}
       aria-pressed={selected}
-      className={`w-full text-left p-2.5 rounded-xl border transition-colors duration-150 ease-out cursor-pointer flex items-center gap-2.5 ${
-        selected
-          ? 'border-primary bg-primary/10 ring-1 ring-primary/40 text-foreground'
-          : 'border-border/60 hover:bg-muted/40 text-muted-foreground hover:text-foreground'
-      } ${className}`.trim()}
+      className={`w-full text-left p-2.5 rounded-xl border transition-[color,background-color,border-color,box-shadow,opacity] duration-150 ease-out cursor-pointer flex items-center gap-2.5 ${stateClasses} ${className}`.trim()}
     >
       <div className="relative w-10 h-10 rounded-lg overflow-hidden bg-zinc-950 border border-border/60 shrink-0 flex items-center justify-center">
         <div className="flex items-center justify-center w-full h-full z-0">
